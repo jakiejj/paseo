@@ -1,11 +1,3 @@
-//! Installing skills into agent skill roots (`~/.claude/skills`, ...).
-//!
-//! Paseo owns a skill directory only when it holds Paseo's manifest. The
-//! manifest records the sha256 of every file Paseo wrote, so updates and
-//! removals touch only files that are still exactly as Paseo left them. A
-//! directory without the manifest (the user's own skill, or another tool's)
-//! is a conflict and never touched.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -19,20 +11,16 @@ pub const MANIFEST: &str = ".paseo-rs-managed.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Manifest {
-    /// Relative path → sha256 hex of what Paseo wrote.
     files: BTreeMap<String, String>,
 }
 
-/// What a skill root holds under one skill name.
 #[derive(Debug)]
 pub enum Disk {
     Missing,
-    /// Exists but is not Paseo's (no manifest, not a directory, or a symlink).
     Foreign,
     Managed(BTreeMap<String, String>),
 }
 
-/// A skill name is one plain path segment.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
@@ -45,7 +33,6 @@ fn sha(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Only plain relative components, so a tampered manifest cannot reach outside the skill.
 fn safe_rel(rel: &str) -> bool {
     !rel.is_empty()
         && Path::new(rel)
@@ -53,7 +40,6 @@ fn safe_rel(rel: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Fails when any existing component of `dir/rel` is a symlink.
 pub(crate) fn no_symlinks(dir: &Path, rel: &str) -> anyhow::Result<()> {
     let mut p = dir.to_path_buf();
     for c in Path::new(rel).components() {
@@ -96,7 +82,6 @@ pub fn inspect(root: &Path, name: &str) -> anyhow::Result<Disk> {
     }
 }
 
-/// Whether every file of `skill` is on disk under `root` with the same content.
 pub fn matches(root: &Path, skill: &Skill) -> bool {
     let dir = root.join(&skill.name);
     skill.files.iter().all(|(rel, size)| {
@@ -107,7 +92,6 @@ pub fn matches(root: &Path, skill: &Skill) -> bool {
     })
 }
 
-/// Names under `root` that Paseo manages.
 pub fn managed_names(root: &Path) -> anyhow::Result<BTreeSet<String>> {
     let entries = match std::fs::read_dir(root) {
         Ok(e) => e,
@@ -124,23 +108,12 @@ pub fn managed_names(root: &Path) -> anyhow::Result<BTreeSet<String>> {
     Ok(out)
 }
 
-/// What [`install`] did.
 #[derive(Debug, PartialEq)]
 pub enum Installed {
-    /// The directory belongs to someone else; nothing was written.
     Foreign,
-    Done {
-        /// Some file was written or removed.
-        changed: bool,
-        /// Files the user edited since Paseo wrote them (or created
-        /// themselves), left as they are and out of the manifest.
-        kept: Vec<String>,
-    },
+    Done { changed: bool, kept: Vec<String> },
 }
 
-/// Write `skill` into `root`. A first install is built in a temp directory
-/// next to the target and renamed into place, so a failure leaves nothing
-/// behind. An update overwrites only files still exactly as Paseo left them.
 pub fn install(root: &Path, skill: &Skill) -> anyhow::Result<Installed> {
     let dir = root.join(&skill.name);
     let previous = match inspect(root, &skill.name)? {
@@ -148,8 +121,6 @@ pub fn install(root: &Path, skill: &Skill) -> anyhow::Result<Installed> {
         Disk::Missing => None,
         Disk::Managed(m) => Some(m),
     };
-    // Read everything first (bounded by the catalog's caps) so a read
-    // failure leaves the installed copy and its manifest as they were.
     let contents = skill
         .files
         .keys()
@@ -181,7 +152,6 @@ fn install_fresh(
         }
         let manifest = serde_json::to_vec_pretty(&Manifest { files: written })?;
         std::fs::write(tmp.join(MANIFEST), manifest)?;
-        // Fails when something appeared at `dir` meanwhile; that stays untouched.
         std::fs::rename(&tmp, dir)?;
         anyhow::Ok(())
     })();
@@ -232,7 +202,6 @@ fn update(
         }
         written.insert((*rel).to_string(), sha(bytes));
     }
-    // Files Paseo wrote before that the skill no longer ships, unless edited since.
     let stale: Vec<(String, String)> = previous
         .iter()
         .filter(|(rel, _)| !skill.files.contains_key(*rel))
@@ -246,8 +215,6 @@ fn update(
     Ok(Installed::Done { changed, kept })
 }
 
-/// Remove Paseo's copy of `name` from `root`: its unchanged files, the
-/// manifest, and directories left empty. Edited or added files stay.
 pub fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
     let Disk::Managed(files) = inspect(root, name)? else {
         return Ok(());
@@ -260,7 +227,6 @@ pub fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Returns whether anything was removed.
 fn remove_unchanged(dir: &Path, files: &[(String, String)]) -> anyhow::Result<bool> {
     let mut removed = false;
     let mut parents: BTreeSet<PathBuf> = BTreeSet::new();
@@ -283,7 +249,6 @@ fn remove_unchanged(dir: &Path, files: &[(String, String)]) -> anyhow::Result<bo
             p = d.parent();
         }
     }
-    // Deepest first; non-empty directories stay.
     let mut parents: Vec<PathBuf> = parents.into_iter().collect();
     parents.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for p in parents {
@@ -324,7 +289,6 @@ mod tests {
         assert!(matches(r, &v1));
         assert_eq!(managed_names(r)?, BTreeSet::from(["demo".to_string()]));
 
-        // The user edits b; v2 drops a and b.
         std::fs::write(r.join("demo/refs/b.md"), "mine")?;
         let v2 = skill(&[("SKILL.md", "two")]);
         assert!(!matches(r, &v2));
@@ -333,7 +297,6 @@ mod tests {
         assert!(!r.join("demo/refs/a.md").exists());
         assert_eq!(std::fs::read_to_string(r.join("demo/refs/b.md"))?, "mine");
 
-        // A user file inside the skill survives removal, and so does the directory.
         std::fs::write(r.join("demo/notes.md"), "keep")?;
         remove(r, "demo")?;
         assert!(!r.join("demo/SKILL.md").exists());
@@ -368,7 +331,6 @@ mod tests {
         let v1 = skill(&[("SKILL.md", "one"), ("refs/a.md", "a")]);
         done(install(r, &v1))?;
         std::fs::write(r.join("demo/SKILL.md"), "my edit")?;
-        // A file the user put where v2 now ships one.
         std::fs::write(r.join("demo/refs/new.md"), "mine too")?;
         let v2 = skill(&[
             ("SKILL.md", "two"),
@@ -383,9 +345,7 @@ mod tests {
             std::fs::read_to_string(r.join("demo/refs/new.md"))?,
             "mine too"
         );
-        // Unedited files still update.
         assert_eq!(std::fs::read_to_string(r.join("demo/refs/a.md"))?, "a2");
-        // The edit is the user's now: kept on every later update, and on removal.
         assert_eq!(done(install(r, &v2))?.len(), 2);
         assert_eq!(std::fs::read_to_string(r.join("demo/SKILL.md"))?, "my edit");
         remove(r, "demo")?;
@@ -398,7 +358,6 @@ mod tests {
     fn failed_first_install_leaves_nothing() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let r = root.path();
-        // `a` is both a file and a directory: the write of one fails.
         let bad = skill(&[("SKILL.md", "x"), ("a", "file"), ("a/b", "nested")]);
         assert!(install(r, &bad).is_err());
         assert!(matches!(inspect(r, "demo")?, Disk::Missing));
@@ -419,7 +378,6 @@ mod tests {
         std::fs::write(outside.path().join("x"), "x")?;
         let x_sha = sha(b"x");
 
-        // A manifest naming a path outside the skill is ignored.
         std::fs::create_dir_all(r.join("demo"))?;
         let evil = format!(
             r#"{{"files":{{"../../{}/x":"{x_sha}"}}}}"#,
@@ -429,7 +387,6 @@ mod tests {
         remove(r, "demo")?;
         assert!(outside.path().join("x").exists());
 
-        // A symlinked directory inside the skill is not written through.
         std::fs::create_dir_all(r.join("demo"))?;
         std::fs::write(r.join("demo").join(MANIFEST), r#"{"files":{}}"#)?;
         std::os::unix::fs::symlink(outside.path(), r.join("demo/refs"))?;

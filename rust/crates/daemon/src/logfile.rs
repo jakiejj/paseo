@@ -1,16 +1,10 @@
-//! `$PASEO_RS_HOME/daemon.log`, rotated by size: when a write would push it
-//! past `max_bytes`, `daemon.log` becomes `daemon.log.1`, `.1` becomes `.2`,
-//! and so on up to `keep` old files; the oldest is dropped.
-
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const LOG_FILE: &str = "daemon.log";
-/// Size at which the log rotates.
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// Rotated files kept next to the live one.
 pub const KEEP: usize = 3;
 
 struct Inner {
@@ -28,7 +22,6 @@ fn open_append(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-/// `daemon.log.<n>`: the `n`th newest rotated file.
 pub fn rotated_path(path: &Path, n: usize) -> PathBuf {
     rotated(path, n)
 }
@@ -55,9 +48,6 @@ impl Inner {
     }
 }
 
-/// A cloneable, thread-safe writer for `tracing_subscriber::fmt`. The fmt
-/// layer writes each event with one `write_all`, so events are never split
-/// across files.
 #[derive(Clone)]
 pub struct RotatingLog(Arc<Mutex<Inner>>);
 
@@ -104,11 +94,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RotatingLog {
     }
 }
 
-/// ERROR events and panics this process logged; the upgrade trial fails on
-/// any ([`crate::upgrade`]).
 pub static ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Counts ERROR events into [`ERRORS`].
 struct CountErrors;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountErrors {
@@ -119,8 +106,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountErrors {
     }
 }
 
-/// Count panics into [`ERRORS`] and log them (a panicking task otherwise
-/// leaves only stderr), then run the default hook.
 fn count_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -130,9 +115,6 @@ fn count_panics() {
     }));
 }
 
-/// Log to `$home/daemon.log` (rotated), and to stderr when someone reads it:
-/// a terminal, or systemd's journal (`JOURNAL_STREAM`). Under launchd stderr
-/// goes to a file that never rotates, so it gets nothing.
 pub fn init(home: &Path) -> anyhow::Result<()> {
     use std::io::IsTerminal;
     use tracing_subscriber::prelude::*;
@@ -141,7 +123,6 @@ pub fn init(home: &Path) -> anyhow::Result<()> {
     let file = RotatingLog::open(home.join(LOG_FILE), MAX_BYTES, KEEP)?;
     let tty = std::io::stderr().is_terminal();
     let to_stderr = tty || std::env::var_os("JOURNAL_STREAM").is_some();
-    // Colors only on a terminal; the journal would store the escape codes.
     let stderr = to_stderr.then(|| {
         tracing_subscriber::fmt::layer()
             .with_ansi(tty)
@@ -175,7 +156,6 @@ mod tests {
         }
         log.flush()?;
         let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
-        // 39-byte lines: two per file, the third would cross 100.
         assert_eq!(read(&path).lines().count(), 2);
         assert!(read(&path).contains("line 09"));
         assert!(read(&rotated(&path, 1)).contains("line 07"));
@@ -184,7 +164,6 @@ mod tests {
         for p in [path.clone(), rotated(&path, 1), rotated(&path, 2)] {
             assert!(std::fs::metadata(&p)?.len() <= 100);
         }
-        // Reopening appends and keeps counting from the existing size.
         let mut again = RotatingLog::open(path.clone(), 100, 2)?;
         again.write_all(b"next\n")?;
         assert!(read(&path).contains("line 08"));

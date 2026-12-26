@@ -1,5 +1,3 @@
-//! Real PTYs driven through the registry.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,14 +59,12 @@ async fn setup() -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     setup_with(|_| {}).await
 }
 
-/// `before` runs against the ctx before the crate registers (simulating a previous run).
 async fn setup_with(
     before: impl FnOnce(&mut paseo_core::Registry),
 ) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     setup_full("idle_ms = 300", before).await
 }
 
-/// `terminals` is the body of the `[terminals]` config section.
 async fn setup_full(
     terminals: &str,
     before: impl FnOnce(&mut paseo_core::Registry),
@@ -81,7 +77,6 @@ async fn setup_full(
     config.sections = toml::from_str(&format!("[terminals]\n{terminals}\n"))?;
     let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces {
-        // As the real service stores it: macOS temp paths go through a symlink.
         path: dir.path().canonicalize()?.to_string_lossy().into(),
     });
     ctx.services.put(ws);
@@ -144,7 +139,6 @@ async fn create_by_cwd_preserves_subdirectory_and_checks_scope() -> anyhow::Resu
             Some("bad_request".into())
         );
     }
-    // Home shorthand reaches workspace resolution, where this fixture denies it.
     for cwd in ["~", "~/."] {
         assert_eq!(
             call(&ctx, "terminal.create", json!({"cwd": cwd}))
@@ -224,7 +218,6 @@ async fn no_scalar_results() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Read output bytes until `needle` shows up.
 async fn read_until(sub: &mut Subscription, needle: &str) -> anyhow::Result<String> {
     let mut acc = String::new();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -241,7 +234,6 @@ async fn read_until(sub: &mut Subscription, needle: &str) -> anyhow::Result<Stri
     Ok(acc)
 }
 
-/// Poll `check` until it returns `Some`, for up to 10 s.
 async fn eventually<T, F, Fut>(what: &str, mut check: F) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
@@ -267,7 +259,6 @@ async fn wait_exit(ctx: &Ctx, id: &str) -> anyhow::Result<Value> {
     .await
 }
 
-/// Wait for a `TerminalWaiting` item on terminal `id`; returns its reason.
 async fn wait_attention(ctx: &Ctx, id: &str) -> anyhow::Result<Value> {
     eventually("TerminalWaiting", || async {
         let list = call(ctx, "attention.list", json!({})).await?;
@@ -301,7 +292,6 @@ async fn command_output_exit_and_replay() -> anyhow::Result<()> {
     let exited = wait_exit(&ctx, &id).await?;
     assert_eq!(exited["exit_code"], 3);
 
-    // Deltas: created, then exited.
     let mut deltas = vec![];
     while deltas.len() < 2 {
         match tokio::time::timeout(Duration::from_secs(5), terms.events.next()).await? {
@@ -322,7 +312,6 @@ async fn command_output_exit_and_replay() -> anyhow::Result<()> {
         "{text}"
     );
     assert!(cap.get("lines").is_none());
-    // A line range: the first two lines of the buffer, SGR kept.
     let ranged = call(
         &ctx,
         "terminal.capture",
@@ -354,7 +343,6 @@ async fn command_output_exit_and_replay() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Read output bytes until `needle` shows up `times` times; returns every byte read.
 async fn read_bytes_until(
     sub: &mut Subscription,
     needle: &str,
@@ -376,8 +364,6 @@ async fn read_bytes_until(
     Ok(acc)
 }
 
-/// `from` (a byte offset, the `seq` a subscriber counted up to) resumes with
-/// only the bytes after it; an offset the daemon no longer has gets a snapshot.
 #[tokio::test]
 async fn output_resumes_from_a_byte_offset() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
@@ -393,7 +379,6 @@ async fn output_resumes_from_a_byte_offset() -> anyhow::Result<()> {
         .await?;
     assert!(first.snapshot.is_some());
     call(&ctx, "terminal.input", json!({"id": id, "data": "one\r"})).await?;
-    // The tty's echo, then cat's copy.
     let got = read_bytes_until(&mut first, "one", 2).await?;
     let offset = first.seq + got.len() as u64;
     drop(first);
@@ -410,7 +395,6 @@ async fn output_resumes_from_a_byte_offset() -> anyhow::Result<()> {
         "bytes before the offset: {rest:?}"
     );
 
-    // Ahead of the output (as after a daemon restart): a fresh snapshot.
     let ahead = offset + rest.len() as u64 + 1000;
     let fresh = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), Some(ahead))
@@ -482,7 +466,6 @@ async fn interactive_input_resize_capture_kill() -> anyhow::Result<()> {
     let killed = call(&ctx, "terminal.kill", json!({"id": id})).await?;
     assert_eq!(killed["running"], false);
 
-    // A late subscriber's replay lines up with what was already printed.
     let late = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
         .await?;
@@ -509,7 +492,6 @@ async fn waiting_attention_raised_and_cleared() -> anyhow::Result<()> {
     )
     .await?;
     let id = t["id"].as_str().unwrap_or_default().to_string();
-    // A fresh shell prompt is not news: activity::tests::shell_prompt_alone_is_quiet.
     call(
         &ctx,
         "terminal.input",
@@ -543,7 +525,6 @@ async fn scripts_start_stop() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(scripts.snapshot, Some(json!([])));
-    // Repo-file scripts are hidden until the project is trusted.
     let list = call(&ctx, "script.list", json!({"workspace_id": "wks_1"})).await?;
     assert_eq!(list, json!([]));
     paseo_core::project_config::set_trust(&ctx, dir.path(), false).await?;
@@ -667,7 +648,6 @@ async fn agent_scope_enforced() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn restart_forces_snapshot_and_clears_stale_attention() -> anyhow::Result<()> {
-    // A previous run's state: a terminal upsert in the log and its waiting item.
     let dir = tempfile::tempdir()?;
     let config = Config {
         home: dir.path().join("home"),
@@ -709,8 +689,6 @@ async fn restart_forces_snapshot_and_clears_stale_attention() -> anyhow::Result<
 async fn kill_reaches_the_group_after_the_leader_exits() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
     let pidfile = dir.path().join("bg.pid");
-    // The job ignores the SIGHUP the leader's exit sends, and keeps the pty
-    // open. The leader exits once the job's trap is set.
     let ready = dir.path().join("bg.ready");
     let script = format!(
         "(trap '' HUP; touch {r}; exec sleep 60) & echo $! > {p}; \
@@ -737,8 +715,6 @@ async fn kill_reaches_the_group_after_the_leader_exits() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A job an interactive shell put in its own process group misses the
-/// group's SIGHUP and SIGKILL; `terminal.kill` must still end it.
 #[tokio::test]
 async fn kill_reaches_jobs_outside_the_group() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
@@ -767,7 +743,6 @@ async fn kill_reaches_jobs_outside_the_group() -> anyhow::Result<()> {
     let killed = call(&ctx, "terminal.kill", json!({"id": id})).await?;
     assert_eq!(killed["running"], false);
     eventually("job to die", || async { Ok((!alive(pid)).then_some(())) }).await?;
-    // Kill keeps the terminal in the list.
     let list = call(&ctx, "terminal.list", json!({})).await?;
     assert!(
         list.as_array()
@@ -778,7 +753,6 @@ async fn kill_reaches_jobs_outside_the_group() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Nothing waits on a terminal that is gone: kill and exit clear its item.
 #[tokio::test]
 async fn waiting_attention_cleared_on_kill_and_exit() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
@@ -803,7 +777,6 @@ async fn waiting_attention_cleared_on_kill_and_exit() -> anyhow::Result<()> {
     call(&ctx, "terminal.kill", json!({"id": killed})).await?;
     assert_eq!(call(&ctx, "attention.list", json!({})).await?, json!([]));
 
-    // Raised while the command still runs, then the shell exits by itself.
     let exited = start(ctx.clone()).await?;
     let go = dir.path().join("go");
     let line = format!(
@@ -828,7 +801,6 @@ async fn waiting_attention_cleared_on_kill_and_exit() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn scripts_use_project_config_and_replace_old_runs() -> anyhow::Result<()> {
-    // project.config (paseo-workspaces) carries host overrides keyed by the project path.
     let (_dir, ctx) = setup_with(|reg| {
         reg.method(
             "project.config",
@@ -870,9 +842,6 @@ async fn scripts_use_project_config_and_replace_old_runs() -> anyhow::Result<()>
     Ok(())
 }
 
-/// A script runs in the user's login, interactive shell: `PATH` and aliases
-/// from their startup files apply (nvm, asdf), and the shell exits with the
-/// command's status.
 #[tokio::test]
 async fn scripts_see_the_users_startup_files() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
@@ -882,7 +851,6 @@ async fn scripts_see_the_users_startup_files() -> anyhow::Result<()> {
     std::fs::write(&tool, "#!/bin/sh\necho tool-from-rc-path\n")?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
-    // Whatever $SHELL is: bash -l and sh -l read ~/.profile, zsh ~/.zshrc.
     let rc = format!(
         "export PATH=\"{}:$PATH\"\nalias paseo_rc_alias='echo alias-from-rc'\n",
         bin.display()
@@ -926,7 +894,6 @@ async fn scripts_see_the_users_startup_files() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Only the newest 20 exited terminals are kept; a running one is never pruned.
 #[tokio::test]
 async fn exited_terminals_beyond_twenty_are_forgotten() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
@@ -947,7 +914,6 @@ async fn exited_terminals_beyond_twenty_are_forgotten() -> anyhow::Result<()> {
         let id = t["id"].as_str().unwrap_or_default().to_string();
         wait_exit(&ctx, &id).await?;
         ids.push(id);
-        // Distinct creation times, so "oldest" is unambiguous.
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let listed: Vec<String> = eventually("the oldest two to be forgotten", || async {
@@ -1039,7 +1005,6 @@ fn alive(pid: i32) -> bool {
     })
 }
 
-/// Exists and is not a zombie, by `ps` (no `/proc`).
 #[cfg(not(target_os = "linux"))]
 fn alive(pid: i32) -> bool {
     std::process::Command::new("ps")
@@ -1082,8 +1047,6 @@ async fn daemon_answers_queries_while_detached() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The app's renderer never answers queries, so the daemon answers while a
-/// client watches too, exactly once.
 #[tokio::test]
 async fn daemon_answers_queries_while_attached() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
@@ -1098,14 +1061,12 @@ async fn daemon_answers_queries_while_attached() -> anyhow::Result<()> {
     )
     .await?;
     let seen = read_until(&mut out, "END").await?;
-    // `od -c` output of DA1's answer `ESC [ ? 6 2 ; 4 ; 2 2 c`.
     assert_eq!(seen.matches("033   [   ?   6   2").count(), 1, "{seen:?}");
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
     ctx.cancel.cancel();
     Ok(())
 }
 
-/// A signal death reports `128 + signal`, as shells do: kill sends SIGHUP.
 #[tokio::test]
 async fn killed_terminal_reports_the_signal() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
@@ -1133,7 +1094,6 @@ async fn slow_subscriber_resyncs_with_a_fresh_snapshot() -> anyhow::Result<()> {
     let mut slow = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
         .await?;
-    // Never polled while 300 KB go by.
     call(
         &ctx,
         "terminal.input",
@@ -1146,7 +1106,6 @@ async fn slow_subscriber_resyncs_with_a_fresh_snapshot() -> anyhow::Result<()> {
     .await?;
     let ev = tokio::time::timeout(Duration::from_secs(5), slow.events.next()).await?;
     assert!(matches!(ev, Some(SubEvent::Resync)), "expected resync");
-    // Resubscribing gets the current screen.
     let fresh = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
         .await?;
@@ -1170,13 +1129,10 @@ async fn size_follows_the_last_claim() -> anyhow::Result<()> {
         async move { call(&ctx, "terminal.resize", p).await }
     };
     assert_eq!(resize(100, "claim", "phone").await?["cols"], 100);
-    // Another client's layout change does not steal the size.
     assert_eq!(resize(60, "update", "desktop").await?["cols"], 100);
     assert_eq!(resize(90, "update", "phone").await?["cols"], 90);
-    // Focus moves ownership.
     assert_eq!(resize(120, "claim", "desktop").await?["cols"], 120);
     assert_eq!(resize(80, "update", "phone").await?["cols"], 120);
-    // Without intent or client: a claim, last one wins.
     let r = call(
         &ctx,
         "terminal.resize",
@@ -1200,8 +1156,6 @@ async fn size_follows_the_last_claim() -> anyhow::Result<()> {
 async fn remove_kills_escaped_processes_and_frees_the_terminal() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
     let d = dir.path().display();
-    // One escapee keeps the pty as stdio; the other leaves it entirely.
-    // perl calls setsid(2): the `setsid` command is Linux-only.
     let setsid = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die'";
     let script = format!(
         "{setsid} sh -c 'echo $$ > {d}/p1; exec sleep 60' & \
@@ -1238,7 +1192,6 @@ async fn remove_kills_escaped_processes_and_frees_the_terminal() -> anyhow::Resu
 
 #[tokio::test]
 async fn shell_command_finished_raises_waiting_at_once() -> anyhow::Result<()> {
-    // The quiet-period guess would take a minute; the OSC 633 mark does not wait.
     let (_dir, ctx) = setup_full("idle_ms = 60000", |_| {}).await?;
     let id = create(&ctx, json!({"workspace_id": "wks_1", "command": "sh"})).await?;
     call(
@@ -1255,13 +1208,11 @@ async fn shell_command_finished_raises_waiting_at_once() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn bash_gets_shell_integration() -> anyhow::Result<()> {
-    // As in the test above, only the OSC 633 `D` mark can raise within the minute.
     let (dir, ctx) = setup_full("idle_ms = 60000", |_| {}).await?;
     let home = dir.path().join("user");
     std::fs::create_dir_all(&home)?;
     std::fs::write(home.join(".bashrc"), "export FROM_RC=bashrc\n")?;
     std::fs::write(home.join(".profile"), "export FROM_RC=profile\n")?;
-    // A plain `bash` reads ~/.bashrc; `bash -l` (the default shell's form) its login files.
     for (args, rc) in [(json!([]), "bashrc"), (json!(["-l"]), "profile")] {
         let id = create(
             &ctx,
@@ -1290,9 +1241,7 @@ async fn bash_gets_shell_integration() -> anyhow::Result<()> {
         })
         .await?;
         assert_eq!(t["activity"], "idle");
-        // A watched terminal never raises.
         drop(out);
-        // The mirror sees `D`: attention comes at once, not after `idle_ms`.
         call(&ctx, "terminal.input", json!({"id": id, "data": "true\r"})).await?;
         wait_attention(&ctx, &id).await?;
         call(&ctx, "terminal.remove", json!({"id": id})).await?;
@@ -1301,7 +1250,6 @@ async fn bash_gets_shell_integration() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Wait for a `terminals` upsert of `id` whose `activity` is `want`.
 async fn wait_activity(terms: &mut Subscription, id: &str, want: &str) -> anyhow::Result<Value> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1332,8 +1280,6 @@ async fn activity_follows_the_shell() -> anyhow::Result<()> {
     )
     .await?;
     wait_activity(&mut terms, &id, "idle").await?;
-    // A running command that prints and then goes quiet after input is
-    // guessed to need input.
     call(
         &ctx,
         "terminal.input",
@@ -1350,7 +1296,6 @@ async fn activity_follows_the_shell() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Activities `id` goes through on `terminals` until it reaches `until`.
 async fn activities_until(
     terms: &mut Subscription,
     id: &str,
@@ -1380,7 +1325,6 @@ async fn activities_until(
 
 #[tokio::test]
 async fn a_quiet_command_is_not_waiting_for_input() -> anyhow::Result<()> {
-    // idle_ms is 300; the command prints nothing for well over that.
     let (dir, ctx) = setup().await?;
     let mut terms = ctx
         .subscribe_local(client(), "terminals", json!({}), None)
@@ -1401,7 +1345,6 @@ async fn a_quiet_command_is_not_waiting_for_input() -> anyhow::Result<()> {
     wait_activity(&mut terms, &id, "running").await?;
     let seen = activities_until(&mut terms, &id, "idle").await?;
     assert!(!seen.iter().any(|a| a == "needs_input"), "{seen:?}");
-    // Nobody watched, and it finished: that is news.
     wait_attention(&ctx, &id).await?;
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
     ctx.cancel.cancel();
@@ -1411,11 +1354,9 @@ async fn a_quiet_command_is_not_waiting_for_input() -> anyhow::Result<()> {
 #[tokio::test]
 async fn input_before_the_first_prompt_is_not_echoed_ahead_of_it() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
-    // A slow startup file widens the window in which typed input is echoed.
     std::fs::write(dir.path().join(".bashrc"), "sleep 0.3\nPS1='prompt$ '\n")?;
     let id = create(
         &ctx,
-        // macOS's bash otherwise starts with a notice that zsh is the default.
         json!({"workspace_id": "wks_1", "command": "bash",
                "env": {"HOME": dir.path().to_string_lossy(),
                        "BASH_SILENCE_DEPRECATION_WARNING": "1"}}),
@@ -1440,11 +1381,6 @@ async fn input_before_the_first_prompt_is_not_echoed_ahead_of_it() -> anyhow::Re
 
 #[tokio::test]
 async fn a_flood_is_not_held_back_by_the_mirror() -> anyhow::Result<()> {
-    // Parsing `yes` runs near 1 MB/s even in release, so 20 MB within 15 s
-    // means the reader did not wait for the mirror. The flood itself takes
-    // about 8 s on a Mac, so the usual 10 s `wait_exit` is too tight there
-    // under load. `-opost`: the kernel's newline translation alone is about
-    // that slow.
     let (_dir, ctx) = setup().await?;
     let started = std::time::Instant::now();
     let id = create(
@@ -1459,7 +1395,6 @@ async fn a_flood_is_not_held_back_by_the_mirror() -> anyhow::Result<()> {
     .await
     .map_err(|_| anyhow::anyhow!("20 MB of yes took over 15 s"))?;
     eprintln!("20 MB of yes in {:?}", started.elapsed());
-    // The mirror skipped most of it but shows the end.
     assert!(capture(&ctx, &id).await?.contains("DONE"));
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
     ctx.cancel.cancel();
@@ -1482,7 +1417,6 @@ async fn scrollback_is_bounded_by_config() -> anyhow::Result<()> {
     )
     .await?;
     let lines: Vec<&str> = cap["text"].as_str().unwrap_or_default().lines().collect();
-    // 100 history rows above the 24-row screen, whose last row is the empty one after 500.
     assert_eq!(lines.first(), Some(&"378"), "{lines:?}");
     assert_eq!(lines.last(), Some(&"500"));
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
@@ -1542,7 +1476,6 @@ async fn rename_updates_title_and_tells_subscribers() -> anyhow::Result<()> {
     .await
     .err();
     assert_eq!(err.map(|e| e.code), Some("not_found".into()));
-    // Client-only: an agent in the same workspace may not rename.
     let agent = Caller::Agent {
         name: "a".into(),
         agent_id: "agt_1".into(),
@@ -1613,7 +1546,6 @@ async fn agents_get_a_plain_shell_inside_their_workspace() -> anyhow::Result<()>
     assert_eq!(code(r), Some("bad_request".into()));
     assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
 
-    // A plain shell, in the workspace or a directory inside it.
     let sub = dir.path().join("sub").to_string_lossy().to_string();
     for cwd in [None, Some("sub"), Some(sub.as_str())] {
         let mut p = json!({"workspace_id": "wks_1", "title": "mine"});
@@ -1624,7 +1556,6 @@ async fn agents_get_a_plain_shell_inside_their_workspace() -> anyhow::Result<()>
         assert_eq!(t["title"], "mine");
         call(&ctx, "terminal.remove", json!({"id": t["id"]})).await?;
     }
-    // Clients keep the full surface.
     let t = call(
         &ctx,
         "terminal.create",
@@ -1641,7 +1572,6 @@ async fn size_and_title_are_bounded() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
     let code = |r: ApiResult<Value>| r.err().map(|e| e.code);
     let bad = Some("bad_request".to_string());
-    // The mirror allocates every cell: a huge terminal would exhaust memory.
     for (cols, rows) in [(1001, 24), (80, 501), (0, 24), (80, 0), (65535, 65535)] {
         let p = json!({"workspace_id": "wks_1", "command": "sh", "cols": cols, "rows": rows});
         assert_eq!(
@@ -1691,7 +1621,6 @@ async fn size_and_title_are_bounded() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A bash terminal with `bashrc` as `~/.bashrc`, watched from the start.
 async fn bash_with_rc(
     ctx: &Ctx,
     dir: &tempfile::TempDir,
@@ -1733,8 +1662,6 @@ async fn bash_integration_works_under_set_u() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Startup that never reaches our prompt but prints text (here bash's rc
-/// execs `sh`) gets its held input after a short wait, not the full 3 s.
 #[tokio::test]
 async fn held_input_is_released_early_when_no_prompt_mark_comes() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
@@ -1754,20 +1681,15 @@ async fn held_input_is_released_early_when_no_prompt_mark_comes() -> anyhow::Res
     Ok(())
 }
 
-/// A program that floods queries and never reads its input: the answers
-/// must not fill its input queue or hold up the user's keys, so Ctrl-C
-/// still reaches it.
 #[tokio::test]
 async fn query_flood_does_not_block_input() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
-    // Non-canonical (a full input queue blocks writes), signals on.
     let script = r#"stty -icanon -echo; while :; do printf '\033[c\033[c\033[c\033[c'; done"#;
     let id = create(
         &ctx,
         json!({"workspace_id": "wks_1", "command": "sh", "args": ["-c", script]}),
     )
     .await?;
-    // Long enough to fill the pty's input queue many times over with answers.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let sent = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1782,8 +1704,6 @@ async fn query_flood_does_not_block_input() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The zsh to test with: `PASEO_TEST_ZSH`, else `zsh` on `PATH`. `None`
-/// skips the zsh tests; a `PASEO_TEST_ZSH` that names no file fails them.
 fn zsh() -> Option<String> {
     if let Some(z) = std::env::var_os("PASEO_TEST_ZSH").filter(|z| !z.is_empty()) {
         let z = std::path::PathBuf::from(z);
@@ -1796,8 +1716,6 @@ fn zsh() -> Option<String> {
         .map(|p| p.to_string_lossy().into())
 }
 
-/// A zsh terminal with `HOME` at `home` and the extra `env`, watched from the
-/// start. `None` when there is no zsh.
 async fn zsh_in(
     ctx: &Ctx,
     home: &std::path::Path,
@@ -1821,7 +1739,6 @@ async fn zsh_in(
     Ok(Some((id, out)))
 }
 
-/// Prints what the startup files set, then fails, so `D;1` ends the output.
 const ZSH_PROBE: &str = "echo \"rc=${FROM_RC-} env=${FROM_ENV-} profile=${FROM_PROFILE-} \
 login=${FROM_LOGIN-} zdotdir=${ZDOTDIR-unset}\"; hi; myfn; false\r";
 
@@ -1839,11 +1756,9 @@ fn write_zsh_files(dir: &std::path::Path, tag: &str) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn zsh_gets_shell_integration() -> anyhow::Result<()> {
-    // Only the OSC 633 `D` mark can raise attention within the minute.
     let (dir, ctx) = setup_full("idle_ms = 60000", |_| {}).await?;
     let home = dir.path().join("user");
     write_zsh_files(&home, "home")?;
-    // A plain `zsh` reads .zshenv and .zshrc; `zsh -l` the login files too.
     for (args, profile, login) in [(json!([]), "", ""), (json!(["-l"]), "home", "home")] {
         let Some((id, mut out)) = zsh_in(&ctx, &home, args, json!({})).await? else {
             return Ok(());
@@ -1865,7 +1780,6 @@ async fn zsh_gets_shell_integration() -> anyhow::Result<()> {
         })
         .await?;
         assert_eq!(t["activity"], "idle");
-        // An empty line runs nothing: no `D` for it.
         call(
             &ctx,
             "terminal.input",
@@ -1875,7 +1789,6 @@ async fn zsh_gets_shell_integration() -> anyhow::Result<()> {
         let seen = read_until(&mut out, "\x1b]633;D;0\x07").await?;
         assert_eq!(seen.matches("\x1b]633;D;").count(), 1, "{seen:?}");
         drop(out);
-        // Unwatched, the `D` raises attention at once.
         call(&ctx, "terminal.input", json!({"id": id, "data": "true\r"})).await?;
         wait_attention(&ctx, &id).await?;
         call(&ctx, "terminal.remove", json!({"id": id})).await?;
@@ -1908,7 +1821,6 @@ async fn zsh_reads_the_users_zdotdir_and_restores_it() -> anyhow::Result<()> {
             seen.contains("alias-zdot") && seen.contains("fn-zdot"),
             "{seen:?}"
         );
-        // Exported, so a child zsh reads the user's files, not ours.
         call(
             &ctx,
             "terminal.input",
@@ -1923,7 +1835,6 @@ async fn zsh_reads_the_users_zdotdir_and_restores_it() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The common `~/.zshenv` that moves everything else under `~/.config/zsh`.
 #[tokio::test]
 async fn zsh_follows_a_zdotdir_set_in_zshenv() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
@@ -1941,7 +1852,6 @@ async fn zsh_follows_a_zdotdir_set_in_zshenv() -> anyhow::Result<()> {
         };
         call(&ctx, "terminal.input", json!({"id": id, "data": ZSH_PROBE})).await?;
         let seen = read_until(&mut out, "\x1b]633;D;1\x07").await?;
-        // zsh itself reads .zshenv only from the first ZDOTDIR.
         let want = format!("rc=conf env=home profile={l} login={l} zdotdir={conf_s}");
         assert!(seen.contains(&want), "want {want:?} in {seen:?}");
         call(&ctx, "terminal.remove", json!({"id": id})).await?;
@@ -2011,8 +1921,6 @@ async fn zsh_input_before_the_first_prompt_is_held() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A `.zshrc` under `nounset` that assigns `precmd_functions` and has its
-/// own precmd reading `$?`.
 #[tokio::test]
 async fn zsh_hooks_survive_the_users_zshrc() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;
@@ -2098,7 +2006,6 @@ async fn titles_follow_the_program_until_renamed() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
     let id = create(&ctx, json!({"workspace_id": "wks_1", "command": "cat"})).await?;
     assert_eq!(title(&ctx, &id).await?, "cat");
-    // `cat` prints each input line back; a burst settles on the last title.
     call(
         &ctx,
         "terminal.input",
@@ -2111,7 +2018,6 @@ async fn titles_follow_the_program_until_renamed() -> anyhow::Result<()> {
         Ok((title(&ctx, &id).await? == "two").then_some(()))
     })
     .await?;
-    // Clearing the title goes back to the default.
     call(
         &ctx,
         "terminal.input",
@@ -2136,7 +2042,6 @@ async fn titles_follow_the_program_until_renamed() -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(title(&ctx, &id).await?, "mine");
 
-    // A named terminal keeps its name.
     let named = create(
         &ctx,
         json!({"workspace_id": "wks_1", "command": "cat", "title": "named"}),
@@ -2154,8 +2059,6 @@ async fn titles_follow_the_program_until_renamed() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An agent hook in a terminal reports with the env the terminal was given;
-/// the report sets the activity and raises attention as the hook says.
 #[tokio::test]
 async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> {
     use paseo_terminals::agent_hooks::{self, HookState};
@@ -2221,11 +2124,9 @@ async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> 
     assert_eq!(hook("claude", "UserPromptSubmit", None).await?, Some(204));
     assert_eq!(activity().await?, "running");
     assert_eq!(call(&ctx, "attention.list", json!({})).await?, json!([]));
-    // The turn ends: idle, and `finished` for nobody watching.
     assert_eq!(hook("claude", "Stop", None).await?, Some(204));
     assert_eq!(activity().await?, "idle");
     assert_eq!(wait_attention(&ctx, &id).await?, "finished");
-    // A new turn clears it; a question raises `needs_input`.
     assert_eq!(hook("codex", "PreToolUse", None).await?, Some(204));
     assert_eq!(call(&ctx, "attention.list", json!({})).await?, json!([]));
     let idle_prompt = Some(r#"{"notification_type":"idle_prompt"}"#);
@@ -2236,7 +2137,6 @@ async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> 
     assert_eq!(activity().await?, "needs_input");
     assert_eq!(wait_attention(&ctx, &id).await?, "needs_input");
 
-    // Refusals: a wrong token or terminal, a bad body, a browser.
     let body = |id: &str, token: &str| {
         json!({"terminalId": id, "token": token, "state": HookState::Idle}).to_string()
     };
@@ -2251,7 +2151,6 @@ async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> 
     assert_eq!(browser, 403);
     assert_eq!(activity().await?, "needs_input");
 
-    // After exit the token is dead.
     call(&ctx, "terminal.kill", json!({"id": id})).await?;
     wait_exit(&ctx, &id).await?;
     assert_eq!(post(body(&id, &token)).await?, Some(403));
@@ -2259,7 +2158,6 @@ async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// A raw HTTP POST with extra header lines; the status code.
 async fn raw_post(url: &str, body: &str, headers: &str) -> anyhow::Result<u16> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let rest = url.trim_start_matches("http://");

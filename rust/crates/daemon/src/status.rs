@@ -1,6 +1,3 @@
-//! `daemon.status`: process and host diagnostics for the app's host settings
-//! page and diagnostics sheet, and `paseo daemon status`.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,27 +63,16 @@ pub struct ProviderStatus {
     pub on_path: bool,
 }
 
-/// How long status waits for `provider.list`. That call can wait seconds for
-/// catalog probes of freshly installed providers; status only needs the PATH
-/// check, so it answers with the last list it saw instead of waiting.
 const PROVIDERS_WAIT: Duration = Duration::from_millis(300);
 
-/// How long status waits for a fresh agent or workspace count. Those lists
-/// wait behind startup recovery, the agent holder and the disk: on a loaded
-/// host minutes, during which an upgrade preflight and every health check
-/// polled a status that did not answer. Status answers with the last count.
 const COUNT_WAIT: Duration = Duration::from_secs(1);
 
-/// A value status reports that another method computes and that can be slow.
-/// One refresh runs at a time, in the background; status waits a moment for
-/// it and otherwise answers with the last value.
 struct Recent<T> {
     state: Arc<Mutex<RecentState<T>>>,
 }
 
 struct RecentState<T> {
     last: Option<T>,
-    /// Closed when the refresh in flight ends.
     refreshing: Option<tokio::sync::watch::Receiver<()>>,
 }
 
@@ -110,9 +96,6 @@ impl<T> Default for Recent<T> {
 }
 
 impl<T: Clone + Send + 'static> Recent<T> {
-    /// The value `refresh` makes if it ends within `wait`, else the last one.
-    /// `refresh` runs only when no refresh is in flight; a `None` keeps the
-    /// last value.
     async fn get<F>(&self, wait: Duration, refresh: F) -> Option<T>
     where
         F: std::future::Future<Output = Option<T>> + Send + 'static,
@@ -139,13 +122,11 @@ impl<T: Clone + Send + 'static> Recent<T> {
                 }
             }
         };
-        // Ends when the sender drops: the refresh stored its value.
         let _ = tokio::time::timeout(wait, done.changed()).await;
         paseo_core::lock(&self.state).last.clone()
     }
 }
 
-/// What status keeps between calls.
 #[derive(Clone, Default)]
 struct Last {
     providers: Recent<Vec<ProviderStatus>>,
@@ -185,8 +166,6 @@ pub fn register(reg: &mut Registry) {
 }
 
 async fn list_providers(ctx: Ctx) -> Option<Vec<ProviderStatus>> {
-    // `probe: false` asks `provider.list` to skip probing; versions that
-    // don't know it ignore it, which is what the wait below is for.
     let v = ctx
         .call_local(
             Caller::Internal,
@@ -217,7 +196,6 @@ async fn len_of(ctx: Ctx, method: &'static str, params: Value) -> Option<usize> 
 }
 
 async fn status(ctx: &Ctx, started: Instant, last: &Last) -> DaemonStatus {
-    // Each waits at most its moment, all at once.
     let (providers, agents, workspaces) = tokio::join!(
         last.providers
             .get(PROVIDERS_WAIT, list_providers(ctx.clone())),
@@ -272,9 +250,6 @@ mod tests {
 
     use super::*;
 
-    /// `agent.list` stuck behind startup recovery on a loaded host: status
-    /// still answers at once, with the count null until the list answers,
-    /// and never starts a second list while one waits.
     #[tokio::test]
     async fn status_answers_while_a_list_waits() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

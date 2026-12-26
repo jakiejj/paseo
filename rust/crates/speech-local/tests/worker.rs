@@ -1,9 +1,3 @@
-//! The speech worker with real models: Piper speaks a sentence, Silero finds the turn in it, and
-//! Whisper transcribes it back. The models download from the sherpa-onnx releases (about 140 MB),
-//! so this runs only when `PASEO_TEST_SPEECH_MODELS` names a directory to keep them in.
-//!
-//! The download failure paths and the worker protocol run without models.
-
 use std::path::PathBuf;
 
 use paseo_speech_local::protocol::VadEvent;
@@ -60,7 +54,6 @@ async fn a_spoken_sentence_round_trips() -> anyhow::Result<()> {
     assert!(samples.len() > rate as usize, "at least a second of speech");
     let speech16 = resample(&samples, rate, 16_000);
 
-    // Silence, the sentence, silence: one turn.
     let vad = speech.vad_session().await?;
     let mut audio = vec![0i16; 8_000];
     audio.extend_from_slice(&speech16);
@@ -81,7 +74,6 @@ async fn a_spoken_sentence_round_trips() -> anyhow::Result<()> {
         "heard {text:?}"
     );
 
-    // Silence transcribes to nothing without loading anything.
     let quiet = speech.transcribe(stt, &[0i16; 16_000]).await?;
     assert_eq!(quiet.text, "");
     Ok(())
@@ -120,7 +112,6 @@ async fn a_missing_model_fails_the_request_not_the_worker() -> anyhow::Result<()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(err.contains("model file is missing"), "{err}");
-    // The worker is still up: voice activity runs from the bundled Silero model.
     let vad = speech.vad_session().await?;
     assert!(vad.push(&[0i16; 16_000]).await?.is_empty());
     Ok(())
@@ -151,7 +142,6 @@ async fn a_download_that_is_not_the_archive_fails_and_is_reported() -> anyhow::R
         InstallState::Failed { .. }
     ));
     assert!(!library.downloading(id));
-    // Nothing partial is left behind.
     assert!(
         !dir.path()
             .join(".downloads")

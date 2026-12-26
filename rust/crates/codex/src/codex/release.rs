@@ -1,4 +1,3 @@
-//! Codex's non-Homebrew release channel.
 use anyhow::{Result, anyhow};
 use reqwest::Client;
 
@@ -34,8 +33,6 @@ async fn latest_tag(client: &Client, api: &str, page: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{api} has no tag_name"))
 }
 
-// Inspect the redirect without fetching its destination. The installation lane
-// applies a single deadline to the API request and this fallback together.
 async fn redirect_tag(page: &str) -> Result<String> {
     let page = reqwest::Url::parse(page)?;
     let response = Client::builder()
@@ -56,7 +53,6 @@ async fn redirect_tag(page: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{page} did not redirect to a release tag"))?;
     let encoded = &target.path()[prefix.path().len()..];
     let invalid = || anyhow!("{page} returned an invalid release tag");
-    // percent_decode_str leaves malformed escapes intact, unlike decodeURIComponent.
     for (index, _) in encoded.match_indices('%') {
         if !encoded
             .as_bytes()

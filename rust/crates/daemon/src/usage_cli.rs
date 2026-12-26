@@ -1,5 +1,3 @@
-//! `paseo usage features`: local feature and RPC use counts. Design: `docs/feature-usage.md`.
-
 use std::collections::BTreeMap;
 
 use paseo_core::usage::day_key;
@@ -7,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::{Api, Output};
 
-/// Per key: count and the latest use (epoch ms, if the daemon reported one).
 type Totals = BTreeMap<String, (u64, Option<i64>)>;
 
 pub async fn features(
@@ -57,7 +54,6 @@ pub async fn features(
     }
 }
 
-/// `30d` → 30. All-time when the flag is absent; the caller handles that.
 pub fn parse_days(s: &str) -> anyhow::Result<u32> {
     let n = s
         .strip_suffix('d')
@@ -71,7 +67,6 @@ pub fn parse_days(s: &str) -> anyhow::Result<u32> {
     Ok(days)
 }
 
-/// Add one host's report rows: counts sum, last use is the latest.
 fn merge(totals: &mut Totals, registry: &mut std::collections::BTreeSet<String>, report: &Value) {
     if let Some(ids) = report.get("registry").and_then(Value::as_array) {
         registry.extend(ids.iter().filter_map(Value::as_str).map(str::to_string));
@@ -100,7 +95,6 @@ fn sorted_rows(totals: &Totals) -> Vec<(String, u64, Option<i64>)> {
     rows
 }
 
-/// RPC method names from `rpc.list`, without the usage methods (never counted).
 fn method_names(methods: &Value) -> Vec<String> {
     methods
         .as_array()
@@ -112,7 +106,6 @@ fn method_names(methods: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Methods with no `rpc:<kind>:<method>` key counted in the window.
 fn unused_methods(names: &[String], totals: &Totals) -> Vec<String> {
     let used: std::collections::BTreeSet<String> = totals
         .iter()
@@ -132,7 +125,6 @@ fn unused_methods(names: &[String], totals: &Totals) -> Vec<String> {
         .collect()
 }
 
-/// Reachable hosts from `host.list`, this host included.
 async fn reachable_hosts(api: &Api) -> anyhow::Result<Vec<String>> {
     let list = api.call("host.list", Value::Null).await?;
     Ok(list

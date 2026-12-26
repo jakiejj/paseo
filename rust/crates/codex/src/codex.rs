@@ -1,13 +1,3 @@
-//! The native Codex adapter (V3 W6, DESIGN D4): drives `codex app-server`
-//! (newline-delimited JSON-RPC on stdio) and presents it to the runtime as
-//! an ACP agent, the agent end of a [`Conn::in_process`] pair. The runtime
-//! is unchanged: it sends the ACP requests it sends every adapter, plus the
-//! Paseo task extension ([`TASKS_METHOD`], [`TASK_STOP_METHOD`]) this
-//! adapter advertises, because Codex names its background terminals.
-//!
-//! One app-server process serves one session (thread). The ACP session id
-//! is the Codex thread id, so `session/load` resumes the thread.
-
 mod compaction;
 pub mod items;
 pub mod plans;
@@ -31,25 +21,16 @@ use paseo_provider::acp::{
 
 use paseo_provider::instances::codex::API_KEY_PROVIDER_NAME;
 
-/// Private to the in-process pair. The normal task list is a presentation
-/// of commands in the root thread, not proof all loaded threads are idle.
 pub const CAN_STOP: &str = "_paseo/codex/canStopRuntime";
 
-/// How often a running command's output is re-sent, at most.
 const OUTPUT_EVERY: Duration = Duration::from_millis(250);
-/// The tail of a running command's output the timeline is sent.
 const OUTPUT_TAIL: usize = 64 * 1024;
-/// How long a steer waits for `turn/start` to name the turn.
 const TURN_ID_WAIT: Duration = Duration::from_secs(5);
-/// Pages read of a paginated list, at most (TS `readCodexModelPages`).
 const MAX_PAGES: usize = 100;
-/// A forced stop's SIGTERM grace before SIGKILL, and then how long it waits
-/// for the app-server to exit (TS `APP_SERVER_*_SHUTDOWN_TIMEOUT_MS`).
 const FORCE_GRACE: Duration = Duration::from_secs(2);
 const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_HOOK_REJECTION: &str = "Prompt rejected by a UserPromptSubmit hook.";
 
-/// `codex app-server`: the agent's own command when it runs one, else `codex` on PATH.
 pub fn launch_app_server(l: &paseo_plugin::ProviderLaunch) -> Launch {
     let app_server = l.args.iter().any(|a| a == "app-server");
     Launch {
@@ -113,14 +94,12 @@ impl paseo_plugin::SessionArchive for Archive {
             let params = json!({"threadId": session_id});
             if archived {
                 conn.request("thread/archive", params).await?;
-            } else if let Err(err) = conn.request("thread/unarchive", params.clone()).await {
-                // An already active thread also has no archived rollout. Verify it still exists.
-                if !err.message.contains(&format!(
+            } else if let Err(err) = conn.request("thread/unarchive", params.clone()).await
+                && (!err.message.contains(&format!(
                     "no archived rollout found for thread id {session_id}"
-                )) || conn.request("thread/read", params).await.is_err()
-                {
-                    return Err(err.into());
-                }
+                )) || conn.request("thread/read", params).await.is_err())
+            {
+                return Err(err.into());
             }
             Ok(())
         })
@@ -128,7 +107,6 @@ impl paseo_plugin::SessionArchive for Archive {
     }
 }
 
-/// The side of the one-shot app-server: it answers no requests and keeps no state.
 struct Quiet;
 
 #[async_trait]
@@ -156,7 +134,6 @@ impl Handler for Quiet {
     async fn closed(&self, _conn: &Arc<Conn>) {}
 }
 
-/// Start `codex app-server` and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
     let launch = app_server_launch(launch);
     let inner = Arc::new(Inner {
@@ -172,10 +149,6 @@ pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::R
     Ok(ours)
 }
 
-/// `launch` with the agent's `PASEO_AGENT_ID` pinned in Codex's shell
-/// policy: Codex's shell inheritance can filter it out of tool shells, and the
-/// `paseo` CLI uses it to recognise (and refuse some commands from) agent
-/// shells. TS passes the same `-c` override.
 fn app_server_launch(launch: &Launch) -> Launch {
     let mut launch = launch.clone();
     if let Some(id) = launch.env.get("PASEO_AGENT_ID") {
@@ -188,15 +161,12 @@ fn app_server_launch(launch: &Launch) -> Launch {
     launch
 }
 
-/// The model provider of an instance with its own endpoint (`customCodexConfig`).
 struct CustomProvider {
     selected: String,
-    /// Every key the launch defines, the selected one included.
     keys: Vec<String>,
 }
 
 impl CustomProvider {
-    /// Read back from the arguments the launch was given.
     fn of(args: &[String]) -> Option<Self> {
         let string = |value: &str| serde_json::from_str::<String>(value).ok();
         let mut selected = None;
@@ -213,7 +183,6 @@ impl CustomProvider {
             }
         }
         let selected = selected?;
-        // An API key alone selects a provider too, but leaves a thread the one it was saved with.
         let name = names.get(&selected)?.as_deref()?;
         (name != API_KEY_PROVIDER_NAME).then(|| Self {
             selected,
@@ -225,19 +194,12 @@ impl CustomProvider {
 #[derive(Default)]
 struct Inner {
     custom_provider: Option<CustomProvider>,
-    /// To `codex app-server`.
     app: OnceLock<Arc<Conn>>,
-    /// The agent end of the ACP pair: to the runtime.
     acp: OnceLock<Arc<Conn>>,
-    /// The runtime's end of that pair.
     runtime: OnceLock<Weak<Conn>>,
-    /// Approval requests awaiting a decision in the Paseo client, keyed by
-    /// Codex's JSON-RPC request id.
     pending_approvals: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     st: Mutex<St>,
     terminals: Arc<terminals::Terminals>,
-    /// Woken when the turn is named by `turn/started` or ends: an interrupt
-    /// Codex refused before `turn/started` waits for it.
     turn_changed: tokio::sync::Notify,
 }
 
@@ -252,30 +214,19 @@ struct St {
     supports_auto_review: bool,
     modes: plans::Modes,
     compactions: compaction::Compactions,
-    /// `model/list`, for the config options.
     models: Vec<Value>,
-    /// The `session/prompt` being answered.
     turn: Option<Turn>,
-    /// Numbers the turns, so an interrupt can tell its turn ended.
     turn_seq: u64,
-    /// The session's working directory: `skills/list` is scoped to it.
     cwd: Option<String>,
-    /// Items whose text arrived as deltas: their completion adds nothing.
     streamed: HashSet<String>,
-    /// Commands of the running turn, by item id and process id: those are
-    /// not background tasks (yet).
     fg_items: HashSet<String>,
     fg_procs: HashSet<String>,
-    /// Running commands' output so far and when it was last sent.
     output: HashMap<String, (String, Instant)>,
-    /// Commands and file changes the user denied, by item id, until Codex
-    /// settles them as `declined` (TS `deniedItemErrors`).
     denied: HashMap<String, String>,
 }
 
 impl St {
     fn accept_work(&mut self, thread: Option<&Value>, turn: Option<&Value>, item: &Value) {
-        // Pre-prompt compaction and hook context can precede a rejected input.
         if !item.is_object()
             || ["id", "type"]
                 .iter()
@@ -299,8 +250,6 @@ impl St {
         }
     }
 
-    // Same choices as codex-feature-definitions.ts. The catalog can name
-    // Fast "priority", and 0.156+ accepts Flex without advertising it.
     fn speed_tiers(&self) -> Vec<(&str, &str)> {
         let selected = match &self.model {
             Some(id) => self
@@ -344,29 +293,19 @@ impl St {
 
 struct Turn {
     seq: u64,
-    /// Codex's turn id, once `turn/start` or `turn/started` named it.
     id: Option<String>,
-    /// The id `turn/started` reported. Until then `turn/interrupt` names no
-    /// turn (TS `currentTurnId`).
     started: Option<String>,
     done: oneshot::Sender<Result<Value, RpcError>>,
-    /// The runtime sent `session/cancel`: the turn ends as cancelled.
     cancel: bool,
-    /// The cancel came before `turn/start` was answered: interrupt once it is.
     deferred: bool,
-    /// An interrupt request is under way (TS `activeInterrupt`).
     interrupting: bool,
-    /// An `error` notification Codex will not retry.
     error: Option<String>,
     proposal: Option<String>,
-    // A steer acknowledgement can precede the last output of the previous model call.
-    // Bind echoed input to the next message at item start, before its first delta.
     consumed: Vec<String>,
     answers: HashMap<String, Vec<String>>,
     prompt: PromptOutcome,
 }
 
-// One native turn can contain accepted input and rejected follow-ups in either order.
 enum PromptOutcome {
     Unobserved,
     Accepted,
@@ -438,7 +377,6 @@ impl Inner {
         options
     }
 
-    /// Send the runtime a `session/update`.
     async fn update(&self, update: Value) {
         let Some(acp) = self.acp.get() else { return };
         let sid = self.st().thread.clone().unwrap_or_default();
@@ -450,8 +388,6 @@ impl Inner {
             .await;
     }
 
-    /// TS `canStopRuntime`: `false` while the session is in use; an error
-    /// when safety could not be established (a failed or malformed probe).
     async fn can_stop(&self) -> Result<bool, RpcError> {
         let (Ok(app), Ok(root)) = (self.app(), self.thread()) else {
             return Ok(false);
@@ -496,10 +432,6 @@ impl Inner {
     }
 }
 
-/// A failed turn's error: its message, with the failure variant as its code
-/// the way TS `formatTurnFailedMessage` shows a `turn_failed` code, and the
-/// turn's error object as the data, which keeps `codexErrorInfo` for
-/// [`RpcError::unavailable`], as codex-acp does.
 fn failed_turn(error: &Value, notified: Option<String>) -> RpcError {
     let mut msg = error["message"]
         .as_str()
@@ -516,9 +448,6 @@ fn failed_turn(error: &Value, notified: Option<String>) -> RpcError {
     e
 }
 
-/// The variant of a turn's `codexErrorInfo` (TS `codexTurnErrorCode`).
-/// Codex serializes unit variants as strings and data-bearing variants as
-/// single-key objects; only the variant name is the code.
 fn turn_error_code(info: &Value) -> Option<&str> {
     match info {
         Value::String(s) => Some(s.as_str()).filter(|s| !s.is_empty()),
@@ -535,13 +464,10 @@ fn invalid(msg: impl Into<String>) -> RpcError {
     }
 }
 
-/// Codex refused `turn/interrupt` because no turn is active.
 fn already_idle(e: &RpcError) -> bool {
     e.code == -32600 && e.message == "no active turn to interrupt"
 }
 
-/// The turn Codex says is active when `turn/interrupt` named another:
-/// `expected active turn id <ours> but found <actual>`.
 fn active_turn_mismatch(e: &RpcError) -> Option<String> {
     if e.code != -32600 {
         return None;
@@ -551,10 +477,6 @@ fn active_turn_mismatch(e: &RpcError) -> Option<String> {
     Some(actual.trim().to_string()).filter(|a| !a.is_empty())
 }
 
-/// Every page of a cursor-paginated list, each entry with an `id` once (a
-/// later page's copy replaces it in place), as TS `readCodexModelPages`
-/// reads `model/list`. A repeated cursor or more than [`MAX_PAGES`] pages
-/// fails rather than loops or drops the rest.
 async fn paged(app: &Conn, method: &str, mut params: Value) -> Result<Vec<Value>, RpcError> {
     let mut out: Vec<Value> = vec![];
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -589,8 +511,6 @@ async fn paged(app: &Conn, method: &str, mut params: Value) -> Result<Vec<Value>
     )))
 }
 
-// ----- the runtime's side: ACP in, Codex out -----
-
 struct AcpSide(Arc<Inner>);
 
 #[async_trait]
@@ -605,7 +525,6 @@ impl Handler for AcpSide {
             match st.turn.as_mut() {
                 Some(t) => {
                     t.cancel = true;
-                    // TS awaits the pending `turn/start` before interrupting.
                     t.deferred = t.id.is_none();
                     !t.deferred
                 }
@@ -637,8 +556,6 @@ impl Handler for AcpSide {
             "session/set_model" => i.set("model", params["modelId"].as_str().unwrap_or_default()),
             m if m == STEER_METHOD => i.steer(&params).await,
             FORCE_CANCEL_METHOD => i.force_cancel().await,
-            // A failure is not a veto: the idle sweep retries without
-            // restarting the idle period.
             CAN_STOP => match tokio::time::timeout(Duration::from_secs(10), i.can_stop()).await {
                 Ok(result) => result.map(Value::Bool),
                 Err(_) => Err(RpcError::internal("Runtime safety probe timed out")),
@@ -652,7 +569,6 @@ impl Handler for AcpSide {
         }
     }
 
-    /// The runtime let go of us: stop Codex.
     async fn closed(&self, _conn: &Arc<Conn>) {
         if let Some(app) = self.0.app.get() {
             app.kill().await;
@@ -685,7 +601,6 @@ impl Inner {
         }))
     }
 
-    /// The model catalog; empty when Codex cannot list it.
     async fn load_models(&self) {
         let Ok(app) = self.app() else { return };
         if let Ok(response) = app.request("collaborationMode/list", json!({})).await {
@@ -700,9 +615,6 @@ impl Inner {
         }
     }
 
-    /// Thread params shared by `thread/start` and `thread/resume`. No `approvalsReviewer`: the
-    /// runtime sets the agent's mode after the session opens, and every `turn/start` names the
-    /// reviewer.
     fn thread_params(&self, params: &Value) -> Value {
         let mut st = self.st();
         st.cwd = params["cwd"].as_str().map(String::from);
@@ -719,7 +631,6 @@ impl Inner {
         p
     }
 
-    /// Take the model and effort a thread reports.
     fn adopt(&self, resp: &Value) {
         let mut st = self.st();
         st.thread = resp["thread"]["id"]
@@ -739,10 +650,6 @@ impl Inner {
             .or(fallback);
     }
 
-    /// Keep a resumed thread's Plan mode, as TS `applyImportedThreadSettings`
-    /// does on import ([`Self::adopt`] keeps its model and effort). The runtime
-    /// then applies the agent's saved options over them and saves what the
-    /// session reports.
     fn restore(&self, resp: &Value) {
         let mut st = self.st();
         match resp["collaborationMode"]["mode"].as_str() {
@@ -764,9 +671,6 @@ impl Inner {
         }
         self.adopt(&resp);
         {
-            // The user's Codex config can choose the reviewer, so report the mode the thread
-            // runs in (TS `shouldPromoteThreadResponseToAutoReview`). The thread was started
-            // with the policy the two modes share.
             let mut st = self.st();
             if st.supports_auto_review && items::is_auto_reviewer(&resp["approvalsReviewer"]) {
                 st.mode = items::AUTO_REVIEW_MODE.to_string();
@@ -791,8 +695,6 @@ impl Inner {
         if let Some(custom) = &self.custom_provider {
             let read = json!({"threadId": sid, "includeTurns": false});
             let saved = self.app()?.request("thread/read", read).await?;
-            // The thread's provider when it is one of ours. Any other thread gets the explicit
-            // selection, so Codex can refuse the mismatch.
             p["modelProvider"] = match saved["thread"]["modelProvider"].as_str() {
                 Some(saved) if custom.keys.iter().any(|key| key == saved) => json!(saved),
                 _ => json!(custom.selected),
@@ -864,8 +766,6 @@ impl Inner {
             .unwrap_or_else(|_| Err(RpcError::internal("codex app-server exited")))
     }
 
-    /// The enabled skills Codex lists for the session's directory. A failed list
-    /// leaves the prompt's mentions as written, rather than failing the prompt.
     async fn list_skills(&self) -> Vec<skills::Skill> {
         let cwd = self.st().cwd.clone().unwrap_or_default();
         let Ok(app) = self.app() else { return vec![] };
@@ -878,8 +778,6 @@ impl Inner {
         }
     }
 
-    /// Codex's `UserInput`s for a prompt. A skill mention in user text becomes a
-    /// `skill` input ahead of the prompt: that is how Codex loads the skill.
     async fn prompt_input(&self, blocks: &[Value]) -> Vec<Value> {
         if !skills::has_candidate(blocks) {
             return items::user_input(blocks);
@@ -894,8 +792,6 @@ impl Inner {
         input
     }
 
-    /// Codex named the running turn, in the `turn/start` answer or by
-    /// `turn/started`: interrupt it if a cancel was waiting.
     fn turn_named(self: &Arc<Self>, id: &str, started: bool) {
         let deferred = {
             let mut st = self.st();
@@ -916,7 +812,6 @@ impl Inner {
         }
     }
 
-    /// Interrupt the running turn, once at a time, without waiting on Codex.
     fn interrupt(self: &Arc<Self>) {
         let Ok(app) = self.app().cloned() else { return };
         let (thread, seq) = {
@@ -931,7 +826,6 @@ impl Inner {
             (thread, t.seq)
         };
         let this = self.clone();
-        // Tracked, so the next prompt waits for the interrupted turn's cleanup.
         self.terminals.track(async move {
             this.interrupt_turn(&app, &thread, seq).await;
             if let Some(t) = this.st().turn.as_mut().filter(|t| t.seq == seq) {
@@ -940,16 +834,12 @@ impl Inner {
         });
     }
 
-    /// The running turn's `(started, id)` while it is turn `seq`.
     fn turn_ids(&self, seq: u64) -> Option<(Option<String>, Option<String>)> {
         let st = self.st();
         let t = st.turn.as_ref().filter(|t| t.seq == seq)?;
         Some((t.started.clone(), t.id.clone()))
     }
 
-    /// Port of `requestForegroundInterrupt`. Codex answers `turn/interrupt`
-    /// when the turn aborts, so the request has no timeout; the turn ends
-    /// with `turn/completed`, which answers the prompt.
     async fn interrupt_turn(&self, app: &Arc<Conn>, thread: &str, seq: u64) {
         let mut named: Option<String> = None;
         let mut mismatch_retried = false;
@@ -978,7 +868,6 @@ impl Inner {
                 }
                 Err(e) => e,
             };
-            // A Codex exit ends the turn as cancelled (AppSide::closed).
             if self.turn_ids(seq).is_none() || app.is_closed() {
                 return;
             }
@@ -991,12 +880,10 @@ impl Inner {
                 continue;
             }
             if !already_idle(&error) {
-                // A transient failure leaves the app-server running.
                 tracing::warn!(target: "paseo_agents::codex", "codex turn/interrupt: {}", error.message);
                 return;
             }
             if saw_started {
-                // Codex has no turn left to interrupt: it ended.
                 self.finish_interrupted(seq);
                 return;
             }
@@ -1012,8 +899,6 @@ impl Inner {
                 }
                 Some((Some(_), _)) => {}
                 Some((None, _)) if !startup_retried => {
-                    // Older Codex refuses before `turn/started`; that is
-                    // not an idle turn. Ask again once Codex names it.
                     wait.await;
                     if let Some((Some(_), _)) = self.turn_ids(seq) {
                         startup_retried = true;
@@ -1031,15 +916,12 @@ impl Inner {
         }
     }
 
-    /// The app-server ended. Call before the turn is answered, so that no prompt sent on that
-    /// answer reaches this adapter while it closes.
     fn close_runtime_end(&self) {
         if let Some(conn) = self.runtime.get().and_then(Weak::upgrade) {
             conn.mark_closed();
         }
     }
 
-    /// End turn `seq` (any turn when `None`) as cancelled.
     fn finish_interrupted(&self, seq: impl Into<Option<u64>>) {
         let seq = seq.into();
         let t = {
@@ -1062,10 +944,6 @@ impl Inner {
         }
     }
 
-    /// Port of `forceInterruptForegroundTurn`: stop the app-server's process
-    /// group, SIGTERM then SIGKILL, and end the turn as cancelled once the
-    /// exit is confirmed. The adapter ends with it; the runtime's next
-    /// prompt resumes the thread in a new app-server.
     async fn force_cancel(&self) -> Result<Value, RpcError> {
         let app = self.app()?.clone();
         {
@@ -1084,7 +962,6 @@ impl Inner {
             .await
             .is_err()
         {
-            // The turn keeps its slot: no prompt may start beside a live turn.
             return Err(RpcError::internal("Codex app-server did not report exit"));
         }
         self.close_runtime_end();
@@ -1092,7 +969,6 @@ impl Inner {
         Ok(json!({}))
     }
 
-    /// Answer the `session/prompt` of turn `id`.
     fn turn_done(&self, turn: &Value) {
         let id = turn["id"].as_str();
         let t = {
@@ -1182,8 +1058,6 @@ impl Inner {
     async fn steer(&self, params: &Value) -> Result<Value, RpcError> {
         let not_running = Ok(json!({"outcome": "promptRequired"}));
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
-        // Codex loads skills only at turn start (`turn/steer` ignores them), so a steer that
-        // mentions one goes out as the next prompt, which starts a turn that loads it.
         if skills::has_candidate(&blocks) {
             let mentions = skills::resolve(&blocks, &self.list_skills().await).mentioned;
             if !mentions.is_empty() {
@@ -1209,7 +1083,6 @@ impl Inner {
         let req = json!({"threadId": thread, "input": input, "expectedTurnId": turn, "clientUserMessageId": client_id});
         match self.app()?.request("turn/steer", req).await {
             Ok(_) => Ok(json!({"outcome": "injected", "steerId": client_id})),
-            // The turn ended (or is ending) under us: it goes as a prompt.
             Err(e) => {
                 tracing::debug!(target: "paseo_agents::codex", "codex turn/steer: {e}");
                 not_running
@@ -1266,8 +1139,6 @@ impl Inner {
     }
 }
 
-// ----- Codex's side: app-server notifications and requests -----
-
 struct AppSide(Arc<Inner>);
 
 #[async_trait]
@@ -1282,7 +1153,6 @@ impl Handler for AppSide {
             }
             return;
         }
-        // One thread per process; anything else (a subagent's) is not ours.
         if let Some(t) = params["threadId"].as_str()
             && i.st().thread.as_deref().is_some_and(|ours| ours != t)
         {
@@ -1295,7 +1165,6 @@ impl Handler for AppSide {
         {
             i.terminals.observe(app, method, &params);
         }
-        // Plan items can be consumed by proposal handling below.
         match method {
             "item/started" | "item/completed" => i.st().accept_work(
                 params.get("threadId"),
@@ -1382,7 +1251,6 @@ impl Handler for AppSide {
             "item/completed" => i.item(&params["item"], false).await,
             _ => {}
         }
-        // After the match, so the foreground sets it updated are what a re-list sees.
         if may_change_tasks {
             i.tasks_changed().await;
         }
@@ -1429,8 +1297,6 @@ impl Handler for AppSide {
                     .unwrap_or(Value::Null);
                 Ok(items::user_input_answers(&params, &reply))
             }
-            // An MCP approval, such as Computer Use asking to use an app: an allow or deny
-            // with the persistence choices Codex offers, as TS's.
             "mcpServer/elicitation/request" => {
                 let call_id = params["elicitationId"]
                     .as_str()
@@ -1450,7 +1316,6 @@ impl Handler for AppSide {
         }
     }
 
-    /// Codex exited: end the turn and the runtime's connection.
     async fn closed(&self, conn: &Arc<Conn>) {
         let i = &self.0;
         i.close_runtime_end();
@@ -1458,7 +1323,6 @@ impl Handler for AppSide {
         i.turn_changed.notify_waiters();
         if let Some(t) = t {
             if t.cancel {
-                // Stopped: TS settles the interrupted turn when Codex exits.
                 let _ = t.done.send(Ok(json!({"stopReason": "cancelled"})));
                 if let Some(acp) = i.acp.get() {
                     acp.kill().await;
@@ -1479,8 +1343,6 @@ impl Handler for AppSide {
     }
 }
 
-/// Whether an app-server notification may have changed the background-terminal set: a command
-/// started or ended (a foreground one that outlives its turn becomes a task), or a turn ended.
 fn may_change_tasks(method: &str, params: &Value) -> bool {
     match method {
         "item/started" | "item/completed" => params["item"]["type"] == "commandExecution",
@@ -1490,9 +1352,6 @@ fn may_change_tasks(method: &str, params: &Value) -> bool {
 }
 
 impl Inner {
-    /// Ask the person about `req` (a `session/request_permission`) and return the runtime's
-    /// outcome, `Null` when it failed or Codex resolved the request first
-    /// (`serverRequest/resolved`).
     async fn ask_permission(&self, acp: &Arc<Conn>, req: Value) -> Value {
         let cancel = tokio_util::sync::CancellationToken::new();
         let request_id = paseo_provider::acp::request_id().map(|id| id.to_string());
@@ -1518,7 +1377,6 @@ impl Inner {
         outcome
     }
 
-    /// Tell the runtime its session's background tasks may have changed.
     async fn tasks_changed(&self) {
         let Some(acp) = self.acp.get() else { return };
         let sid = self.st().thread.clone().unwrap_or_default();
@@ -1644,7 +1502,6 @@ impl Inner {
                         true
                     });
                     if steered {
-                        // TS records the message at Codex's echo of it (`handleUserMessageItem`).
                         self.update(json!({"sessionUpdate": STEER_CONSUMED, "steerId": client}))
                             .await;
                     }
@@ -1691,7 +1548,6 @@ impl Inner {
                     st.denied.remove(id)
                 };
                 if let Some(mut u) = items::tool_call(item, started) {
-                    // Codex settles a declined item without a reason; keep the denial's.
                     if let Some(message) = denied
                         && u["status"] == "failed"
                     {
@@ -1712,8 +1568,6 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
 
-    /// TS `keeps Paseo caller identity in the Codex shell policy` (create and
-    /// resume both spawn through [`super::spawn`]).
     #[test]
     fn shell_policy_keeps_the_paseo_agent_id() {
         let id = "00000000-0000-4000-8000-000000000301";
@@ -1738,7 +1592,6 @@ mod tests {
         assert_eq!(app_server_launch(&side).args, ["app-server"]);
     }
 
-    /// An app-server whose `model/list` answers each request's params.
     struct Pages(fn(&Value) -> Value);
 
     #[async_trait]
@@ -1763,8 +1616,6 @@ mod tests {
             .collect())
     }
 
-    /// TS `codex-model-pages.test.ts`: "the Codex catalog follows
-    /// model/list cursors and includes each model once".
     #[tokio::test]
     async fn model_list_follows_cursors_and_includes_each_model_once() {
         let ids = model_ids(|p| {
@@ -1779,8 +1630,6 @@ mod tests {
         assert_eq!(ids, ["first", "second"]);
     }
 
-    /// TS `codex-model-pages.test.ts`: "a repeating model/list cursor fails
-    /// instead of looping".
     #[tokio::test]
     async fn a_repeating_model_list_cursor_fails_instead_of_looping() {
         let e = model_ids(|_| json!({"data": [{"id": "first"}], "nextCursor": "again"}))
@@ -1789,9 +1638,6 @@ mod tests {
         assert!(e.message.contains("repeated a cursor"), "{}", e.message);
     }
 
-    /// TS `codex-app-server-agent.test.ts` "forwards only the failure
-    /// variant of $info as the turn_failed code": the variant is the code,
-    /// shown as TS `formatTurnFailedMessage` shows it.
     #[test]
     fn a_failed_turn_names_only_its_failure_variant() {
         let cases = [

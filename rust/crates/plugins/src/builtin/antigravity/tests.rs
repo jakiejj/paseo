@@ -1,5 +1,3 @@
-//! Translated from `plugins/antigravity-provider/server/provider.test.ts`.
-// The fake `agy` is a shell script, so the tests that run it are unix-only.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
@@ -56,7 +54,6 @@ fn keeps_relayed_subagent_calls_out_and_waits_for_the_load_replay() {
     );
 }
 
-/// TS `autoAcceptMode` in `createAntigravityProvider`.
 #[test]
 fn full_access_is_the_default_unattended_mode_over_agy_default() {
     let auto = provider()
@@ -74,7 +71,6 @@ fn full_access_is_the_default_unattended_mode_over_agy_default() {
     assert_eq!(auto.mode.color_tier.as_deref(), Some("dangerous"));
 }
 
-/// A fake `agy` shell script in a temp dir. Every run appends its arguments to `requests.log`.
 struct Fake {
     _dir: tempfile::TempDir,
     exe: PathBuf,
@@ -171,7 +167,6 @@ async fn memoizes_agy_version_by_binary_stat() {
     assert!(p.status(Some(&launch)).await.available);
     assert_eq!(fake.invocations().len(), 1);
 
-    // Modifying the binary invalidates the stat-keyed cache.
     fake.write(r#"case "$*" in *--version*) echo "1.5.0";; esac"#);
     let status = p.status(Some(&launch)).await;
     assert!(!status.available);
@@ -249,7 +244,6 @@ async fn reads_the_version_agy_prints() {
     assert_eq!(version.as_deref(), Some("1.6.2"));
 }
 
-/// A wrapper launch (`[sh, script, acp]`) runs `sh script --version`.
 #[cfg(unix)]
 #[tokio::test]
 async fn runs_version_through_a_wrapper() {
@@ -288,8 +282,6 @@ fn separates_skills_from_built_in_commands() {
         assert_eq!(p.command_kind(name), Some(CommandKind::Skill), "{name}");
     }
 }
-
-// ------------------------------------------------------------- tool calls
 
 struct Call {
     name: &'static str,
@@ -342,7 +334,6 @@ fn maps_run_command_to_a_shell() {
         "execute",
         json!({"CommandLine": "printf test; exit 7", "WaitMsBeforeAsync": 5000, "toolSummary": "Run exit code test"}),
     );
-    // Running: no output yet.
     assert_eq!(
         call.map(&[]).1,
         Some(json!({"type": "shell", "command": "printf test; exit 7"}))
@@ -375,7 +366,6 @@ fn maps_reads_with_their_line_range() {
         call.map(&[]).1,
         Some(json!({"type": "read", "file_path": "/repo/probe.txt", "offset": 2, "limit": 1}))
     );
-    // Without a location the input's path; an end before the start gives no limit.
     let call = Call::new(
         "view_file",
         "read",
@@ -385,7 +375,6 @@ fn maps_reads_with_their_line_range() {
         call.map(&[]).1,
         Some(json!({"type": "read", "file_path": "/repo/a.txt", "offset": 5}))
     );
-    // A read with no path anywhere keeps the daemon's reading.
     assert_eq!(Call::new("read_file", "read", json!({})).map(&[]).1, None);
 }
 
@@ -474,7 +463,6 @@ fn splits_mcp_calls_into_server_and_tool() {
         mcp_of(&mcp),
         Some(("local_tools".into(), "echo_message".into()))
     );
-    // `paseo` and `paseo_get` both prefix it: the wire name stays.
     let ambiguous = Call::new(
         "mcp_paseo_get_agent_status",
         "other",
@@ -487,11 +475,9 @@ fn splits_mcp_calls_into_server_and_tool() {
             Some(json!({"type": "unknown", "input": {"agentId": "agent-1"}, "output": null}))
         )
     );
-    // Two servers could own this name, so Paseo claims neither.
     assert_eq!(mcp_of(&ambiguous), None);
 }
 
-// agy names an MCP call in `name` (1.5.25) or inside a `call_mcp_tool` wrapper (1.5.16).
 #[test]
 fn names_wrapped_mcp_calls_by_server_and_tool() {
     let servers = ["test_mcp".to_string()];
@@ -523,7 +509,6 @@ fn names_wrapped_mcp_calls_by_server_and_tool() {
         .expect("a patch");
     assert_eq!(patch.name.as_deref(), Some("test_mcp.echo_ping"));
     assert_eq!(patch.mcp.map(|m| m.server), Some("test_mcp".into()));
-    // A shell call claims no MCP identity.
     let shell = Call::new("run_command", "execute", json!({"CommandLine": "ls"}));
     assert!(
         provider()
@@ -767,7 +752,6 @@ fn agy_transcripts_history_limit_keeps_lifecycle() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The cases of TS `turn-error.test.ts`.
 #[test]
 fn finds_the_error_a_failed_turn_puts_in_its_reply() {
     const NOT_FOUND: &str = "NOT_FOUND (code 404): Requested entity was not found.";
@@ -802,8 +786,6 @@ fn finds_the_error_a_failed_turn_puts_in_its_reply() {
     }
 }
 
-/// TS usage.test.ts: "maps a weekly remaining fraction of %s without affecting the 5h window".
-/// agy 1.6.4 reports more than 100% remaining on a weekly bucket.
 #[test]
 fn a_bucket_with_more_than_its_quota_left_keeps_usage_available() {
     for (remaining, used) in [(0.0, 100.0), (1.0, 0.0), (1.007751226425171, 0.0)] {

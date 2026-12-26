@@ -1,5 +1,3 @@
-//! Idempotent creates and prompts, images and provider switches.
-
 use super::*;
 
 #[tokio::test]
@@ -48,7 +46,6 @@ async fn create_sends_images_with_the_first_prompt() -> anyhow::Result<()> {
             .collect()
     };
 
-    // A new chat's first message with a photo attached.
     let with_text: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -67,11 +64,8 @@ async fn create_sends_images_with_the_first_prompt() -> anyhow::Result<()> {
         .find(|i| i.kind == TimelineKind::UserMessage)
         .ok_or_else(|| anyhow::anyhow!("no user message"))?;
     assert_eq!(user.data["text"], "what is this?");
-    // Session create records inline images on the first user message, as TS
-    // does: saved as uploaded files, the item names each file.
     assert_recorded_image(&e, &user.data);
 
-    // A photo with no text still makes the first prompt.
     let image_only: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -133,7 +127,6 @@ async fn prompt_with_op_is_idempotent() -> anyhow::Result<()> {
     let retry = call(&ctx1, "agent.prompt", prompt.clone()).await?;
     assert_eq!(first, retry);
     call(&ctx1, "agent.wait", json!({"id": a.id})).await?;
-    // The op outlives a daemon restart.
     ctx1.cancel.cancel();
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(ctx1);
@@ -150,7 +143,6 @@ async fn prompt_with_op_is_idempotent() -> anyhow::Result<()> {
     let items: Vec<TimelineItem> =
         serde_json::from_value(call(&ctx2, "agent.timeline.get", json!({"id": a.id})).await?)?;
     assert_eq!(of_kind(&items, TimelineKind::UserMessage).len(), 1);
-    // A different op is another prompt.
     call(
         &ctx2,
         "agent.prompt",
@@ -179,8 +171,6 @@ async fn prompt_op_reused_for_another_prompt_is_refused() -> anyhow::Result<()> 
         )
         .await?;
     assert_eq!(first["queued"], false);
-    // Sent right away, then queued behind that turn: both receipts check
-    // the input.
     let queued = e
         .call(
             "agent.prompt",
@@ -206,7 +196,6 @@ async fn prompt_op_reused_for_another_prompt_is_refused() -> anyhow::Result<()> 
         )
         .await;
     assert_eq!(reused.err().map(|e| e.code), Some("conflict".into()));
-    // The same input is still a retry.
     let retry = e
         .call(
             "agent.prompt",
@@ -226,7 +215,6 @@ async fn prompt_op_reused_for_another_prompt_is_refused() -> anyhow::Result<()> 
     until("hang prompt", || prompts() == 1).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(prompts(), 1, "refused reuses send nothing");
-    // Stop pauses the queue, so nothing else is sent.
     e.call("agent.cancel", json!({"id": a.id})).await?;
     e.wait(&a.id).await?;
     assert_eq!(prompts(), 1);
@@ -249,7 +237,6 @@ async fn prompt_op_receipt_without_fingerprint_still_answers_retries() -> anyhow
         )
         .await?,
     )?;
-    // A receipt an earlier build saved: the bare result.
     let old = json!({"prompt": "prm_old", "queued": false, "position": 0});
     rusqlite::Connection::open(&db_path)?.execute(
         "INSERT INTO prompt_ops (agent_id, op, result, created_at) VALUES (?1, 'p-old', ?2, ?3)",
@@ -273,10 +260,6 @@ async fn prompt_op_receipt_without_fingerprint_still_answers_retries() -> anyhow
     Ok(())
 }
 
-/// The daemon stops after admitting an op-keyed prompt and before the
-/// provider has it. The prompt and its receipt were saved first, so the next
-/// daemon sends it once, and a retry gets the receipt and sends nothing.
-/// (`holder_process` covers SIGKILL at both points.)
 #[tokio::test]
 async fn prompt_op_admitted_before_a_crash_is_sent_once() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -350,8 +333,6 @@ async fn prompt_op_admitted_before_a_crash_is_sent_once() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// [`write_config`] plus a second fake provider, `fake2`, logging to
-/// `acp2.log`, with `extra_env` in its env.
 fn write_config_with_fake2(home: &Path, extra_env: &str) -> anyhow::Result<()> {
     write_config(home)?;
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
@@ -376,10 +357,6 @@ fn user_messages(items: &[TimelineItem]) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// `agent.provider.switch` with a prompt on an idle agent admits the prompt
-/// before the switch. The daemon stops after the switch and before the new
-/// provider has the prompt: the next daemon sends it once, to the new
-/// provider, without switching again or repeating its message.
 #[tokio::test]
 async fn immediate_switch_prompt_survives_a_stop_before_dispatch() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -447,7 +424,6 @@ async fn immediate_switch_prompt_survives_a_stop_before_dispatch() -> anyhow::Re
     Ok(())
 }
 
-/// A switch waiting for a turn to end is saved: the next daemon runs it.
 #[tokio::test]
 async fn a_waiting_switch_survives_a_restart() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -494,9 +470,6 @@ async fn a_waiting_switch_survives_a_restart() -> anyhow::Result<()> {
     anyhow::bail!("the waiting switch did not run after the restart")
 }
 
-/// A queued switch that fails goes back to the front of the queue under the
-/// same id, with no user message. Once the switch works, the prompt is sent
-/// once and its message shown once.
 #[tokio::test]
 async fn failed_queued_switch_requeues_under_the_same_id() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -547,7 +520,6 @@ async fn failed_queued_switch_requeues_under_the_same_id() -> anyhow::Result<()>
         "no message for the failed switch"
     );
 
-    // The next turn's end tries the switch again; now it works.
     std::fs::remove_file(&flag)?;
     e.call("agent.prompt", json!({"id": a.id, "text": "next"}))
         .await?;

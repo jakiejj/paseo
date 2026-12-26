@@ -1,9 +1,3 @@
-//! Agent runtime: one [`AgentRt`] per agent holds its record, timeline state,
-//! prompt queue and (while it runs) the ACP adapter process.
-//!
-//! Lock rule: never hold `st` across an ACP request. The adapter's reader task
-//! needs `st` to handle the notifications that precede every response.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -65,27 +59,14 @@ pub use tasks::BackgroundTask;
 
 pub const AGENTS_TOPIC: &str = "agents";
 pub const TIMELINE_TOPIC: &str = "agent.timeline";
-/// An agent's prompt queue: snapshot then the full queue on every change.
 pub const QUEUE_TOPIC: &str = "agent.queue";
 pub const TASKS_TOPIC: &str = "agent.tasks";
-/// Upper bound on the idle sweep interval.
 const IDLE_SWEEP: Duration = Duration::from_secs(60);
-/// How long shutdown waits for an agent's state lock before giving up on it.
 const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
-/// An idle adapter's transcript writes count as its own for this long after
-/// its last activity. Later writes may also come from background work.
 pub const OWN_WRITE_GRACE: Duration = Duration::from_secs(3);
-/// On a turn's error item and its `agent.error` event: the provider cannot
-/// run turns now ([`RpcError::unavailable`]: `auth`, `usage_limit` or
-/// `rate_limit`), which is not this build's fault.
 pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
 
-/// A provider's error, with [`RpcError::unavailable`] kept as
-/// `data.provider_unavailable`. That one is the provider's state, not a
-/// fault here, so it is not logged as an internal error.
 fn provider_error(e: RpcError) -> ApiError {
-    // Hook feedback is already addressed to the user. The RPC wrapper
-    // would append the transport code and the raw error data.
     if e.data
         .as_ref()
         .is_some_and(|d| d["errorKind"] == "prompt_rejected")
@@ -101,52 +82,27 @@ fn provider_error(e: RpcError) -> ApiError {
     err
 }
 
-/// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
 const RESUME_PROMPT: &str = "Resume working.";
-/// The sender of a switch that `agent.provider.switch_many` queued.
 pub(crate) const SWITCH_SENDER: &str = "provider-switch";
-/// Sent to the new provider when the work before a switch was cut off.
 pub(crate) const SWITCH_RESUME: &str = "You take over this conversation from another model, which was cut off in the middle of its work. The transcript above ends where it stopped. Its last command may have run only in part, so check the current state of the files first, then continue the work.";
-/// Bound the RPC even when a provider fails to complete its handshake.
 const RELOAD_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
-/// A catalog probe that takes longer is abandoned.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a stopped probe's processes get to exit before SIGKILL.
 const PROBE_GRACE: Duration = Duration::from_secs(2);
-/// How long `cancel` waits for a prompt being written before sending anyway.
 const CANCEL_GATE: Duration = Duration::from_secs(5);
-/// A Stop repeated this long after the first forces the turn to end
-/// ([`paseo_provider::acp::FORCE_CANCEL_METHOD`]); sooner, it joins the first (TS
-/// `FORCE_INTERRUPT_MIN_ELAPSED_MS`), so a double tap does not kill a
-/// provider that is still winding down.
 const FORCE_STOP_AFTER: Duration = Duration::from_secs(2);
-/// How long a forced stop may take (TS `FORCE_INTERRUPT_RESCUE_TIMEOUT_MS`).
 const FORCE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
-/// A turn kept open for background tools ends this long after the last
-/// update once they are done, when the adapter sends no `usage_update`.
 const DEFER_QUIET: Duration = Duration::from_secs(2);
 
-/// Assistant text that streams in outside a turn (background work an adapter
-/// reports between turns) is finished as its own item once it has been quiet
-/// this long, so it never stays `done: false` while the agent is idle.
 const STRAY_QUIET: Duration = Duration::from_millis(500);
 
-/// A turn an adapter started without a prompt, as Claude Code does when a
-/// background task it ran finishes: an open `turn` async task
-/// ([`paseo_provider::acp::air_client_meta`]). It runs the agent like a prompt turn
-/// until the task ends or the adapter that reported it exits.
 struct ProviderTurn {
     task: String,
     conn: Arc<Conn>,
 }
 
-/// The first Stop of a turn, for the escalation of a repeated one (TS
-/// `ActiveStopCancellation`).
 struct StopMark {
-    /// `turn:<n>` for a prompt turn, `task:<id>` for a [`ProviderTurn`].
     key: String,
     at: Instant,
-    /// A forced stop was sent; later Stops join it.
     forced: bool,
 }
 
@@ -174,19 +130,12 @@ pub struct ConfigOption {
 pub struct Prompt {
     pub text: String,
     pub images: Vec<Image>,
-    // Saved once at admission, including for queued turns. Older queues have only inline bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) uploaded_images: Vec<Value>,
     pub sender: String,
-    /// Set when another agent sent it: the adapter gets it inside a
-    /// `<paseo-system>` envelope (spec 2.3) instead of as user input.
     pub source: Option<Source>,
-    /// Move the agent to this provider before sending (`agent.provider.switch`
-    /// while a turn runs): the switch waits in the queue with the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<ProviderSwitch>,
-    /// Who sent it ([`paseo_core::origin`]), kept on its `user_message` and never sent to
-    /// the provider. Unset for an agent sender, which `source` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<paseo_core::origin::MessageOrigin>,
 }
@@ -220,22 +169,16 @@ pub struct SwitchResult {
     pub prompt: Option<PromptResult>,
 }
 
-/// The agent a prompt came from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub host: String,
     pub agent_id: String,
     pub title: Option<String>,
-    /// Set on an agent subscription's notice about this agent
-    /// (`crate::subscriptions`): `finished`, `errored`, `permission-required`
-    /// or `closed`. The envelope is then `kind="agent-notification"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
 
 impl Prompt {
-    /// The agent ref (`<host>/<id>`) this prompt is a subscription notice
-    /// from, or `None` for any other prompt (real work).
     pub(crate) fn notice_from(&self) -> Option<String> {
         self.source
             .as_ref()
@@ -243,7 +186,6 @@ impl Prompt {
             .map(|s| agent_ref(&s.host, &s.agent_id))
     }
 
-    /// The origin its `user_message` records: the sending agent, else [`Prompt::origin`].
     pub(crate) fn recorded_origin(&self) -> Option<paseo_core::origin::MessageOrigin> {
         match &self.source {
             Some(src) => Some(paseo_core::origin::MessageOrigin::source(
@@ -254,9 +196,6 @@ impl Prompt {
         }
     }
 
-    /// What a retry of an `agent.prompt` `op` must match: everything the
-    /// caller sent and who sent it. The source agent's title is left out; a
-    /// rename between the attempts changes it.
     pub(crate) fn fingerprint(&self) -> String {
         let images: Vec<(&str, &str)> = self
             .images
@@ -267,7 +206,6 @@ impl Prompt {
             .source
             .as_ref()
             .map(|s| (s.host.as_str(), s.agent_id.as_str()));
-        // A tuple serializes as an array, so the bytes do not depend on map ordering.
         let canonical = serde_json::to_string(&(
             "prompt-op-v1",
             &self.text,
@@ -280,7 +218,6 @@ impl Prompt {
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
 
-    // isLeadingSlashCommand in protocol/timeline-turn.ts.
     fn is_command(&self) -> bool {
         self.source.is_none()
             && self
@@ -323,8 +260,6 @@ impl Prompt {
         data
     }
 
-    /// TS delivery.ts formatBatch: join plain messages with a blank line.
-    /// With attachments, interleave text and images in admission order.
     fn blocks(&self, batch: &[Queued], images: bool) -> (Vec<Value>, bool) {
         let rows = std::iter::once(self).chain(batch.iter().map(|q| &q.p));
         let has_images = rows.clone().any(|p| !p.images.is_empty());
@@ -344,7 +279,6 @@ impl Prompt {
         (blocks, false)
     }
 
-    /// The text the adapter receives.
     fn wire_text(&self) -> String {
         match &self.source {
             Some(src) => envelope(src, &self.text),
@@ -353,16 +287,10 @@ impl Prompt {
     }
 }
 
-/// The agents whose subscription notices alone make up a turn of `rows`;
-/// `None` when any row is a real prompt.
 fn turn_notices<'a>(rows: impl Iterator<Item = &'a Prompt>) -> Option<BTreeSet<String>> {
     rows.map(Prompt::notice_from).collect()
 }
 
-/// A `<paseo-system kind="agent-instructions">` prompt block.
-/// A permission's tool call (or the `tool_call` update before it) is for
-/// Paseo's `speak` tool, which voice mode approves: over MCP, as a native
-/// tool, and as OpenCode names it (TS `VOICE_SPEAK_TOOLS`).
 fn is_voice_speak(tool: &Value, tl: &Timeline) -> bool {
     const NAMES: [&str; 3] = ["mcp__paseo__speak", "speak", "paseo_speak"];
     let known = tool["toolCallId"].as_str().and_then(|id| tl.tool_data(id));
@@ -398,8 +326,6 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-/// Agent-to-agent message envelope, the same shape Paseo's daemon uses.
-/// A subscription notice is `kind="agent-notification"` with its `event`.
 pub fn envelope(src: &Source, text: &str) -> String {
     let title = src
         .title
@@ -458,10 +384,6 @@ pub struct PromptResult {
     pub position: usize,
 }
 
-/// An `agent.prompt` `op`'s stored receipt (`prompt_ops.result`): the result
-/// a retry gets back and the [`Prompt::fingerprint`] the retry must match.
-/// Builds that read the row as a bare [`PromptResult`] ignore the extra key.
-/// A receipt saved before fingerprints existed matches any retry.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PromptReceipt {
     #[serde(flatten)]
@@ -470,7 +392,6 @@ pub(crate) struct PromptReceipt {
     pub fingerprint: Option<String>,
 }
 
-/// An `agent.prompt` `op` being admitted: its key and its prompt's fingerprint.
 pub(crate) struct PromptOp<'a> {
     pub key: &'a str,
     pub fingerprint: String,
@@ -485,7 +406,6 @@ impl PromptOp<'_> {
     }
 }
 
-/// Longest `text` preview in [`QueuedPrompt`], in characters.
 const QUEUE_PREVIEW: usize = 200;
 
 /// A prompt waiting in an agent's queue (`agent.queue`).
@@ -517,34 +437,22 @@ pub struct QueuedPrompt {
     pub position: usize,
 }
 
-/// The saved queue: the in-flight prompt, if any, then the waiting ones.
 fn queue_json(inflight: Option<&Arc<Queued>>, queue: &VecDeque<Arc<Queued>>) -> ApiResult<String> {
     let rows: Vec<&Queued> = inflight.into_iter().chain(queue).map(Arc::as_ref).collect();
     serde_json::to_string(&rows).map_err(internal)
 }
 
-/// A prompt in [`State::queue`].
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued {
     id: String,
     created_at: i64,
     p: Prompt,
-    /// A steer that could not go into the running turn. It stays ahead of
-    /// the ordinary queued prompts, in the order it was sent. Rows persisted
-    /// before this field existed read as `false`.
     #[serde(default)]
     steer: bool,
-    /// Its turn has begun and the adapter may not have it yet: the
-    /// in-flight prompt ([`State::inflight`]), saved first in the queue so a
-    /// restart sends it once. Never listed in `agent.queue`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     admitted: bool,
-    /// As in TS delivery.ts, a new queued message can reopen the queue.
-    /// Removing that message before dispatch leaves the earlier rows held.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     held: bool,
-    /// The remaining rows of a promoted dispatch. Keep each original
-    /// message with its id and attachments across in-flight recovery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     batch: Vec<Queued>,
 }
@@ -562,8 +470,6 @@ impl Queued {
         }
     }
 
-    /// A switch that waits for the agent's work to end. Only
-    /// [`AgentRt::run_waiting_switch`] takes it; what is behind it waits too.
     fn waits(&self) -> bool {
         self.p.switch.as_ref().is_some_and(|s| s.when_settled)
     }
@@ -577,8 +483,6 @@ impl Queued {
             && !self.p.sender.starts_with("change-request:")
     }
 
-    /// Take the first compatible dispatch group of a promoted FIFO prefix,
-    /// as TS delivery.ts dispatchGroups does. A command or a switch travels alone.
     fn take_prefix(queue: &mut VecDeque<Arc<Self>>, target: usize) -> ApiResult<Self> {
         let mut first = Arc::unwrap_or_clone(
             queue
@@ -595,15 +499,12 @@ impl Queued {
         Ok(first)
     }
 
-    /// The id its rows share on the timeline (`data.batch`) when several messages go out as one
-    /// provider prompt, so a rewind counts them once ([`crate::rewind::provider_prompts`]).
     fn batch_id(&self) -> Option<&str> {
         (!self.batch.is_empty()).then_some(self.id.as_str())
     }
 
     fn thread_post(&self) -> Option<&str> {
         let thread = self.p.sender.strip_prefix("thread:")?;
-        // Older saved thread posts carry only the sender label.
         let from_thread = self.p.origin.as_ref().is_none_or(|origin| {
             origin.kind == "thread" && origin.source_id.as_deref() == Some(thread)
         });
@@ -693,7 +594,6 @@ pub(crate) struct HostApprovalParams {
     pub approve: String,
 }
 
-/// How long a host approval waits for a person. An unanswered one is withdrawn.
 const HOST_APPROVAL_WAIT: Duration = Duration::from_secs(600);
 
 enum PermissionAnswer<'a> {
@@ -727,7 +627,6 @@ impl PermissionDecisionParams {
                     "No answers for question or invalid decision",
                 ));
             }
-            // Match the form's unique headers, including repeated question titles.
             let mut headers = HashSet::new();
             let mut keyed = answers.clone();
             let mut mapped = BTreeMap::new();
@@ -745,10 +644,6 @@ impl PermissionDecisionParams {
                     header = format!("{base} ({n})");
                     n += 1;
                 }
-                // The app keys each answer by both header and question text.
-                // Prefer the header: the app makes it unique as above, while
-                // a repeated question text holds only the last answer. Drop
-                // the text copy either way.
                 let by_text = keyed.remove(text);
                 if let Some(v) = keyed.remove(&header).or(by_text) {
                     mapped.insert(q["field"].as_str().unwrap_or(text).to_string(), v);
@@ -829,21 +724,13 @@ struct Live {
     session_id: String,
     load_session: bool,
     images: bool,
-    /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
-    /// Steers go in as prompts of their own (`ProviderPlugin::steers_with_prompts`).
     prompt_steering: bool,
     deps_selected: bool,
     instructions_sent: Arc<AtomicBool>,
-    /// The shared-working-copy addendum went out on this connection and
-    /// the working copy is still shared (docs/jj.md, "Shared working copies").
     shared_sent: Arc<AtomicBool>,
-    /// The `mcpServers` the session runs with, for a side chat's fork (`/btw`).
     mcp: Vec<Value>,
-    /// Follows the session's background tasks; dropping it clears them.
     tasks: Option<Arc<tasks::TaskGuard>>,
-    /// When its process started (Unix ms). Not set for an import: the session may still have
-    /// work from the process it was imported from.
     runs_since: Option<i64>,
 }
 
@@ -855,7 +742,6 @@ enum SessionStart {
     Recover,
 }
 
-/// Between the end of a turn and the archive its agent asked for ([`Agents::archive_self`]).
 const SELF_ARCHIVE_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -871,108 +757,49 @@ struct State {
     tl: Timeline,
     live: Option<Live>,
     queue: VecDeque<Arc<Queued>>,
-    /// The prompt whose turn has begun but which `run_turn` has not yet
-    /// written to the adapter. It stays first in the saved queue until then
-    /// ([`AgentRt::admit`], [`AgentRt::settle_inflight`]).
     inflight: Option<Arc<Queued>>,
-    /// A holder stop held this queue back between turns.
     holder_queue_paused: bool,
-    /// The resume prompt restart recovery owes an interrupted agent. It goes out once the queue
-    /// is empty; a real prompt's turn or Stop drops it, a command or a notice does not.
     resume: Option<Prompt>,
-    /// Restart recovery waits for a slot. Cancelled when something else takes the agent over
-    /// ([`State::take_over`]).
     recovery_wait: Option<CancellationToken>,
-    /// Kept until the recovered session is open.
     recovery_slot: Option<recovery::Slot>,
-    /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
     turn: u64,
-    /// The queued prompt that preempted this turn (`agent.queue.promote`).
     promoted: Option<String>,
-    /// A turn loop is running (prompts queue behind it).
     busy: bool,
-    /// Cancel requested before the prompt reached the adapter.
     cancelled: bool,
-    /// Who sent `agent.cancel` for this turn (`Caller::name`).
     cancelled_by: Option<String>,
-    /// The account whose prompt the running turn answers
-    /// (`origin.account_id`), so revoking it cancels the turn.
     turn_account: Option<String>,
-    /// While resuming with `session/load`, the adapter replays history we already own.
     drop_updates: bool,
-    /// When the last history update ([`is_history_update`]) arrived, for the
-    /// load replay quiet period (`ProviderPlugin::load_replay_quiet_period`).
     last_update: Instant,
-    /// After a load replay's quiet period: history the adapter still replays
-    /// is dropped until the next prompt; only session state updates
-    /// ([`is_state_update`]) apply (TS `replayWindow = "skip"`).
     skip_replay: bool,
-    /// A mode switch is under way: the unattended mode approves nothing until
-    /// it is done (`AgentRt::set_mode`).
     unattended_paused: bool,
     token: Option<String>,
-    /// Bumped by archive, so an adapter start racing it can tell.
     epoch: u64,
     flush_scheduled: bool,
-    /// A `session/prompt` is out and unanswered: updates belong to its turn.
     in_turn: bool,
-    /// Bumped by each update applied outside a turn (see [`STRAY_QUIET`]).
     stray: u64,
-    /// A turn the adapter started on its own, while no prompt runs.
     provider_turn: Option<ProviderTurn>,
-    /// The running turn's first Stop.
     stop: Option<StopMark>,
-    /// Steers sent whose message is not in the timeline yet, by steer id.
     steers: HashMap<String, steer::Steered>,
-    /// The running turn's prompts, when steers go in as prompts ([`prompt_lane`]).
     lane: Option<prompt_lane::PromptLane>,
     last_active: Instant,
     awaited_agents: HashMap<String, usize>,
-    // Derived from durable subscriptions and forge watches. Never persist
-    // these counts on the agent itself or add them to provider task counts.
     subscription_waits: std::collections::BTreeSet<String>,
     forge_waits: usize,
-    /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
-    /// Last timeline revision handed out (see `TimelineItem::rev`).
     rev: u64,
-    /// Change-log seq of the latest logged version of each unfinished item;
-    /// a newer version deletes it (see [`AgentRt::apply`]).
     logged: HashMap<String, u64>,
-    /// Session config option ids that carry the model and mode, for adapters
-    /// that report them only as `configOptions` (claude-agent-acp has no
-    /// `models`). `None`: use `session/set_model` / `session/set_mode`.
     model_cfg: Option<String>,
     mode_cfg: Option<String>,
-    /// The session's `configOptions` as last reported.
     config_options: Value,
-    /// The directory of the running session, where its slash commands come from.
     session_cwd: Option<String>,
-    /// Config options asked for (`agent.set_option`, `agent.create`), by
-    /// option id or category; applied at every session start.
     options: store::Options,
-    /// Set by `agent.delete`: nothing may write the agent's rows again.
     deleted: bool,
-    /// The prompt returned but background tools keep the turn open (see
-    /// [`AgentRt::settle_background_tools`]).
     deferring: bool,
-    /// While `deferring`: the adapter sent `usage_update` with no tool call
-    /// keeping the turn open, its sign that the reply to them is complete.
     deferred_reply_done: bool,
-    /// Voice mode talks to this agent: its `speak` permission is approved
-    /// unasked (TS `buildVoiceModeToolPolicy`). Set by `agent.voice_mode.set`.
     voice_mode: bool,
-    /// Voice mode's instructions for the next prompt, sent ahead of it once
-    /// (TS puts them in the system prompt; ACP has none).
     voice_instructions: Option<String>,
-    /// The agents whose subscription notices alone make up the current (or,
-    /// while idle, the last) turn; `None` when a real prompt is in it, or a
-    /// provider started it. TS `wasTurnTriggeredOnlyByNotificationFrom`.
     turn_notices: Option<BTreeSet<String>>,
-    /// Answers the permission requests and questions it covers before anyone
-    /// is asked (`agent.create`'s `tool_policy`, see [`crate::tool_policy`]).
     tool_policy: Option<ToolPolicy>,
-    /// Subscribers sent a direct report since this turn's last tool started.
     reported_to: BTreeSet<String>,
 }
 
@@ -983,45 +810,26 @@ struct AgentRt {
     me: Weak<AgentRt>,
     st: tokio::sync::Mutex<State>,
     watch: watch::Sender<Agent>,
-    /// The prompt queue as `agent.queue` lists it; the `agent.queue` topic watches it.
     queue_tx: watch::Sender<Vec<QueuedPrompt>>,
-    /// The background tasks as `agent.tasks` lists them; empty without a live watch.
     tasks_tx: watch::Sender<Vec<BackgroundTask>>,
-    /// Bumped by each task watch started; see `TaskGuard`.
     tasks_generation: Arc<AtomicU64>,
     idle_clocks: Mutex<[idle::Clock; 2]>,
-    /// The adapter's extension notifications (`_`-prefixed methods), for the task watch.
     adapter_notes: broadcast::Sender<(String, Value)>,
-    /// Waiting permission requests: where the answer goes, and the token the
-    /// agent cancels when it withdraws the request.
     perms: Mutex<HashMap<String, (oneshot::Sender<Value>, CancellationToken)>>,
-    /// Streaming versions of open items that are not written to the change
-    /// log (see [`AgentRt::apply`]); merged into `agent.timeline` subscriptions.
     live_tx: broadcast::Sender<TimelineItem>,
-    /// Held while a prompt is checked and written, so a cancel is sent after it.
     send_gate: tokio::sync::Mutex<()>,
-    /// One adapter start at a time (a prompt can race the restart resume).
     start_lock: tokio::sync::Mutex<()>,
-    /// The running adapter, outside `st`: shutdown kills it even while a
-    /// turn holds the lock. Set from spawn (before the handshake) until it
-    /// is killed or exits.
     proc: Mutex<Option<Arc<Conn>>>,
-    /// Notified on every session update and on cancel, for a turn waiting
-    /// on background tools.
     wake: tokio::sync::Notify,
 }
 
-/// What [`AgentRt::rewind`] did to the conversation.
 pub struct Rewound {
     pub retired: usize,
-    /// When the oldest retired row was made.
     pub first_created_at: Option<i64>,
     pub files_before_op: Option<String>,
-    /// The `timeline_retirements` row the rewind wrote.
     pub retirement: i64,
 }
 
-/// Wakes a turn waiting on background tools once the update is handled.
 struct WakeOnDrop<'a>(&'a tokio::sync::Notify);
 
 impl Drop for WakeOnDrop<'_> {
@@ -1034,14 +842,6 @@ fn cancelled_outcome() -> Value {
     json!({"outcome": "cancelled"})
 }
 
-/// Wait for the answer to a permission request the agent may withdraw:
-/// `Ok(Some(answer))`, `Ok(None)` when it was dropped unanswered, or
-/// `request_cancelled` once `withdraw` (run when the agent withdrew it) took
-/// it back. An answer and a withdrawal can cross: `respond` may pass its
-/// withdrawn check just before the token is cancelled. `withdraw` holds the
-/// agent lock, as `respond` does while it sends, so when it finds nothing to
-/// take back the answer is already in `rx` and goes to the agent: the
-/// adapter always gets what `respond` reported, and exactly one reply.
 async fn answer_or_withdrawn<T>(
     mut rx: oneshot::Receiver<T>,
     withdrawn: &CancellationToken,
@@ -1069,7 +869,6 @@ impl AgentRt {
         last_rev: u64,
     ) -> Arc<Self> {
         let tl = Timeline::with_plugin(&agent.id, next_index, providers.plugin(&agent.provider));
-        // No session is live yet, so no background task runs (a stored count is stale).
         let mut agent = agent;
         agent.background_tasks = 0;
         let rt = Arc::new_cyclic(|me| AgentRt {
@@ -1147,8 +946,6 @@ impl AgentRt {
         rt
     }
 
-    /// Keeps `Agent::background_tasks` equal to the length of the task list, through every
-    /// change (a watch's report, a stop, a session ending). Ends with the runtime.
     fn follow_task_count(&self) {
         let mut rx = self.tasks_tx.subscribe();
         let me = self.me.clone();
@@ -1172,7 +969,6 @@ impl AgentRt {
         paseo_core::lock(&self.proc)
     }
 
-    /// Kill an adapter and drop it from the process slot.
     async fn kill_conn(&self, conn: &Arc<Conn>) {
         {
             let mut slot = self.proc_slot();
@@ -1183,7 +979,6 @@ impl AgentRt {
         conn.kill().await;
     }
 
-    /// Live-only streaming updates; see [`merge_live`].
     pub fn live_items(&self) -> broadcast::Receiver<TimelineItem> {
         self.live_tx.subscribe()
     }
@@ -1192,18 +987,14 @@ impl AgentRt {
         self.watch.borrow().clone()
     }
 
-    /// The agent as it changes. The channel closes when the runtime goes away (deleted).
     pub fn subscribe(&self) -> watch::Receiver<Agent> {
         self.watch.subscribe()
     }
 
-    /// Bring the capabilities that follow from the provider alone ([`provider_caps`]) up to
-    /// date, for a session started by a daemon that had other providers or features: they would
-    /// otherwise wait for the next adapter start. Connected clients get the agent update.
     async fn sync_provider_caps(&self) {
         let mut st = self.st.lock().await;
         if st.agent.session_id.is_none() {
-            return; // set when the session starts
+            return;
         }
         let want = provider_caps(&self.providers, &st.agent.provider);
         let mut caps: Vec<String> = st
@@ -1223,8 +1014,6 @@ impl AgentRt {
         }
     }
 
-    /// The folder an agent's adapter and session run in: the folder it was imported from,
-    /// else the workspace path.
     fn run_dir(agent: &Agent, workspace_path: &str) -> String {
         agent
             .cwd
@@ -1232,9 +1021,6 @@ impl AgentRt {
             .unwrap_or_else(|| workspace_path.to_string())
     }
 
-    /// The session a side chat (`/btw`) forks, as the adapter runs it: a fork with other MCP
-    /// servers or another model would miss the prompt cache. With no adapter running, the MCP
-    /// servers carry the token the next start uses.
     pub(crate) async fn side_open(&self) -> ApiResult<paseo_plugin::SideOpen> {
         let (agent, mcp, token) = {
             let st = self.st.lock().await;
@@ -1278,17 +1064,13 @@ impl AgentRt {
         })
     }
 
-    /// Includes adapters that are still starting.
     pub fn adapter_running(&self) -> bool {
         self.proc_slot().is_some()
     }
 
-    /// Whether Paseo is driving the session: a turn or start in flight (one
-    /// the adapter started on its own too, [`ProviderTurn`]), or an adapter
-    /// active within [`OWN_WRITE_GRACE`]. This only guides timeline import.
     pub fn driving(&self) -> bool {
         let Ok(st) = self.st.try_lock() else {
-            return true; // a turn holds the state
+            return true;
         };
         st.busy
             || st.provider_turn.is_some()
@@ -1297,10 +1079,6 @@ impl AgentRt {
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
     }
 
-    /// Append the turns of a session continued outside Paseo, as complete
-    /// items. Writes nothing and returns false while Paseo drives the
-    /// session ([`Self::driving`]). Background work can write between turns,
-    /// so even a complete transcript turn cannot justify stopping the adapter.
     pub async fn append_external(&self, items: Vec<(TimelineKind, Value)>) -> bool {
         let mut st = self.st.lock().await;
         if st.deleted
@@ -1320,23 +1098,10 @@ impl AgentRt {
             effects.extend(st.tl.push(kind, data, true));
         }
         self.apply(&mut st, effects).await;
-        // Bumps `updated_at`, so lists sort the agent as recently active.
         self.update(&mut st, |_| {}).await;
         true
     }
 
-    // ----- state helpers (called with `st` held) -----
-
-    /// Written effects (`persist`) are saved and logged in one transaction, so
-    /// the change log mirrors the table. Emit-only effects are the coalesced
-    /// versions of a streaming item between checkpoints: they go to live
-    /// subscribers only, which keeps the log from growing with every 50ms of
-    /// a long message. A resume gets the last checkpoint, then the live ones.
-    ///
-    /// Compaction: a logged version of an item deletes the item's previous
-    /// row in the change log, so the log holds one version per item and
-    /// grows with the text, not with text x checkpoints. Upserts are whole
-    /// items, so a resume that skips the older versions loses nothing.
     async fn apply(&self, st: &mut State, effects: Vec<Effect>) {
         if st.deleted {
             return;
@@ -1345,8 +1110,6 @@ impl AgentRt {
         let mut live = vec![];
         for mut e in effects {
             e.item = bounded(e.item);
-            // An update to a tool already running at report time does not
-            // count as new work (TS ReportTracker).
             if !st.reported_to.is_empty()
                 && e.item.kind == TimelineKind::ToolCall
                 && !st.logged.contains_key(&e.item.id)
@@ -1425,8 +1188,6 @@ impl AgentRt {
             st.agent.session_metrics.clear();
         }
         if st.agent.status != was {
-            // A last tool result can leave a scheduled wakeup immediately before
-            // the turn ends. Publish its count with idle, ahead of the watch task.
             st.agent.background_tasks =
                 u32::try_from(self.tasks_tx.borrow().len()).unwrap_or(u32::MAX);
             let a = &st.agent;
@@ -1439,9 +1200,6 @@ impl AgentRt {
         self.watch.send_replace(st.agent.clone());
     }
 
-    /// An adapter's async task update: a `turn` task opens a [`ProviderTurn`]
-    /// while no prompt runs, and its final state ends it. Tasks of other types
-    /// are background jobs, which the provider's task source reports.
     async fn provider_turn_update(&self, st: &mut State, conn: &Arc<Conn>, update: &Value) {
         let Some(task) = update["asyncTaskId"].as_str() else {
             return;
@@ -1465,7 +1223,6 @@ impl AgentRt {
             });
             st.reported_to.clear();
             st.turn_notices = None;
-            // Text from before the turn is not part of it.
             let effects = st.tl.finish_open();
             self.apply(st, effects).await;
             self.update(st, |a| {
@@ -1488,8 +1245,6 @@ impl AgentRt {
         self.end_provider_turn(st, reason).await;
     }
 
-    /// End the [`ProviderTurn`] as a prompt turn ends (`turn_loop`); a prompt
-    /// that took the work over ends it instead.
     async fn end_provider_turn(&self, st: &mut State, reason: &str) {
         if st.provider_turn.take().is_none() || st.busy {
             return;
@@ -1518,7 +1273,6 @@ impl AgentRt {
             st.agent.background,
         );
         let ctx = self.ctx.clone();
-        // Outside the state lock, as `turn_loop` raises them.
         tokio::spawn(async move {
             agent_api::record(
                 &ctx,
@@ -1531,7 +1285,6 @@ impl AgentRt {
         });
     }
 
-    /// Finish out-of-turn text once it goes quiet for [`STRAY_QUIET`].
     fn finish_stray(&self, st: &mut State) {
         let Some(me) = self.me.upgrade() else { return };
         st.stray += 1;
@@ -1562,8 +1315,6 @@ impl AgentRt {
         });
     }
 
-    // ----- prompts and turns -----
-
     fn draining(&self) -> bool {
         self.draining.load(Ordering::SeqCst) != DRAIN_OPEN
     }
@@ -1572,10 +1323,6 @@ impl AgentRt {
         self.prompt_with_op(p, None).await
     }
 
-    /// Send `p`, or queue it behind a running turn. With `op`, its receipt is
-    /// saved before the prompt can reach the provider: with the queue when
-    /// it waits ([`Self::replace_queue`]), else when it is admitted
-    /// ([`Self::admit`]).
     pub(crate) async fn prompt_with_op(
         self: &Arc<Self>,
         mut p: Prompt,
@@ -1597,8 +1344,6 @@ impl AgentRt {
         self.resume_holder_queue(&mut st).await;
         let q = Queued::new(p);
         let id = q.id.clone();
-        // A new queued delivery unlocks older messages in order. A person's
-        // direct prompt runs alone first (see admit).
         if st.busy || self.draining() || (queue_held(&st.queue) && !q.editable()) {
             let mut queue = st.queue.clone();
             queue.push_back(Arc::new(q));
@@ -1633,14 +1378,6 @@ impl AgentRt {
         Ok(result)
     }
 
-    /// Admit `q` for a turn that starts now: in one transaction, save it as
-    /// the in-flight prompt (first in the saved queue), the agent's turn
-    /// status and, with `receipt`, its op's receipt. `run_turn` takes it out
-    /// of the saved queue as it writes it to the adapter
-    /// ([`Self::settle_inflight`]). After a crash before that, restart
-    /// recovery sends it, once; after, recovery reports the turn as
-    /// interrupted and nothing sends it again. An op retry gets the receipt
-    /// either way.
     async fn admit(
         &self,
         st: &mut State,
@@ -1652,7 +1389,6 @@ impl AgentRt {
         }
         q.admitted = true;
         let q = Arc::new(q);
-        // A command runs without releasing the messages paused by Stop.
         let mut waiting = st.queue.clone();
         if !q.p.is_command() {
             let len = waiting.len();
@@ -1660,7 +1396,6 @@ impl AgentRt {
         }
         let queue = queue_json(Some(&q), &waiting)?;
         let mut agent = st.agent.clone();
-        // As `begin_turn` sets it, which then saves the same status again.
         let live = st.live.as_ref().is_some_and(|l| !l.conn.is_closed());
         agent.status = if live {
             AgentStatus::Running
@@ -1699,8 +1434,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// The in-flight prompt has reached the adapter, or its turn ended
-    /// without sending it: drop it from the saved queue.
     async fn settle_inflight(&self, st: &mut State) -> ApiResult<()> {
         if st.inflight.take().is_none() {
             return Ok(());
@@ -1709,9 +1442,6 @@ impl AgentRt {
         self.replace_queue(st, queue, None).await
     }
 
-    /// The in-flight prompt's provider switch is done: keep it in flight
-    /// without the switch, so recovery after a crash sends it without
-    /// switching again. Returns the prompt to send.
     async fn switched_inflight(&self, st: &mut State, p: Prompt) -> Prompt {
         let mut p = p;
         p.switch = None;
@@ -1723,13 +1453,11 @@ impl AgentRt {
         st.inflight = Some(Arc::new(q));
         let queue = st.queue.clone();
         if let Err(e) = self.replace_queue(st, queue, None).await {
-            // Recovery would then switch again before sending it.
             tracing::warn!(agent = %st.agent.id, "could not save the switched prompt: {e}");
         }
         p
     }
 
-    /// Start `p` with `busy` held: its turn, or first its provider switch.
     async fn start_turn(self: &Arc<Self>, st: &mut State, p: Prompt) {
         if p.switch.is_some() {
             tokio::spawn(self.clone().switch_then_turn(p));
@@ -1741,10 +1469,6 @@ impl AgentRt {
         tokio::spawn(async move { me.turn_loop(p, turn).await });
     }
 
-    /// `agent.provider.switch`: move the agent to another provider (or, on
-    /// the same provider, another model, mode or options), then send
-    /// `prompt`. While a turn runs the switch waits in the queue with the
-    /// prompt and happens when its turn comes; with no prompt it is refused.
     pub async fn switch_provider(
         self: &Arc<Self>,
         sw: ProviderSwitch,
@@ -1760,7 +1484,6 @@ impl AgentRt {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
-        // Do not switch a held prompt intended for the current provider.
         let behind_held = prompt.is_some()
             && queue_held(&st.queue)
             && st.queue.front().is_some_and(|q| q.p.switch.is_none());
@@ -1810,9 +1533,6 @@ impl AgentRt {
                 prompt: Some(result),
             });
         }
-        // The prompt is admitted with its switch before the switch runs:
-        // after a crash from here until it reaches the provider, recovery
-        // switches and sends it, once ([`Self::admit`]).
         let admitted = match prompt {
             Some(mut p) => {
                 p.switch = Some(sw.clone());
@@ -1851,13 +1571,11 @@ impl AgentRt {
                 })
             }
             (_, admitted) => {
-                // The prompt goes with the failed switch, unsent.
                 if admitted.is_some()
                     && let Err(e) = self.settle_inflight(&mut st).await
                 {
                     tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
                 }
-                // Prompts sent while the switch ran waited behind it.
                 self.run_next_or_idle(&mut st).await;
                 if admitted.is_some() && !st.busy {
                     self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
@@ -1872,8 +1590,6 @@ impl AgentRt {
         })
     }
 
-    /// With `busy` held and no turn running: start the next queued prompt,
-    /// or go idle.
     async fn run_next_or_idle(self: &Arc<Self>, st: &mut State) {
         if !st.agent.archived
             && let Some(next) = self.pop_queue(st).await
@@ -1884,10 +1600,6 @@ impl AgentRt {
         st.busy = false;
     }
 
-    /// A queued prompt's provider switch, then its turn. A failed switch
-    /// keeps the prompt (with its switch) at the front of the queue and
-    /// leaves the agent idle: the next turn's end tries it again, and
-    /// `agent.queue.remove` drops it.
     fn switch_then_turn(self: Arc<Self>, p: Prompt) -> BoxFuture<'static, ()> {
         async move {
             let Some(sw) = p.switch.clone() else { return };
@@ -1901,7 +1613,6 @@ impl AgentRt {
                 return;
             }
             match switched {
-                // Only a switch: go on with the queue, or go idle.
                 Ok(()) if p.text.is_empty() && p.images.is_empty() => {
                     if let Err(e) = self.settle_inflight(&mut st).await {
                         tracing::error!(agent = %st.agent.id, "could not drop a finished switch from the queue: {e}");
@@ -1928,8 +1639,6 @@ impl AgentRt {
                     )
                     .await;
                     if sw.when_settled {
-                        // Trying it again would fail the same way. The prompts
-                        // behind it wait for the user to pick a provider.
                         if let Err(e) = self.settle_inflight(&mut st).await {
                             tracing::error!(agent = %st.agent.id, "could not drop a failed switch from the queue: {e}");
                         }
@@ -1942,7 +1651,6 @@ impl AgentRt {
                         return;
                     }
                     let mut queue = st.queue.clone();
-                    // Back to waiting, under the same id: no longer in flight.
                     let waiting = match st.inflight.take() {
                         Some(q) => Queued {
                             admitted: false,
@@ -1973,12 +1681,6 @@ impl AgentRt {
         .boxed()
     }
 
-    /// Move the idle agent (its caller holds `busy`) to `sw`. Another
-    /// provider drops the provider session: the adapter stops, the session
-    /// id and the session's config are forgotten, and the agent's own
-    /// timeline is kept as a transcript for the next prompt (seed.rs), so
-    /// the new provider's session starts with the conversation so far. A
-    /// `system` item with `provider_switch` marks the switch.
     async fn apply_switch(self: &Arc<Self>, sw: &ProviderSwitch) -> ApiResult<()> {
         let (agent_id, from) = {
             let st = self.st.lock().await;
@@ -1997,7 +1699,6 @@ impl AgentRt {
             }
             return Ok(());
         }
-        // Check again when a queued switch runs, before dropping the session.
         self.providers.require_enabled(&sw.provider)?;
         self.providers.resolve_checked(&sw.provider).await?;
         let _start = self.start_lock.lock().await;
@@ -2069,11 +1770,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// `agent.rewind`: the rows above `rev` leave the conversation (they stay
-    /// stored), and the provider session ends. The next prompt starts a fresh
-    /// session on the transcript that is left (seed.rs). Same agent, same id.
-    /// Refused while a turn runs: the caller stops it first. A `rev` inside a group of messages
-    /// sent together moves back to before the group: the provider holds it as one prompt.
     pub async fn rewind(self: &Arc<Self>, rev: u64, files: bool) -> ApiResult<Rewound> {
         let agent = {
             let mut st = self.st.lock().await;
@@ -2094,7 +1790,6 @@ impl AgentRt {
         result
     }
 
-    /// [`Self::rewind`] with `busy` held by the caller.
     async fn rewind_idle(
         self: &Arc<Self>,
         agent: &Agent,
@@ -2104,7 +1799,6 @@ impl AgentRt {
         let items = store::items(&self.ctx, &agent.id, Page::After(None, None)).await?;
         let prompts = crate::rewind::provider_prompts(&items);
         let rev = crate::rewind::whole_prompt_cut(&prompts, rev);
-        // Checked before the files move: a refused rewind leaves them as they were.
         if !store::kept_at_or_before(&self.ctx, &agent.id, rev).await? {
             return Err(ApiError::bad_request(format!(
                 "agent {} has no timeline items at or before rev {rev}",
@@ -2126,8 +1820,6 @@ impl AgentRt {
             ),
             false => None,
         };
-        // The provider forks before the rewound prompt when it can; otherwise the transcript
-        // that is left seeds the next session.
         let native = self.native_fork(agent, &prompts, rev).await?;
         let retired = store::retire_after(&self.ctx, &agent.id, rev).await?;
         let seed = match &native {
@@ -2162,7 +1854,6 @@ impl AgentRt {
             marker["rewind"]["files_before_op"] = json!(before);
         }
         let marker_item = self.push(&mut st, TimelineKind::System, marker).await;
-        // The marker is the newest row, so its rev is the runtime's latest.
         let marker_rev = st.rev;
         store::note_rewind(
             &self.ctx,
@@ -2182,8 +1873,6 @@ impl AgentRt {
         })
     }
 
-    /// The provider's session forked just before the prompt rewound to, when the provider
-    /// forks natively and the rewind can name that prompt. `None` otherwise (seed fallback).
     async fn native_fork(
         &self,
         agent: &Agent,
@@ -2201,7 +1890,7 @@ impl AgentRt {
             return Ok(None);
         };
         if crate::seed::pending(&self.ctx, &agent.id).await {
-            return Ok(None); // a transcript seeded this session; the provider does not have it
+            return Ok(None);
         }
         let Some(ordinal) = prompts.iter().position(|p| p.first_rev() > rev) else {
             return Ok(None);
@@ -2237,9 +1926,6 @@ impl AgentRt {
         }
     }
 
-    /// `agent.rewind.undo`: the latest rewind's retired rows come back and its marker goes, and
-    /// the provider session the rewind started from resumes (it was never written). Refused
-    /// once a turn has run after the rewind. Returns the child agents the rewind archived.
     pub async fn undo_rewind(self: &Arc<Self>) -> ApiResult<Vec<String>> {
         let agent = {
             let mut st = self.st.lock().await;
@@ -2280,7 +1966,6 @@ impl AgentRt {
         if let Some(live) = st.live.take() {
             self.kill_conn(&live.conn).await;
         }
-        // The rows come back with new revs, so a client that resumes past them still gets them.
         self.apply(&mut st, restored).await;
         crate::seed::sent(&self.ctx, &agent.id).await;
         self.update(&mut st, |a| a.session_id = rw.prior_session.clone())
@@ -2298,8 +1983,6 @@ impl AgentRt {
         Ok(rw.children)
     }
 
-    /// Hand the current queue to `agent.queue` subscribers and `ctx.events`
-    /// (`agent.queue {agent_id, prompts}`). Call after every queue change.
     fn publish_queue(&self, st: &State) {
         let list = queue_list(&st.queue);
         let changed = self.queue_tx.send_if_modified(|cur| {
@@ -2328,7 +2011,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// [`Self::replace_queue`] without publishing, for a caller that publishes later.
     async fn save_queue(
         &self,
         st: &mut State,
@@ -2341,7 +2023,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// Pause the waiting rows together. Publish only after the save succeeds.
     async fn hold_queue(&self, st: &mut State) -> ApiResult<()> {
         let mut queue = st.queue.clone();
         for row in queue.iter_mut().filter(|q| !q.held && !q.admitted) {
@@ -2352,7 +2033,6 @@ impl AgentRt {
         self.replace_queue(st, queue, None).await
     }
 
-    /// Drop every queued prompt; returns how many there were.
     async fn clear_queue(&self, st: &mut State) -> ApiResult<usize> {
         let n = st.queue.len();
         if n > 0 {
@@ -2370,16 +2050,12 @@ impl AgentRt {
         Ok(q)
     }
 
-    /// The next queued prompt, taken off the queue, else the resume prompt restart recovery
-    /// still owes ([`State::resume`]). `None` while the daemon
-    /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
         let drain = self.draining.load(Ordering::SeqCst);
         if queue_held(&st.queue) {
             st.resume = None;
             return None;
         }
-        // The interrupted turn is work a waiting switch waits for, so its resume goes first.
         if st.queue.front().is_none_or(|q| q.waits()) {
             return st.resume.take();
         }
@@ -2396,8 +2072,6 @@ impl AgentRt {
         }
     }
 
-    /// Start the next prompt or an explicit Send now. Save a promoted
-    /// prefix and its first in-flight prompt in the same transaction.
     async fn take_queued(&self, st: &mut State, promote: Option<usize>) -> ApiResult<Prompt> {
         let mut queue = st.queue.clone();
         let target = promote.or_else(|| {
@@ -2412,8 +2086,6 @@ impl AgentRt {
             Some(i) => Queued::take_prefix(&mut queue, i)?,
             None => Queued::take_prefix(&mut queue, 0)?,
         };
-        // Keep queued posts individually addressable until dispatch. Save the batch as one
-        // in-flight prompt so recovery retains every post if the adapter has yet to receive it.
         if target.is_none()
             && let Some(thread) = q.thread_post()
         {
@@ -2434,16 +2106,12 @@ impl AgentRt {
             st.inflight = before;
             return Err(e);
         }
-        // `begin_turn` publishes the shorter queue after the prompt's user message, so a
-        // client never sees the row leave the queue before it shows in the timeline. A
-        // provider switch runs first and can take a while: publish now.
         if p.switch.is_some() {
             self.publish_queue(st);
         }
         Ok(p)
     }
 
-    /// A Stop-held queue must not trigger an adapter start after reboot.
     async fn has_saved_queue(&self) -> bool {
         let st = self.st.lock().await;
         !st.queue.is_empty()
@@ -2451,8 +2119,6 @@ impl AgentRt {
             && !st.queue.front().is_some_and(|q| q.waits())
     }
 
-    /// Put a switch at the front of the queue, in place of one already there.
-    /// It is saved with the queue, and `agent.queue.remove` cancels it.
     async fn put_switch_first(
         &self,
         st: &mut State,
@@ -2480,7 +2146,6 @@ impl AgentRt {
         Ok(id)
     }
 
-    /// Switch once the agent's work has ended.
     pub(crate) async fn queue_switch(&self, mut switch: ProviderSwitch) -> ApiResult<()> {
         switch.when_settled = true;
         let mut st = self.st.lock().await;
@@ -2489,7 +2154,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// Stop the agent's work, switch, and send `resume` to the new provider.
     pub(crate) async fn force_switch(
         self: &Arc<Self>,
         mut switch: ProviderSwitch,
@@ -2502,7 +2166,6 @@ impl AgentRt {
             self.put_switch_first(&mut st, switch, resume).await?
         };
         self.promote_by_cancel(&id, by).await?;
-        // An adapter that ignores the stop is made to end the turn.
         let (me, by) = (self.clone(), by.to_string());
         tokio::spawn(async move {
             tokio::time::sleep(FORCE_STOP_AFTER).await;
@@ -2520,14 +2183,11 @@ impl AgentRt {
         Ok(())
     }
 
-    /// Whether a switch waits for this agent's work to end.
     pub(crate) async fn switch_waits(&self) -> bool {
         let st = self.st.lock().await;
         !st.agent.archived && !st.deleted && st.queue.front().is_some_and(|q| q.waits())
     }
 
-    /// Run the waiting switch unless a turn runs. The caller checked that no
-    /// background work is left.
     pub(crate) async fn run_waiting_switch(self: &Arc<Self>) -> ApiResult<()> {
         let mut st = self.st.lock().await;
         if st.busy
@@ -2544,8 +2204,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// The turn before a waiting switch was cut off: have the new provider
-    /// go on with it.
     fn resume_after_switch(st: &mut State) {
         if let Some(q) = st.queue.front_mut().filter(|q| q.waits()) {
             Arc::make_mut(q).p.text = SWITCH_RESUME.into();
@@ -2566,18 +2224,14 @@ impl AgentRt {
         }
     }
 
-    /// The queued prompts, next first (`agent.queue`).
     pub fn queue(&self) -> Vec<QueuedPrompt> {
         self.queue_tx.borrow().clone()
     }
 
-    /// Watch the queue (the `agent.queue` topic).
     pub fn queue_watch(&self) -> watch::Receiver<Vec<QueuedPrompt>> {
         self.queue_tx.subscribe()
     }
 
-    /// Interrupt once, then deliver the first group through the requested
-    /// prompt in queue order. See also [`AgentRt::promote`] for steering.
     async fn promote_by_cancel(&self, prompt: &str, by: &str) -> ApiResult<PromoteResult> {
         let mut st = self.st.lock().await;
         let i = st
@@ -2624,7 +2278,6 @@ impl AgentRt {
         })
     }
 
-    /// Keep one chip per emoji and anchor, even when the user sends it again.
     pub async fn react(
         self: &Arc<Self>,
         item_id: &str,
@@ -2668,8 +2321,6 @@ impl AgentRt {
         Ok(item)
     }
 
-    // The preview is truncated. Keep the original queued until the client has
-    // persisted its images, then let remove_queued arbitrate against dispatch.
     async fn queue_draft(&self, prompt: &str) -> ApiResult<Prompt> {
         let st = self.st.lock().await;
         let q = st
@@ -2683,7 +2334,6 @@ impl AgentRt {
         Ok(q.p.clone())
     }
 
-    /// Drop one queued prompt (`agent.queue.remove`); returns the new queue.
     pub async fn remove_queued(&self, prompt: &str) -> ApiResult<Vec<QueuedPrompt>> {
         let mut st = self.st.lock().await;
         let i = st
@@ -2711,8 +2361,6 @@ impl AgentRt {
             st.resume = None;
         }
         if let Some(q) = st.inflight.clone() {
-            // Recovery can replay an admitted batch after some of its
-            // user messages were written. De-duplicate each id separately.
             for row in std::iter::once(q.as_ref()).chain(&q.batch) {
                 if !store::user_message_shown(&self.ctx, &st.agent.id, &row.id)
                     .await
@@ -2730,8 +2378,6 @@ impl AgentRt {
             self.push(st, TimelineKind::UserMessage, p.user_data(true))
                 .await;
         }
-        // A prompt taken off the queue leaves the published queue only now, after its user
-        // message (see `take_queued`).
         self.publish_queue(st);
         let prompted_at = Some(now_ms());
         self.update(st, |a| {
@@ -2750,9 +2396,6 @@ impl AgentRt {
             .await;
         let name_it = st.auto_title;
         st.auto_title = false;
-        // Starting until the adapter is up: after a restart, spawning it and
-        // resuming the session (`session/load`) takes several seconds.
-        // `run_turn` moves to Running once it is.
         let live = st.live.as_ref().is_some_and(|l| !l.conn.is_closed());
         self.update(st, |a| {
             a.status = if live {
@@ -2770,7 +2413,6 @@ impl AgentRt {
         }
     }
 
-    /// Through the agent's events: the daemon applies them to its table.
     async fn clear_attention(&self, agent_id: &str, kinds: &[AttentionKind]) -> ApiResult<()> {
         for k in kinds {
             attention::clear_for_agent(&self.ctx, agent_id, Some(*k)).await;
@@ -2778,9 +2420,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// Ask the LLM service for a better title, and let the workspace crate
-    /// name the workspace. The agent's title uses only a configured LLM (or a
-    /// peer's); the workspace name may also run on this agent's provider.
     fn autoname(&self, st: &State, prompt: &str) {
         let llm = self.ctx.services.get::<dyn LlmService>();
         let Some(me) = self.me.upgrade() else { return };
@@ -2808,7 +2447,6 @@ impl AgentRt {
                         && !t.is_empty()
                     {
                         let mut st = me.st.lock().await;
-                        // Only replace our provisional title, never one set meanwhile.
                         if st.agent.title == provisional {
                             me.update(&mut st, |a| a.title = t).await;
                         }
@@ -2834,7 +2472,6 @@ impl AgentRt {
         loop {
             let mut outcome = self.run_turn(&p, turn).await;
             if self.ctx.cancel.is_cancelled() {
-                // Daemon shutdown: leave the record as it is; `start` recovers it next run.
                 return;
             }
             let mut st = self.st.lock().await;
@@ -2843,7 +2480,6 @@ impl AgentRt {
             }
             st.in_turn = false;
             st.recovery_slot = None;
-            // A turn that ended before its prompt was sent.
             if let Err(e) = self.settle_inflight(&mut st).await {
                 tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
             }
@@ -2860,8 +2496,6 @@ impl AgentRt {
             }
             let reason = match outcome {
                 Ok(reason) => reason,
-                // Some adapters fail the prompt in answer to `session/cancel`;
-                // the user asked for that, so it ends the turn normally.
                 Err(_) if st.cancelled => "cancelled".into(),
                 Err(e) => {
                     let message = e.message.clone();
@@ -2878,8 +2512,6 @@ impl AgentRt {
                     if unavailable.is_some() {
                         Self::resume_after_switch(&mut st);
                     }
-                    // A failed start must not discard a queue reopened by a
-                    // direct prompt. During holder drain leave it for recovery.
                     if !st.queue.is_empty()
                         && self.draining.load(Ordering::SeqCst) != DRAIN_HOLDER
                         && let Err(e) = self.hold_queue(&mut st).await
@@ -2921,10 +2553,6 @@ impl AgentRt {
             self.push(&mut st, TimelineKind::TurnEnd, end).await;
             self.update(&mut st, |a| a.last_turn_at = Some(now_ms()))
                 .await;
-            // Lifecycle hooks (`turn_finished`) and turn checkpoints listen
-            // for this. `rev` is the saved turn-end item's (the last rev
-            // written): `agent.rewind {files}` finds the checkpoint of the
-            // last turn it keeps by it.
             agent_api::record(
                 &self.ctx,
                 &st.agent.id,
@@ -2934,7 +2562,6 @@ impl AgentRt {
             .await;
             if let Some(next) = self.pop_queue(&mut st).await {
                 if next.switch.is_some() {
-                    // Its provider switch first; that task runs its turn.
                     tokio::spawn(self.clone().switch_then_turn(next));
                     return;
                 }
@@ -2953,7 +2580,6 @@ impl AgentRt {
                 st.agent.background,
             );
             drop(st);
-            // A turn the user cancelled is not finished work worth a notification.
             if reason == "cancelled" {
                 return;
             }
@@ -2964,9 +2590,6 @@ impl AgentRt {
                 json!({"agent_id": id, "workspace_id": ws, "title": title}),
             )
             .await;
-            // Always raised: the app clears it when the user is looking at
-            // the agent. An open timeline subscription says nothing about
-            // that (the app keeps it after navigating away).
             raise_attention(
                 &self.ctx,
                 bg,
@@ -2980,7 +2603,6 @@ impl AgentRt {
         }
     }
 
-    /// One prompt round trip. Returns the stop reason.
     async fn run_turn(self: &Arc<Self>, p: &Prompt, turn: u64) -> ApiResult<String> {
         let live = self.ensure_live(SessionStart::Prompt(turn)).await?;
         let (mut blocks, images_dropped) = {
@@ -2998,10 +2620,6 @@ impl AgentRt {
                 live.images,
             )
         };
-        // ACP has no portable system-role message. Send the profile context
-        // and, in a jj workspace, the jj instructions on the first prompt of
-        // this adapter connection; the shared-working-copy addendum on the
-        // first prompt while another agent shares it.
         let ws = self.ctx.workspace(&self.agent().workspace_id).await.ok();
         let voice = self.st.lock().await.voice_instructions.clone();
         if let Some(voice) = &voice {
@@ -3040,7 +2658,6 @@ impl AgentRt {
         if let Some(instructions) = &instructions {
             blocks.insert(0, instructions_block(instructions));
         }
-        // A seeded agent's transcript goes ahead of its first prompt (seed.rs).
         let seed_of = self.agent().id;
         let seeded = match crate::seed::pending_block(&self.ctx, &seed_of, live.embedded).await {
             Some(b) => {
@@ -3049,14 +2666,9 @@ impl AgentRt {
             }
             None => false,
         };
-        // Check `cancelled` and write the prompt under the gate: a cancel that
-        // misses the check sends `session/cancel` after the prompt, not before.
         let gate = self.send_gate.lock().await;
         {
             let mut st = self.st.lock().await;
-            // The prompt leaves the saved queue before it is written: after
-            // a crash past this point recovery reports the turn as
-            // interrupted and never sends it again.
             if st.turn != turn {
                 return Ok("cancelled".into());
             }
@@ -3065,13 +2677,8 @@ impl AgentRt {
                 return Ok("cancelled".into());
             }
             settled?;
-            // Text that arrived since the user message (out-of-turn output
-            // while the adapter started) is not part of this reply.
             st.in_turn = true;
-            // The prompt takes over a turn the adapter started; this turn's
-            // end is its end.
             st.provider_turn = None;
-            // From this prompt on, updates are this turn's, not replay.
             st.skip_replay = false;
             let effects = st.tl.finish_open();
             self.apply(&mut st, effects).await;
@@ -3115,9 +2722,6 @@ impl AgentRt {
             return self.run_lane(&live, turn).await;
         };
         let res = reply.await.map_err(provider_error)?;
-        // Only the native adapter can propose a plan. This is an async
-        // permission, so the proposing turn ends and a new prompt can
-        // dismiss it. Never run it through unattended tool approval.
         if live.native_codex
             && let Some(text) = res["codexProposal"].as_str()
         {
@@ -3142,12 +2746,6 @@ impl AgentRt {
         Ok(reason)
     }
 
-    /// Some adapters (agy over ACP v1) end the prompt while tools they
-    /// started keep running, and reply about them later. While an open tool
-    /// call keeps the turn open (`ProviderPlugin::keeps_turn_open`) the turn
-    /// goes on; once none does, it ends at the adapter's next `usage_update`
-    /// or after [`DEFER_QUIET`] without updates. True when the turn was
-    /// cancelled meanwhile.
     async fn settle_background_tools(&self, live: &Live, turn: u64) -> bool {
         let mut deferred = false;
         let cancelled = loop {
@@ -3191,7 +2789,6 @@ impl AgentRt {
         cancelled
     }
 
-    /// Start the adapter and open (or resume) the session if it is not running.
     async fn ensure_live(self: &Arc<Self>, start: SessionStart) -> ApiResult<Live> {
         let _start = self.start_lock.lock().await;
         if self.ctx.cancel.is_cancelled() {
@@ -3227,7 +2824,6 @@ impl AgentRt {
                 crate::jj::prepend_path(&mut launch.env, &dir);
             }
         }
-        // Mark every provider shell, including projects without jj shims.
         launch.env.insert("PASEO_AGENT_ID".into(), agent.id.clone());
         if let Some(jj) = self.jj() {
             jj.launch_env(Path::new(&ws.path), &agent.id, &mut launch)
@@ -3266,7 +2862,6 @@ impl AgentRt {
         )
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
         *self.proc_slot() = Some(conn.clone());
-        // Shutdown may have emptied the slot just before this one was spawned.
         if self.ctx.cancel.is_cancelled() {
             self.kill_conn(&conn).await;
             return Err(ApiError::unavailable("daemon is shutting down"));
@@ -3293,8 +2888,6 @@ impl AgentRt {
                 live.runs_since = (start != SessionStart::Import).then_some(started);
                 let mut st = self.st.lock().await;
                 if st.epoch != epoch {
-                    // Archived while we started: archive found no process to
-                    // stop and may have revoked before our token was issued.
                     drop(st);
                     self.kill_conn(&conn).await;
                     let _ = self.ctx.auth.revoke_agent(&agent.id).await;
@@ -3343,8 +2936,6 @@ impl AgentRt {
             .map_err(internal)?;
         let native_codex = self.providers.base(&agent.provider) == "codex"
             && init["_meta"]["paseo"]["codexAppServer"] == true;
-        // A failed resume must leave the saved provider session intact. A
-        // deliberate switch or transcript seed already clears the session id.
         let direct = native_codex || conn.claude_native;
         let init_ms = t0.elapsed().as_millis();
         let caps = &init["agentCapabilities"];
@@ -3365,8 +2956,6 @@ impl AgentRt {
             st.session_cwd = Some(cwd.clone());
         }
         let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
-        // Only the daemon's own endpoint belongs in the SDK. A project may
-        // supply its own server named "paseo", which remains an external MCP.
         if conn.claude_native
             && http
             && inject_paseo
@@ -3383,8 +2972,6 @@ impl AgentRt {
             new_params["_meta"] = meta;
         }
         if conn.claude_native {
-            // Its presence tells a session from a catalog probe (`Inner::open`), which waits
-            // for model discovery.
             new_params["_meta"]["paseo"] = json!({});
         }
         let (session_id, resp) = match (&agent.session_id, load_session) {
@@ -3397,7 +2984,6 @@ impl AgentRt {
                 let mut params = new_params.clone();
                 params["sessionId"] = json!(sid);
                 if conn.claude_native {
-                    // Only an import reads the replayed conversation: `drop_updates`.
                     params["_meta"]["paseo"]["replay"] = json!(start == SessionStart::Import);
                 }
                 if let Some(meta) =
@@ -3484,21 +3070,13 @@ impl AgentRt {
         self.providers
             .remember(&self.ctx, &agent.provider, Catalog { models, modes })
             .await?;
-        // The merged catalog: an adapter may omit the lists on `session/load`.
         let Catalog { models, modes } = self.providers.catalog(&agent.provider);
-        // The unattended mode (`ProviderPlugin::auto_accept_mode`) runs the
-        // session in its native mode. An agent created without a mode starts in
-        // it when it is the default (TS `applyInitialConfig`). `start_mode`
-        // leaves a child without a mode only when its parent on the same
-        // provider has none.
         let auto = self.auto_accept(&agent.provider);
         let wanted_mode = agent.mode.clone().or_else(|| {
             auto.as_ref()
                 .filter(|a| a.mode.is_default)
                 .map(|a| a.mode.id.clone())
         });
-        // Existing codex-acp sessions used different IDs for the same two
-        // sandbox policies. Only translate them for the built-in app-server.
         let native_want = native_mode(auto.as_ref(), wanted_mode.clone()).map(|mode| {
             match (native_codex, mode.as_str()) {
                 (true, "agent") => "auto".to_owned(),
@@ -3506,7 +3084,6 @@ impl AgentRt {
                 _ => mode,
             }
         });
-        // Apply what was asked for at create (or set while no process ran).
         if let Some(want) = &native_want
             && cur_mode.as_ref() != Some(want)
             && modes.iter().any(|m| &m.id == want)
@@ -3563,7 +3140,6 @@ impl AgentRt {
                     cur_model = Some(want.to_owned());
                     after_set(&mut opts, &r, model_cfg.as_deref(), want);
                 }
-                // As for a model that is not offered: never run on the default instead.
                 Err(e) if !listed(want) => {
                     return Err(ApiError::bad_request(format!(
                         "Provider {} cannot run model {want}: {e}",
@@ -3576,15 +3152,12 @@ impl AgentRt {
                 }
             }
         }
-        // After the model: an option's choices can depend on it.
         for (key, want) in &wanted {
             let Some(o) = find_option(&opts, key) else {
                 self.system(&format!("This agent has no option {key}"))
                     .await;
                 continue;
             };
-            // The mode goes through `mode` only: a child agent's mode is
-            // checked (`start_mode`), its options are not.
             if is_mode_option(o, mode_cfg.as_deref()) {
                 self.system(&format!(
                     "Option {key} sets the mode; set the mode with `mode` instead"
@@ -3604,7 +3177,6 @@ impl AgentRt {
                 }
             }
         }
-        // What the session runs in now, whatever setting the options did.
         if mode_cfg.is_some()
             && let Some((_, _, Some(cur))) = config_select(&opts, "mode")
         {
@@ -3625,10 +3197,6 @@ impl AgentRt {
                 .remember_thinking(&self.ctx, &agent.provider, m, levels)
                 .await?;
         }
-        // A child runs in the mode it was created with or not at all: any
-        // other could skip the permission prompts its parent runs under.
-        // A transport change must never silently loosen a saved policy. A
-        // detached agent has no parent, so a looser mode stops anyone's.
         let looser = |want: &str| {
             let tier = |mode: &str| {
                 let mode = self.providers.privilege(&agent.provider, Some(mode.into()));
@@ -3646,7 +3214,6 @@ impl AgentRt {
             self.system(&msg).await;
             return Err(ApiError::forbidden(msg));
         }
-        // Rewind forks the conversation (seed.rs), which works for every provider.
         let mut capabilities = vec!["rewind".to_string()];
         if opts
             .as_array()
@@ -3677,8 +3244,6 @@ impl AgentRt {
         }
         capabilities.extend(provider_caps(&self.providers, &agent.provider));
         let mut st = self.st.lock().await;
-        // Stored by option id from now on; the last applied of two keys for
-        // one option is the one the session has.
         let mut by_id = store::Options::new();
         for (k, v) in std::mem::take(&mut st.options) {
             let id = find_option(&opts, &k)
@@ -3740,23 +3305,16 @@ impl AgentRt {
         self.push(&mut st, TimelineKind::System, text(msg)).await;
     }
 
-    /// Append a done item: `seeded_from`, handoff and rewind notices (seed.rs).
     pub async fn append(&self, kind: TimelineKind, data: Value) -> TimelineItem {
         let mut st = self.st.lock().await;
         self.push(&mut st, kind, data).await
     }
 
-    // ----- controls -----
-
-    /// `by` is the caller's name, recorded on the turn's `turn_end` and on
-    /// the permission requests it answers.
     pub async fn cancel(&self, by: &str) -> ApiResult<()> {
         let mut st = self.st.lock().await;
         if (st.busy || st.provider_turn.is_some()) && !st.queue.is_empty() {
             self.hold_queue(&mut st).await?;
         }
-        // A repeated Stop: as TS `cancelAgentRun`, join the first within
-        // FORCE_STOP_AFTER, else force the turn to end.
         let key = if st.busy {
             Some(format!("turn:{}", st.turn))
         } else {
@@ -3783,7 +3341,6 @@ impl AgentRt {
             }
         }
         if !st.busy {
-            // A turn the adapter started: it ends at its task's end.
             if let Some(turn) = &st.provider_turn
                 && let Some(live) = st.live.clone()
                 && Arc::ptr_eq(&live.conn, &turn.conn)
@@ -3804,10 +3361,6 @@ impl AgentRt {
         self.send_cancel(pending).await
     }
 
-    /// Ask the adapter to end turn `key` that a Stop did not end. The turn
-    /// then ends as cancelled through the usual path, also when the adapter
-    /// exits for it; the next prompt starts a new adapter that resumes the
-    /// session.
     async fn force_stop(&self, live: Option<Live>, key: &str, by: &str) -> ApiResult<()> {
         let Some(live) = live else { return Ok(()) };
         let a = self.agent();
@@ -3818,14 +3371,11 @@ impl AgentRt {
         );
         let error = match tokio::time::timeout(FORCE_STOP_TIMEOUT, request).await {
             Ok(Ok(_)) => return Ok(()),
-            // The adapter ended with the turn it was asked to force.
             Ok(Err(_)) if live.conn.is_closed() => return Ok(()),
-            // It cannot force a turn to end; the first Stop stands.
             Ok(Err(e)) if e.code == -32601 => return Ok(()),
             Ok(Err(e)) => e.message,
             Err(_) => format!("no answer in {}s", FORCE_STOP_TIMEOUT.as_secs()),
         };
-        // A later Stop may try again.
         if let Some(s) = self.st.lock().await.stop.as_mut().filter(|s| s.key == key) {
             s.forced = false;
         }
@@ -3835,9 +3385,6 @@ impl AgentRt {
         )))
     }
 
-    /// Flag the running turn cancelled by `by` and answer its permission
-    /// requests; returns what [`AgentRt::send_cancel`] needs. The queue is
-    /// left alone.
     async fn mark_cancelled(&self, st: &mut State, by: &str) -> (Option<Live>, u64) {
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
@@ -3850,11 +3397,8 @@ impl AgentRt {
         (st.live.clone(), st.turn)
     }
 
-    /// Send `session/cancel` for turn `turn`, unless it already ended and
-    /// the next one (say a promoted prompt) began.
     async fn send_cancel(&self, (live, turn): (Option<Live>, u64)) -> ApiResult<()> {
         let Some(live) = live else { return Ok(()) };
-        // Wait for a prompt being written so the cancel lands after it.
         let _gate = tokio::time::timeout(CANCEL_GATE, self.send_gate.lock()).await;
         if self.st.lock().await.turn != turn {
             return Ok(());
@@ -3865,7 +3409,6 @@ impl AgentRt {
             .map_err(internal)
     }
 
-    /// Answer every waiting permission with `answer`, as `by` when a caller did.
     async fn cancel_permissions(&self, st: &mut State, answer: &str, by: Option<&str>) {
         let senders: Vec<_> = paseo_core::lock(&self.perms).drain().collect();
         for (_, (tx, _)) in senders {
@@ -3896,10 +3439,6 @@ impl AgentRt {
         }
     }
 
-    /// After a permission item was answered or withdrawn: unblock the agent
-    /// once no blocking request waits (back to `running` while its turn runs,
-    /// else `idle`), and clear the attention once none waits at all. Always
-    /// upserts the Agent: the pending set changed.
     async fn settle_permissions(&self, st: &mut State) {
         let blocking = st.perm_items.values().any(|i| i.data["async"] != true);
         let busy = st.busy;
@@ -3920,8 +3459,6 @@ impl AgentRt {
         }
     }
 
-    /// Answer a permission request. A question item (`data.question`) takes
-    /// `submit` with `answers` keyed by question text, or `dismiss`.
     async fn respond(
         self: &Arc<Self>,
         request_id: &str,
@@ -3947,7 +3484,6 @@ impl AgentRt {
         if !valid {
             return Err(ApiError::bad_request(format!("unknown option {option_id}")));
         }
-        // The agent withdrew it; its item is about to be answered `cancelled`.
         let withdrawn = paseo_core::lock(&self.perms)
             .get(request_id)
             .is_some_and(|(_, w)| w.is_cancelled());
@@ -3977,8 +3513,6 @@ impl AgentRt {
         };
         let implement = item.data["codex_plan"] == true && option_id == "implement";
         if implement {
-            // An option RPC can deliver notifications. Drop the state lock
-            // and recheck that neither dismissal nor a competing reply won.
             drop(st);
             self.set_option("plan_mode", "false").await?;
             st = self.st.lock().await;
@@ -3997,7 +3531,6 @@ impl AgentRt {
         item.done = true;
         let mut effects = vec![Effect::both(item.clone())];
         effects.extend(Self::finish_plan(&mut st, &item));
-        // The asking tool call keeps the answers, so its history shows them.
         if let (Some(answers), Some(call)) = (answers, item.data["tool_call_id"].as_str())
             && item.data["answers"].is_object()
         {
@@ -4028,8 +3561,6 @@ impl AgentRt {
         }
     }
 
-    /// A plan arrives at the end of a running turn. Queue an approved plan's
-    /// implementation for the next turn, as a person's Implement reply would.
     async fn policy_answers_plan(&self, request: &Value, text: &str) -> bool {
         let mut st = self.st.lock().await;
         if st.agent.archived || st.cancelled {
@@ -4083,8 +3614,6 @@ impl AgentRt {
         st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","rawOutput":{"approved":approved}}),Instant::now())
     }
 
-    /// `claude`: tell the adapter when nobody was asked (`_meta.paseo.automatic`). The native
-    /// Claude client asks a person again when Claude refuses the answer, but not a rule.
     async fn ask_permission(&self, params: Value, claude: bool) -> Result<Value, RpcError> {
         let mut automatic = self.policy_reply(&params).await;
         if automatic.is_none() {
@@ -4109,11 +3638,6 @@ impl AgentRt {
         Ok(json!({"outcome": outcome.unwrap_or_else(cancelled_outcome)}))
     }
 
-    /// The option to approve `params` (a `session/request_permission`) with,
-    /// unasked: the agent is in its provider's unattended mode, the request
-    /// is for its own session, the turn is not being cancelled, and the
-    /// request offers `allow_once` among allow options of distinct kinds (TS
-    /// `autoAcceptMode`). Elicitations never come here.
     async fn auto_approval(&self, params: &Value) -> Option<String> {
         let st = self.st.lock().await;
         let auto = self.auto_accept(&st.agent.provider)?;
@@ -4141,10 +3665,6 @@ impl AgentRt {
         Some(option)
     }
 
-    /// What `tool` (a permission request's `toolCall`) is for, as a tool
-    /// policy names tools: the name the request or its timeline call carries,
-    /// and the MCP tool the provider reads from it
-    /// (`ProviderPlugin::permission_mcp_tool`).
     fn requested(&self, st: &State, tool: &Value) -> tool_policy::Requested {
         let id = tool["toolCallId"].as_str().unwrap_or_default();
         let name = [
@@ -4168,13 +3688,6 @@ impl AgentRt {
         tool_policy::Requested { name, mcp }
     }
 
-    /// The reply the agent's tool policy gives `params` (a
-    /// `session/request_permission`) before anyone is asked, `None` when a
-    /// person decides (TS `answerWithToolPolicy`). It publishes nothing: no
-    /// permission item, no blocked status, no attention. An approval picks
-    /// `allow_once` (no such option leaves it to a person); a refusal picks a
-    /// reject option, or cancels when there is none, and carries the message
-    /// in `_meta.paseo.denyMessage` for adapters that can pass it on.
     async fn policy_reply(&self, params: &Value) -> Option<Value> {
         let st = self.st.lock().await;
         if (st.tool_policy.is_none() && !st.voice_mode)
@@ -4232,9 +3745,6 @@ impl AgentRt {
         Some(reply)
     }
 
-    /// The refusal the agent's tool policy gives a question, `None` when a
-    /// person answers it. A policy never answers a question on someone's
-    /// behalf: an approval leaves it to a person.
     async fn policy_declines_question(&self, tool_call_id: &str) -> Option<Value> {
         let st = self.st.lock().await;
         let tool = json!({"toolCallId": tool_call_id});
@@ -4248,11 +3758,6 @@ impl AgentRt {
         Some(json!({"action": "decline", "_meta": {"paseo": {"denyMessage": message}}}))
     }
 
-    /// Push the permission item of `params` (as `session/request_permission`
-    /// sends them), block the agent while its turn runs (unless `extra` sets
-    /// `async`) and raise attention. `extra` fields are set on the item's
-    /// data. `withdrawn` is the request's `$/cancel_request` token. `None`
-    /// when the turn is cancelled.
     async fn open_permission(
         &self,
         params: &Value,
@@ -4278,12 +3783,9 @@ impl AgentRt {
         let (tx, rx) = oneshot::channel();
         let (agent_id, workspace_id, title) = {
             let mut st = self.st.lock().await;
-            // `cancelled` is stale once the turn is over.
             if self.ctx.cancel.is_cancelled() || (st.busy && st.cancelled) || st.agent.archived {
                 return None;
             }
-            // What the card shows: the request's tool call, else what its
-            // `tool_call` update already said (adapters often send only the id).
             let known = st.tl.tool_data(&tool_call_id);
             let pick = |from: &str, to: &str| {
                 tool.get(from)
@@ -4305,8 +3807,6 @@ impl AgentRt {
                     data[to] = v;
                 }
             }
-            // What the card shows in full: an ExitPlanMode's plan, an
-            // AskUserQuestion's questions and options, a command, a diff.
             let mut full = data.clone();
             if let Some(name) = pick("tool_name", "tool_name") {
                 full["tool_name"] = name;
@@ -4338,7 +3838,6 @@ impl AgentRt {
             })
             .await;
             let title = format!("{}: {title}", st.agent.title);
-            // Under the lock, so an answer cannot clear it first.
             attention::raise_for_agent(
                 &self.ctx,
                 AttentionKind::PermissionPending,
@@ -4349,7 +3848,6 @@ impl AgentRt {
             .await;
             (st.agent.id.clone(), st.agent.workspace_id.clone(), title)
         };
-        // Lifecycle hooks (`permission_requested`) need the workspace.
         agent_api::record(
             &self.ctx,
             &agent_id,
@@ -4360,10 +3858,6 @@ impl AgentRt {
         Some((request_id, rx))
     }
 
-    /// Ask a person to approve a change to this host, on a permission card in
-    /// this agent's chat. The provider never sees it, so neither a tool policy
-    /// nor an unattended mode answers it; see [`paseo_core::grants::HOST_APPROVAL`]
-    /// for who may. Dropping the call withdraws the card.
     async fn ask_host_approval(self: &Arc<Self>, p: &HostApprovalParams) -> ApiResult<bool> {
         let waiting = |i: &TimelineItem| i.data["host_approval"] == true;
         if self.st.lock().await.perm_items.values().any(waiting) {
@@ -4385,7 +3879,6 @@ impl AgentRt {
             "detail": {"type": "plain_text", "label": p.title, "icon": "wrench", "text": p.text},
         });
         let rt = self.clone();
-        // Its own task, so the card is taken back even when this call is dropped.
         let asked = tokio::spawn(async move {
             let (id, rx) = rt
                 .open_permission(&request, Some(extra), withdrawn.clone())
@@ -4406,9 +3899,6 @@ impl AgentRt {
         Ok(answer.is_some_and(|a| a["optionId"] == "approve"))
     }
 
-    /// `elicitation/create`: a form becomes a question permission item
-    /// (options `submit` and `dismiss`; see [`elicitation`]). The answer is
-    /// the elicitation reply. A form Paseo cannot show is cancelled.
     async fn ask_question(&self, params: Value) -> Result<Value, RpcError> {
         let cancel = json!({"action": "cancel"});
         let withdrawn = paseo_provider::acp::request_withdrawn();
@@ -4455,8 +3945,6 @@ impl AgentRt {
             "fields": elicitation::fields(&questions),
             "detail": detail,
         });
-        // codex-acp's async questions: Codex keeps working, the answer comes
-        // back as a new message.
         if params["_meta"]["codex"]["delivery"] == "async" {
             extra["async"] = json!(true);
         }
@@ -4473,9 +3961,6 @@ impl AgentRt {
             .unwrap_or(cancel))
     }
 
-    /// The user sent a new message instead of answering the agent's async
-    /// questions (Codex keeps working while they wait): decline them, as
-    /// Dismiss would, so none stays open, holding the attention, forever.
     async fn dismiss_async_questions(&self, st: &mut State) {
         let mut ids: Vec<_> = st
             .perm_items
@@ -4504,9 +3989,6 @@ impl AgentRt {
         self.settle_permissions(st).await;
     }
 
-    /// The agent withdrew a waiting request: answer its item `cancelled`.
-    /// `false` when it was already answered (or cancelled with the turn):
-    /// that answer stands.
     async fn withdraw_permission(&self, request_id: &str) -> bool {
         let mut st = self.st.lock().await;
         paseo_core::lock(&self.perms).remove(request_id);
@@ -4520,8 +4002,6 @@ impl AgentRt {
         true
     }
 
-    /// Refuse an edit no agent takes, awake or not (TS `applyAgentConfig`), before any part of
-    /// it applies.
     fn check_config_edit(&self, mode: Option<&str>) -> ApiResult<()> {
         if mode.is_some_and(|m| m.trim().is_empty()) {
             return Err(ApiError::bad_request("Mode ID cannot be empty"));
@@ -4533,13 +4013,10 @@ impl AgentRt {
     }
 
     pub async fn set_mode(&self, mode: &str) -> ApiResult<Agent> {
-        // An option can name the mode too.
         self.check_config_edit(Some(mode))?;
         let Some(auto) = self.auto_accept(&self.agent().provider) else {
             return self.set_choice("mode", mode, |a, v| a.mode = Some(v)).await;
         };
-        // Into or out of the unattended mode only between turns: a running
-        // turn or a waiting permission was started under the other rules.
         {
             let mut st = self.st.lock().await;
             let unattended = st.agent.mode.as_deref() == Some(auto.mode.id.as_str());
@@ -4549,9 +4026,6 @@ impl AgentRt {
                     auto.mode.name
                 )));
             }
-            // Until the switch is done the session may already run in the new
-            // mode while `agent.mode` still names the unattended one: approve
-            // nothing meanwhile (TS turns `autoAccept` off before switching).
             st.unattended_paused = true;
         }
         let native = native_mode(Some(&auto), Some(mode.to_string())).unwrap_or_default();
@@ -4563,7 +4037,6 @@ impl AgentRt {
         r
     }
 
-    /// The provider's unattended mode (`ProviderPlugin::auto_accept_mode`).
     fn auto_accept(&self, provider: &str) -> Option<paseo_plugin::AutoAcceptMode> {
         self.providers
             .plugin(provider)
@@ -4575,13 +4048,7 @@ impl AgentRt {
             .await
     }
 
-    /// Set a session config option: `key` is its id or its category
-    /// (`thought_level`). Before the first session it is only remembered;
-    /// either way every later session start applies it again. Stored under
-    /// the option's id when known, replacing other keys for the same option.
     pub async fn set_option(&self, key: &str, value: &str) -> ApiResult<Agent> {
-        // The mode is the agent's `mode`, so it survives a restart (session
-        // starts skip mode options).
         let is_mode = {
             let st = self.st.lock().await;
             match find_option(&st.config_options, key) {
@@ -4603,8 +4070,6 @@ impl AgentRt {
             let cfg = match find_option(&st.config_options, key) {
                 Some(o) => {
                     let choices = option_choices(o);
-                    // Unknown since the model changed ([`forget_choices`]): the session start
-                    // checks the value.
                     let unknown = st.live.is_none() && choices.is_empty();
                     if !unknown && !choices.iter().any(|c| c.id == value) {
                         return Err(ApiError::bad_request(format!(
@@ -4613,8 +4078,6 @@ impl AgentRt {
                     }
                     o["id"].as_str().map(String::from)
                 }
-                // Options not seen yet (no session, or one from before they
-                // were kept): the session start checks it.
                 None if st.config_options.is_array() => {
                     return Err(ApiError::bad_request(format!("unknown option {key}")));
                 }
@@ -4660,7 +4123,6 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
-    /// The session's select config options with their choices.
     pub async fn options(&self) -> Vec<ConfigOption> {
         Self::select_options(&self.st.lock().await.config_options)
     }
@@ -4673,8 +4135,6 @@ impl AgentRt {
             .filter(|o| o["type"] == "select")
             .filter_map(|o| {
                 let choices = option_choices(o);
-                // Without choices ([`forget_choices`]) there is nothing to show but the thinking
-                // level, whose choices clients take from the model.
                 if choices.is_empty() && o["category"] != "thought_level" {
                     return None;
                 }
@@ -4689,9 +4149,6 @@ impl AgentRt {
             .collect()
     }
 
-    /// Set option `cfg` in the stored config options of an agent without a session, so they show
-    /// what the next one starts with. `model`: it is the model, whose change leaves the other
-    /// options' choices unknown.
     async fn set_stored_option(
         &self,
         st: &mut State,
@@ -4711,12 +4168,6 @@ impl AgentRt {
         Ok(())
     }
 
-    /// After a `session/load` response: for an adapter that streams history
-    /// after it (`ProviderPlugin::load_replay_quiet_period`), wait until no
-    /// history update has arrived for that long, so the replay is not taken
-    /// for the next turn's output. Returns at once for other adapters, or
-    /// when the connection closes. True when the adapter has a quiet period:
-    /// later history is then skipped until the next prompt (`skip_replay`).
     async fn await_load_replay(&self, conn: &Conn, provider: &str) -> bool {
         let Some(quiet) = self
             .providers
@@ -4742,7 +4193,6 @@ impl AgentRt {
             .is_some_and(|p| p.thinking_per_model())
     }
 
-    /// A new slash command list from the session: kept for `agent.commands.list`.
     async fn commands_changed(&self, st: &State, available: &Value) {
         if st.deleted {
             return;
@@ -4756,7 +4206,6 @@ impl AgentRt {
         }
     }
 
-    /// New `configOptions`: keep them and pick up the mode and model.
     async fn config_changed(&self, st: &mut State, opts: Value) {
         let cur = |cfg: &Option<String>| {
             let cfg = cfg.as_deref()?;
@@ -4768,8 +4217,6 @@ impl AgentRt {
         if let Err(e) = store::save_config_options(&self.ctx, &st.agent.id, &opts).await {
             tracing::warn!(agent = %st.agent.id, "saving config options: {e}");
         }
-        // An adapter that lists thinking levels per model has just told us
-        // the current model's.
         if let Some(m) = &model
             && self.per_model_thinking(&st.agent.provider)
         {
@@ -4802,7 +4249,6 @@ impl AgentRt {
         }
     }
 
-    /// `what`: "mode" or "model".
     async fn set_choice(
         &self,
         what: &str,
@@ -4812,7 +4258,6 @@ impl AgentRt {
         let cap = format!("set_{what}");
         let (live, cfg) = {
             let mut st = self.st.lock().await;
-            // Before the first session we don't know yet; remember it and apply it at session start.
             let known = st.agent.session_id.is_some() || st.live.is_some();
             if known && !st.agent.capabilities.contains(&cap) {
                 return Err(ApiError::unsupported(format!(
@@ -4839,8 +4284,6 @@ impl AgentRt {
             .await
             .map_err(internal)?;
         let mut st = self.st.lock().await;
-        // A `session/set_config_option` reply has every option as it is now
-        // (a model's thinking levels can differ from the last one's).
         if reply["configOptions"].is_array() {
             self.config_changed(&mut st, reply["configOptions"].clone())
                 .await;
@@ -4891,7 +4334,6 @@ impl AgentRt {
             }
             tracing::warn!(agent = %agent.id, "could not archive native session: {e}");
         }
-        // Missing files from a former provider must never prevent restoring the chat.
         match store::previous_sessions(&self.ctx, &agent.id).await {
             Ok(previous) => {
                 for (provider, session) in previous {
@@ -4908,12 +4350,10 @@ impl AgentRt {
         Ok(())
     }
 
-    /// This agent only; [`Agents::archive`] also archives its children.
     async fn archive(&self) -> ApiResult<Agent> {
         self.archive_locked(self.st.lock().await).await
     }
 
-    /// What agent subscriptions read of this agent's work.
     async fn work(&self) -> Work {
         let st = self.st.lock().await;
         let queued = st
@@ -4933,14 +4373,11 @@ impl AgentRt {
     }
 
     async fn archive_locked(&self, mut st: tokio::sync::MutexGuard<'_, State>) -> ApiResult<Agent> {
-        // TS `onAgentClosed`'s `wasActive`: a turn, queued prompts or a permission.
         let was_active = st.agent.background_tasks > 0
             || st.busy
             || st.provider_turn.is_some()
             || !st.queue.is_empty()
             || !st.perm_items.is_empty();
-        // Keep only message identifiers. Never notify until clearing the
-        // persisted queue succeeds, or the message could still be delivered.
         let dropped = st
             .queue
             .iter()
@@ -5027,8 +4464,6 @@ impl AgentRt {
             }
 
             if st.in_turn {
-                // Fence the previous turn before closing its connection. Its
-                // completion must not consume the queue or change our status.
                 st.turn += 1;
                 st.in_turn = false;
                 st.deferring = false;
@@ -5113,11 +4548,7 @@ impl AgentRt {
         rx.borrow().clone()
     }
 
-    /// Timeline items, including the one still streaming in memory (with the
-    /// agent's latest `rev`; with `SinceRev` it is always included).
     pub async fn items(&self, page: Page) -> ApiResult<store::TimelinePage> {
-        // Snapshot, then query without the lock: a long read must not stall
-        // the agent.
         let (id, open) = {
             let st = self.st.lock().await;
             let open = st.tl.open_item().map(|o| TimelineItem {
@@ -5131,10 +4562,8 @@ impl AgentRt {
         if let Some(row) = open {
             let open = &row;
             match rows.iter_mut().find(|r| r.id == open.id) {
-                // Written since the snapshot: the stored row is newer.
                 Some(r) if r.rev > open.rev => {}
                 Some(r) => *r = row,
-                // The open item is the newest one, so it goes last.
                 None => match page {
                     Page::After(after, limit) => {
                         let fits = after.is_none_or(|a| open.index > a)
@@ -5163,7 +4592,6 @@ impl AgentRt {
         Ok(result)
     }
 
-    /// Permission requests waiting for an answer, oldest first.
     pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
         let st = self.st.lock().await;
         Self::permission_rows(&st, false)
@@ -5211,9 +4639,6 @@ impl AgentRt {
             .collect()
     }
 
-    /// After a daemon restart, for an agent that was not mid-turn: an async
-    /// question it left open belonged to the old provider connection. Close
-    /// it `cancelled` and clear its attention item.
     async fn close_orphaned_permissions(&self) {
         let mut st = self.st.lock().await;
         if !st.perm_items.is_empty() {
@@ -5232,12 +4657,6 @@ impl AgentRt {
             .await;
     }
 
-    /// After a daemon restart: the turn that was running is gone. Its open
-    /// items are closed and it ends with `turn_end {reason: "interrupted"}`.
-    /// With `notify` (the turn will not be resumed) the agent also raises
-    /// an `agent_error` attention item, so the user knows to pick it up.
-    /// A turn whose prompt never reached the adapter (it is still in flight,
-    /// first in the saved queue) was not interrupted: recovery sends it.
     async fn recover(&self, notify: bool) {
         let mut st = self.st.lock().await;
         if let Ok(closed) = store::open_items_closed(&self.ctx, &st.agent.id).await {
@@ -5291,7 +4710,6 @@ impl AgentRt {
         .await;
     }
 
-    /// Set the title; it no longer follows the first prompt.
     pub async fn rename(&self, title: &str) -> ApiResult<Agent> {
         let title = title.trim();
         if title.is_empty() {
@@ -5307,7 +4725,6 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
-    /// Hide the agent from auto-opened tabs, or show it again.
     pub async fn set_hidden(&self, hidden: bool) -> ApiResult<Agent> {
         let mut st = self.st.lock().await;
         if st.deleted {
@@ -5319,7 +4736,6 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
-    /// Mark this agent open (or closed) in one client's tab.
     pub async fn set_open_tab(&self, client: &str, open: bool) -> ApiResult<Agent> {
         let client = client.trim();
         if client.is_empty() {
@@ -5344,8 +4760,6 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
-    /// Leave the parent: the agent becomes a root agent and its open-tab
-    /// marks go (closing its tab now archives it).
     async fn detach_locked(&self, st: &mut State) -> ApiResult<Agent> {
         if st.deleted {
             return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
@@ -5353,8 +4767,6 @@ impl AgentRt {
         if st.agent.parent.is_none() {
             return Ok(st.agent.clone());
         }
-        // Persist the edge removal and the parent change together. A
-        // restarted daemon must never see the two sides disagree.
         let mut detached = st.agent.clone();
         detached.parent = None;
         detached.open_tabs.clear();
@@ -5376,8 +4788,6 @@ impl AgentRt {
         Ok(detached)
     }
 
-    // The displayed Codex task list contains only the root's terminals.
-    // A holder stop would also end terminals owned by loaded child threads.
     async fn codex_busy(&self) -> bool {
         let conn = match self.st.try_lock() {
             Ok(st) => st
@@ -5399,8 +4809,6 @@ impl AgentRt {
     }
 
     async fn stop_process(&self) {
-        // Shutdown: kill through the slot first, so a turn holding `st`
-        // (or a start mid-handshake) cannot keep the adapter alive.
         let conn = self.proc_slot().take();
         if let Some(conn) = conn {
             conn.kill().await;
@@ -5418,8 +4826,6 @@ impl AgentRt {
     }
 }
 
-/// A `session/update` that replays conversation history (TS
-/// `isReplayHistoryUpdate`): it extends a load replay's quiet period.
 fn is_history_update(kind: &str) -> bool {
     matches!(
         kind,
@@ -5433,8 +4839,6 @@ fn is_history_update(kind: &str) -> bool {
     )
 }
 
-/// A `session/update` about the session's current state, not its history
-/// (TS `isSessionStateUpdate`): it applies while replay is skipped.
 fn is_state_update(kind: &str) -> bool {
     matches!(
         kind,
@@ -5447,8 +4851,6 @@ fn is_state_update(kind: &str) -> bool {
     )
 }
 
-/// The adapter mode a session runs in for the agent mode `mode`: the
-/// unattended mode's native mode for it, else `mode` itself.
 fn native_mode(
     auto: Option<&paseo_plugin::AutoAcceptMode>,
     mode: Option<String>,
@@ -5459,10 +4861,6 @@ fn native_mode(
     }
 }
 
-/// The agent mode to show when the session reports `native`: still the
-/// unattended mode while the agent is in it (`current`) and the session runs
-/// in its native mode; the adapter's own mode otherwise, which also leaves
-/// the unattended mode when the session moved to another one.
 fn shown_mode(
     auto: Option<&paseo_plugin::AutoAcceptMode>,
     current: Option<&str>,
@@ -5493,8 +4891,6 @@ fn unreachable_item(agent_id: &str) -> TimelineItem {
 impl Handler for AgentRt {
     async fn notification(&self, conn: &Arc<Conn>, method: &str, params: Value) {
         if method.starts_with('_') {
-            // Keep task lifecycle events ordered with session/update. The broadcast
-            // channel alone could deliver a fire after the next turn reschedules.
             if params["sessionId"].is_string() {
                 let st = self.st.lock().await;
                 if !st.drop_updates
@@ -5527,7 +4923,6 @@ impl Handler for AgentRt {
         {
             return;
         }
-        // Safety inputs must never count as activity or enter the timeline.
         if kind == "paseo_claude_runtime_safety" {
             if conn.claude_native
                 && let Some(live) = &st.live
@@ -5538,9 +4933,6 @@ impl Handler for AgentRt {
             }
             return;
         }
-        // Provider-opaque state the adapter needs back on `session/load` (the
-        // Claude client's prompt snapshot receipt). State, not history: kept
-        // even while a load replays.
         if kind == "paseo_resume_metadata" {
             if let Some(session_id) = st.agent.session_id.clone()
                 && params["sessionId"] == session_id.as_str()
@@ -5568,13 +4960,9 @@ impl Handler for AgentRt {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
         }
-        // Status updates (`session_info_update`, ...) do not extend a load
-        // replay's quiet period: an adapter sending them often would hold it open.
         if is_history_update(kind) {
             st.last_update = Instant::now();
         }
-        // Also while a `session/load` replays: the list is the session's
-        // current one, not history.
         if kind == "available_commands_update" {
             self.commands_changed(&st, &update["availableCommands"])
                 .await;
@@ -5641,7 +5029,6 @@ impl Handler for AgentRt {
             if next.is_some() && next != st.agent.last_usage {
                 self.update(&mut st, |a| a.last_usage = next).await;
             }
-            // Codex reports occupancy mid-turn. Only ACP's usage_update ends a deferred reply.
             if kind == "paseo_codex_usage" {
                 return;
             }
@@ -5713,8 +5100,6 @@ impl Handler for AgentRt {
         }
         let mut st = self.st.lock().await;
         let ours = st.live.as_ref().map(|l| Arc::ptr_eq(&l.conn, conn));
-        // Idle stop and archive clear `live` before the process ends; only a
-        // newer connection keeps the agent in the working copy.
         if ours != Some(false)
             && let Some(jj) = self.jj()
         {
@@ -5734,15 +5119,10 @@ impl Handler for AgentRt {
     }
 }
 
-// ----- the manager -----
-
 const DRAIN_OPEN: u8 = 0;
 const DRAIN_UPGRADE: u8 = 1;
 const DRAIN_HOLDER: u8 = 2;
 
-/// In-process interface for the agent runtime. The host authorizes requests
-/// before invoking operations on this owner.
-/// Who cancelled a turn whose account was revoked or narrowed, on its `turn_end`.
 const ACCOUNT_CHANGED_BY: &str = "account revoked";
 
 pub struct Agents {
@@ -5753,36 +5133,22 @@ pub struct Agents {
     idle_sweep: tokio::sync::Mutex<()>,
     draining: Arc<AtomicU8>,
     operations: Mutex<HashMap<control::Operation, Weak<tokio::sync::Mutex<()>>>>,
-    /// Set once [`Agents::shutdown`] has run; later calls wait for it.
     shut_down: tokio::sync::OnceCell<()>,
-    /// The last catalog probe of each provider this run (see [`Agents::probe_catalogs`]).
     probes: Mutex<HashMap<String, catalog::HostProbe>>,
-    /// Held from reading the providers' fingerprints to acting on them, so an
-    /// older reading never replaces a newer one's probe.
     catalog_scan: tokio::sync::Mutex<()>,
-    /// Catalogs probed in a workspace this run, by provider and folder (see
-    /// [`Agents::workspace_catalog`]).
     workspace_probes: Mutex<HashMap<(String, PathBuf), catalog::WorkspaceProbe>>,
     listings: Arc<catalog::Listings>,
-    /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
-    /// Every running catalog probe, replaced ones included.
     probe_tasks: TaskTracker,
-    /// Provider CLI `--version` reads, by provider (see [`Agents::inspect_provider_cli`]).
     pub(crate) installations: control::CliInspections,
 }
 
-/// An agent's work as agent subscriptions read it ([`crate::subscriptions`]).
 pub(crate) struct Work {
     pub agent: Agent,
-    /// A turn runs (one the daemon sent, or one the provider started).
     pub busy: bool,
-    /// See [`State::turn_notices`]: of the running turn, or the last one when idle.
     pub turn_notices: Option<BTreeSet<String>>,
     pub reported_to: BTreeSet<String>,
-    /// Each queued prompt's notice source; `None` for a real prompt.
     pub queued: Vec<Option<String>>,
-    /// A permission request waits for an answer.
     pub permissions: bool,
 }
 
@@ -5795,22 +5161,14 @@ pub struct NewAgent {
     pub mode: Option<String>,
     pub parent: Option<String>,
     pub session_id: Option<String>,
-    /// The folder to run in, inside the workspace. `None`: the workspace path.
     pub cwd: Option<String>,
-    /// Config options to apply at session start (see [`AgentRt::set_option`]).
     pub options: store::Options,
-    /// `agent.create`'s idempotency key, stored with the new agent.
     pub create_op: Option<String>,
     pub subscriber: Option<String>,
     pub system_prompt: Option<String>,
-    /// Stored with the agent; see [`crate::tool_policy`].
     pub tool_policy: Option<ToolPolicy>,
-    /// A background agent (see [`is_background`]). Fixed at creation.
     pub background: bool,
-    /// The account it acts for: the creator's ([`Caller::grant_account`]).
-    /// Its token's grants stay within that account's on every host.
     pub account: Option<String>,
-    /// Kept out of auto-opened tabs until someone opens it (`agent.hidden.set`).
     pub hidden: bool,
 }
 
@@ -5865,19 +5223,14 @@ impl Agents {
         Ok(())
     }
 
-    /// Keep queued prompts for the next daemon while running turns finish.
     pub fn begin_drain(&self) {
         self.draining.store(DRAIN_UPGRADE, Ordering::SeqCst);
     }
 
-    /// Resume new turns after an upgrade is aborted before handover.
     pub fn end_drain(&self) {
         self.draining.store(DRAIN_OPEN, Ordering::SeqCst);
     }
 
-    /// Read the plugin settings again (`provider.plugins.reload`): the
-    /// enabled plugins' providers replace the ones taken at startup. Running
-    /// adapters keep going; the next launch uses the new list.
     pub async fn reload_provider_plugins(&self) -> ApiResult<()> {
         let Some(source) = self
             .ctx
@@ -5904,7 +5257,6 @@ impl Agents {
         let ctx = self.ctx.clone();
         let providers = self.providers.clone();
         let stop = self.probe_stop.clone();
-        // Dropping a client read must not skip process and transcript cleanup.
         let response = tokio::spawn(async move {
             probe_session(&ctx, &providers, &id, &launch, stop, Some(draft), None).await
         })
@@ -5925,8 +5277,6 @@ impl Agents {
         paseo_core::lock(&self.map).get(id).cloned()
     }
 
-    /// Add, edit and remove provider accounts. The running agents of a removed one stop before its
-    /// folder and secrets go, as do those of one that now extends another provider.
     pub(crate) async fn patch_accounts(
         self: &Arc<Self>,
         patch: crate::instances::AccountsPatch,
@@ -5935,7 +5285,6 @@ impl Agents {
         if gone.is_empty() {
             return Ok(());
         }
-        // Removing can wait for launches under way and for a slow Keychain.
         let agents = self.clone();
         self.providers.removals.spawn(async move {
             let stopping = agents
@@ -5953,13 +5302,6 @@ impl Agents {
         paseo_core::lock(&self.map).values().cloned().collect()
     }
 
-    /// Queue a prompt for agent `agent_id` on this host, as `sender` (an
-    /// author/source label shown in `agent.queue` and on the timeline's
-    /// `user_message`, e.g. `thread:thr_1`). Never interrupts: it is sent
-    /// right away when the agent is idle, else after the queue ahead of it.
-    /// Returns the prompt id (for `agent.queue.promote` / `agent.queue.remove`).
-    /// With `op`, a retry returns the first call's prompt id (`agent.prompt`'s
-    /// receipts) instead of queueing the text again.
     pub async fn queue_prompt(
         &self,
         agent_id: &str,
@@ -5980,9 +5322,6 @@ impl Agents {
         Ok(res.prompt)
     }
 
-    /// Voice mode starts or stops talking to an agent: `speak` is approved
-    /// while it does, and `instructions` (`None` clears them) go ahead of the
-    /// agent's next prompt.
     pub async fn set_voice_mode(
         &self,
         agent_id: &str,
@@ -6041,8 +5380,6 @@ impl Agents {
         Ok(rt)
     }
 
-    /// Load every live agent whose stored capabilities miss or keep one that follows from its
-    /// provider, which brings them up to date ([`AgentRt::sync_provider_caps`]).
     async fn sync_provider_caps(&self) -> ApiResult<()> {
         for a in store::list_agents(&self.ctx, None, Some(false)).await? {
             if a.session_id.is_none() || self.cached(&a.id).is_some() {
@@ -6061,7 +5398,6 @@ impl Agents {
 
     async fn insert(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
         self.providers.require_enabled(&n.provider)?;
-        // Fails with not_found for a bad id.
         if self.ctx.workspace(&n.workspace_id).await?.archived {
             return Err(ApiError::conflict("workspace is archived"));
         }
@@ -6093,8 +5429,6 @@ impl Agents {
             background: n.background,
             hidden: n.hidden,
         };
-        // Token and map entry first: once the row is visible (and the upsert
-        // sent), `get` must find this runtime, not load a second one.
         let token = issue_token_for(&self.ctx, &agent, n.account.as_deref()).await?;
         let rt = AgentRt::new(
             self.ctx.clone(),
@@ -6134,7 +5468,6 @@ impl Agents {
             store::save_options(&self.ctx, &agent.id, &options).await?;
         }
         tracing::info!(agent = %agent.id, provider = %agent.provider, "agent created");
-        // Lifecycle hooks (`agent_started`) listen for this.
         agent_api::record(
             &self.ctx,
             &agent.id,
@@ -6145,7 +5478,6 @@ impl Agents {
         Ok(rt)
     }
 
-    /// Adopt a session started outside Paseo: `session/load` replays it into the timeline.
     pub async fn import(&self, n: NewAgent) -> ApiResult<Agent> {
         let rt = self.insert(n).await?;
         {
@@ -6155,7 +5487,6 @@ impl Agents {
                 .await;
         }
         let mut res = rt.ensure_live(SessionStart::Import).await.map(drop);
-        // The workspace may have been archived while the provider opened the session.
         if res.is_ok() {
             res = match self.ctx.workspace(&rt.agent().workspace_id).await {
                 Ok(ws) if ws.archived => Err(ApiError::conflict("workspace is no longer active")),
@@ -6185,7 +5516,6 @@ impl Agents {
                 })
                 .await;
                 let agent = st.agent.clone();
-                // Prompts sent while the history replayed queued behind it.
                 match rt.pop_queue(&mut st).await {
                     Some(next) => rt.start_turn(&mut st, next).await,
                     None => st.busy = false,
@@ -6214,10 +5544,6 @@ impl Agents {
         }
     }
 
-    /// `account_id` was revoked or narrowed (`agent.account.changed`): unless
-    /// it still holds `workspace.write`, cancel the running turns of the
-    /// agents it started and the turns its prompts started. Its queued
-    /// prompts stay, held, as after any Stop. Returns how many were running.
     pub async fn account_changed(&self, account_id: &str) -> ApiResult<u64> {
         let grants = self
             .ctx
@@ -6249,9 +5575,6 @@ impl Agents {
         Ok(cancelled)
     }
 
-    /// Agents with a turn running or starting (`busy`), for the upgrade
-    /// drain. One whose state is locked right now counts as busy. One waiting to resume after a
-    /// restart does not: it stays put while the daemon drains, and the next one recovers it.
     pub fn busy(&self) -> usize {
         let rts: Vec<Arc<AgentRt>> = paseo_core::lock(&self.map).values().cloned().collect();
         rts.iter()
@@ -6263,10 +5586,6 @@ impl Agents {
             .count()
     }
 
-    /// Restart recovery: interrupted turns are ended and the agents become
-    /// idle. Reopen only to run saved queued prompts or an enabled startup
-    /// resume prompt, a few at a time ([`recovery`]). An agent with no pending work reopens on
-    /// its next prompt.
     pub async fn recover(&self) -> ApiResult<usize> {
         self.sync_provider_caps().await?;
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
@@ -6277,7 +5596,6 @@ impl Agents {
         for (a, interrupted) in candidates {
             let rt = self.runtime(&a.id).await?;
             let will_reprompt = interrupted && cfg.resume_on_startup && a.session_id.is_some();
-            // The saved queue, with a prompt still in flight before the restart.
             let has_queued_work = rt.has_saved_queue().await;
             if interrupted {
                 rt.recover(!will_reprompt && !has_queued_work).await;
@@ -6303,7 +5621,6 @@ impl Agents {
                 switch: None,
                 origin: None,
             });
-            // Its waiting switch sends the resume prompt instead.
             let reprompt = match rt.switch_waits().await {
                 true => None,
                 false => reprompt,
@@ -6312,11 +5629,6 @@ impl Agents {
                 rt.start_recovery(reprompt, &slots).await;
             }
         }
-        // No request survives a restart, so an open permission left on an
-        // agent that was not mid-turn (an unanswered async question) is
-        // stale, and so is its `permission_pending` item. The item may be in
-        // this process's table from before the daemon applied attention
-        // from agent events.
         let mut orphaned: std::collections::BTreeSet<String> =
             store::open_permission_agents(&self.ctx)
                 .await?
@@ -6344,7 +5656,6 @@ impl Agents {
         Ok(interrupted_count)
     }
 
-    /// A restart cut off the turn a switch waited for: the new provider goes on with it.
     async fn resume_switch_after_restart(rt: &Arc<AgentRt>) {
         let mut st = rt.st.lock().await;
         AgentRt::resume_after_switch(&mut st);
@@ -6354,12 +5665,8 @@ impl Agents {
         }
     }
 
-    /// Delete an archived agent: its row, its timeline and its runtime. A
-    /// live agent is `conflict` (archive it first).
     pub(crate) async fn delete(&self, id: &str) -> ApiResult<()> {
         let rt = self.runtime(id).await?;
-        // Held until the row is gone: a `get` in between would reload it and
-        // a later save would bring the agent back.
         let _load = self.load_lock.lock().await;
         let id = {
             let mut st = rt.st.lock().await;
@@ -6369,8 +5676,6 @@ impl Agents {
             if !st.agent.archived {
                 return Err(ApiError::conflict("archive the agent before deleting it"));
             }
-            // The fence: an in-flight write (autoname, a late notification)
-            // can no longer bring the rows back.
             st.deleted = true;
             if let Some(live) = st.live.take() {
                 rt.kill_conn(&live.conn).await;
@@ -6387,7 +5692,6 @@ impl Agents {
             .changes
             .write(move |tx| {
                 store::delete_agent(tx, &id)?;
-                // The agent's timeline deltas go with it.
                 tx.execute(
                     "DELETE FROM changes WHERE topic=?1 AND key=?2",
                     [TIMELINE_TOPIC, id.as_str()],
@@ -6428,8 +5732,6 @@ impl Agents {
         if crate::idle_cleanup::load(&self.ctx).await.as_ref().ok() != Some(settings) {
             return;
         }
-        // The state locks fence prompts and adapter starts. Hold the map
-        // lock through shell startup so no agent can register after the check.
         let registered = paseo_core::lock(&self.map);
         if self.ctx.cancel.is_cancelled()
             || registered.len() != runtimes.len()
@@ -6477,14 +5779,11 @@ impl Agents {
         }
     }
 
-    /// The live cleanup switch controls collection independently of the idle period.
     pub fn idle_stop(&self) -> Duration {
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
         Duration::from_secs(cfg.idle_stop_secs.unwrap_or(3600))
     }
 
-    /// Waiting permission requests of every loaded agent (only loaded agents
-    /// can have one), oldest first.
     pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
         let mut all = vec![];
         for rt in self.all() {
@@ -6494,13 +5793,10 @@ impl Agents {
         all
     }
 
-    /// Stop every adapter (daemon shutdown). Runs once: a second call waits
-    /// for the first and returns.
     pub async fn shutdown(&self) {
         self.shut_down
             .get_or_init(|| async {
                 self.probe_stop.cancel();
-                // Probes start under these locks, after checking `probe_stop`.
                 drop(paseo_core::lock(&self.probes));
                 drop(paseo_core::lock(&self.workspace_probes));
                 self.probe_tasks.close();
@@ -6516,8 +5812,6 @@ impl Agents {
             .await;
     }
 
-    /// Archive every live agent in a workspace (workspace.archive). Returns
-    /// how many were archived.
     pub async fn archive_workspace(&self, workspace_id: &str) -> ApiResult<usize> {
         let live =
             store::list_agents(&self.ctx, Some(workspace_id.to_string()), Some(false)).await?;
@@ -6525,7 +5819,7 @@ impl Agents {
         for agent in live {
             let rt = self.runtime(&agent.id).await?;
             if rt.agent().archived {
-                continue; // a cascade from an earlier one got it
+                continue;
             }
             rt.archive().await?;
             n += 1;
@@ -6533,9 +5827,6 @@ impl Agents {
         Ok(n)
     }
 
-    /// `agent.rewind` on `rt`. The children the retired rows spawned (created
-    /// at or after the oldest of them) are archived with them: Paseo does not
-    /// record which tool call spawned a child, so the time is the link.
     pub(crate) async fn rewind(&self, id: &str, rev: u64, files: bool) -> ApiResult<RewindResult> {
         let rt = self.runtime(id).await?;
         let done = rt.rewind(rev, files).await?;
@@ -6561,7 +5852,6 @@ impl Agents {
         })
     }
 
-    /// `agent.rewind.undo` on `rt`: the children the rewind archived come back.
     pub(crate) async fn undo_rewind(&self, id: &str) -> ApiResult<RewindUndone> {
         let rt = self.runtime(id).await?;
         let children = rt.undo_rewind().await?;
@@ -6578,11 +5868,8 @@ impl Agents {
         Ok(self.runtime(id).await?.work().await)
     }
 
-    /// Archive an agent and, recursively, its live children on this host in
-    /// the same workspace. Open tabs and children in other workspaces become roots.
     pub(crate) async fn archive(&self, id: &str) -> ApiResult<Agent> {
         let agent = self.archive_runtime(&self.runtime(id).await?).await?;
-        // The workspace may be finished now (workspaces::auto_archive).
         self.ctx.events.emit(
             "agent.archived",
             json!({"agent_id": agent.id, "workspace_id": agent.workspace_id}),
@@ -6590,9 +5877,6 @@ impl Agents {
         Ok(agent)
     }
 
-    /// An agent archiving itself: once its turn ends, so its last message is kept. It stays live
-    /// when that turn is stopped or fails, or when another prompt starts first. The request is in
-    /// memory only: a runtime restart drops it.
     pub(crate) async fn archive_self(&self, id: &str) -> ApiResult<Agent> {
         let rt = self.runtime(id).await?;
         let mut changes = rt.watch.subscribe();
@@ -6609,7 +5893,6 @@ impl Agents {
                         break;
                     }
                 }
-                // The turn's own events and attention go out after it leaves `busy`.
                 tokio::time::sleep(SELF_ARCHIVE_DELAY).await;
             };
             tokio::select! {
@@ -6655,8 +5938,6 @@ impl Agents {
                         continue;
                     }
                 };
-                // TS cascadeArchiveChildren rechecks ownership under the child's
-                // lifecycle lock. A tab can open or the child can detach after listing.
                 let mut st = c.st.lock().await;
                 if st.deleted
                     || st.agent.archived
@@ -6675,10 +5956,8 @@ impl Agents {
     }
 }
 
-/// Capabilities that follow from the agent's provider alone, not from what its session reported.
 const PROVIDER_CAPS: &[&str] = &["btw"];
 
-/// The [`PROVIDER_CAPS`] provider `provider` has: `btw` when it has side chats.
 fn provider_caps(providers: &Providers, provider: &str) -> Vec<String> {
     let mut caps = vec![];
     if providers.side(provider).is_some() {
@@ -6687,17 +5966,6 @@ fn provider_caps(providers: &Providers, provider: &str) -> Vec<String> {
     caps
 }
 
-/// Merge an `agent.timeline` subscription's logged deltas with the live-only
-/// streaming versions from [`AgentRt::live_items`]. Live versions repeat the
-/// last logged seq (they are not resumable). A version older than one already
-/// sent for the same open item is dropped, so text never moves backwards.
-///
-/// Once a subscriber has an open item with `data.text` in full, a later
-/// version that only extends that text and changes nothing else goes out as
-/// `{op:"append", id, offset, text, rev?}`: `offset` is the length of the text
-/// the subscriber already has, in UTF-16 code units, and `text` is the
-/// suffix. Done items and any other change go out as a full `upsert`, so the
-/// bytes sent stay linear in the text.
 pub fn merge_live(
     events: BoxStream<'static, SubEvent>,
     live: broadcast::Receiver<TimelineItem>,
@@ -6731,8 +5999,6 @@ pub fn merge_live(
         loop {
             let next = {
                 let S { events, live, .. } = &mut s;
-                // Live first: every live version sent before a logged delta is
-                // already buffered when that delta arrives.
                 tokio::select! {
                     biased;
                     r = recv(live) => Next::Live(r),
@@ -6779,23 +6045,18 @@ pub fn merge_live(
     .boxed()
 }
 
-/// What one `agent.timeline` subscriber holds of each open text item.
 #[derive(Default)]
 struct Sent {
     open: HashMap<String, OpenText>,
 }
 
 struct OpenText {
-    /// The item without `rev` and `data.text`.
     rest: Value,
     text: String,
-    /// `text` in UTF-16 code units, the `offset` unit of an append.
     units: usize,
 }
 
 impl Sent {
-    /// The delta to send for this version of an item, or `None` to drop it.
-    /// `logged` versions are never dropped as duplicates: they carry a new seq.
     fn shape(&mut self, mut item: Value, logged: bool) -> Option<Value> {
         let Some(id) = item["id"].as_str().map(str::to_string) else {
             return Some(json!({"op": "upsert", "item": item}));
@@ -6847,7 +6108,6 @@ impl Sent {
                 return Some(d);
             }
             if o.text.starts_with(text.as_str()) {
-                // An older version than what was already streamed.
                 return None;
             }
         }
@@ -6865,9 +6125,6 @@ impl Sent {
     }
 }
 
-// ----- helpers -----
-
-/// Answers nothing: a probe only reads the `session/new` reply.
 struct ProbeHandler;
 
 #[async_trait]
@@ -6884,9 +6141,6 @@ impl Handler for ProbeHandler {
     async fn closed(&self, _conn: &Arc<Conn>) {}
 }
 
-/// One catalog probe; see [`Agents::probe_catalogs`]. Runs in an empty
-/// temp dir so no project's files or settings are read. Once `replaced` by a
-/// probe of a newer CLI, its answer is dropped.
 async fn probe(
     ctx: Ctx,
     providers: Arc<Providers>,
@@ -6920,8 +6174,6 @@ async fn probe(
         .map_err(|error| error.to_string())
 }
 
-/// One workspace catalog probe; see [`Agents::workspace_catalog`]. Its
-/// models are not remembered as the provider's own.
 async fn probe_workspace(
     ctx: Ctx,
     providers: Arc<Providers>,
@@ -6941,10 +6193,6 @@ async fn probe_workspace(
     })
 }
 
-/// Draft probes must never change the provider's cached defaults or use a
-/// running agent's selections. Global and draft probes use a temporary cwd.
-/// A workspace probe opens its session in `cwd`, so the provider reads that
-/// project's settings. No probe receives MCP servers.
 async fn probe_session(
     ctx: &Ctx,
     providers: &Providers,
@@ -6972,8 +6220,6 @@ async fn probe_session(
     }
     let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
         conn.request("initialize", initialize_params()).await?;
-        // The native Claude client takes a `session/new` without `_meta.paseo` for a catalog
-        // probe, which waits for model discovery. Send none here.
         let mut resp = conn
             .request(
                 "session/new",
@@ -7001,12 +6247,9 @@ async fn probe_session(
     };
     conn.kill().await;
     if let Some(pid) = conn.pid() {
-        // The group as well: what ignored the SIGTERM gets a SIGKILL.
         procs::stop_group(pid, PROBE_GRACE).await;
         procs::forget(ctx, pid).await;
     }
-    // A provider may delete the entire project transcript directory when
-    // discarding a temporary session. Never run that cleanup in a workspace.
     if cwd.is_none()
         && let Some((transcripts, state)) = providers.transcripts_in(id, &launch.env)
     {
@@ -7036,8 +6279,6 @@ pub(crate) struct AgentDirectoryRow {
 
 impl AgentDirectoryRow {
     fn new(agent: Agent, config: &Value, pending_permissions: Vec<PendingPermission>) -> Self {
-        // Provider catalogs can contain hundreds of models. Only per-session selectors
-        // are needed here. Modes and models come from the shared provider catalog.
         let mut controls = AgentRt::select_options(config);
         controls.retain(|o| !matches!(o.category.as_deref(), Some("mode" | "model")));
         Self {
@@ -7058,7 +6299,6 @@ impl AgentDirectoryRow {
     }
 }
 
-/// Write an agent row and its `agents` upsert in one transaction.
 async fn save_agent(ctx: &Ctx, st: &State) -> anyhow::Result<()> {
     let a = AgentDirectoryRow::live(st, st.agent.clone());
     let auto_title = st.auto_title;
@@ -7071,7 +6311,6 @@ async fn save_agent(ctx: &Ctx, st: &State) -> anyhow::Result<()> {
         .await
 }
 
-/// [`save_agent`] for a new agent, with `agent.create`'s `op` on its row.
 async fn insert_agent(
     ctx: &Ctx,
     a: &Agent,
@@ -7087,7 +6326,6 @@ async fn insert_agent(
     ctx.changes
         .write(move |tx| {
             store::save_agent(tx, &a, auto_title)?;
-            // A create-op retry must never recreate a removed subscription.
             if let Some(me) = subscriber {
                 crate::subscriptions::insert(tx, &me, &a.id, a.parent.is_some())?;
             }
@@ -7118,8 +6356,6 @@ async fn insert_agent(
         .await
 }
 
-/// A fresh agent token for the account the agent acts for, as stored with
-/// it; earlier ones are revoked (we never store the secret).
 async fn issue_token(ctx: &Ctx, a: &Agent) -> ApiResult<String> {
     let account = store::agent_account(ctx, &a.id).await?;
     issue_token_for(ctx, a, account.as_deref()).await
@@ -7135,9 +6371,6 @@ async fn issue_token_for(ctx: &Ctx, a: &Agent, account: Option<&str>) -> ApiResu
     Ok(token)
 }
 
-/// The address agents use to reach our MCP endpoint.
-/// A wildcard address means loopback of the same family. A host name is never
-/// sent the agent's token: loopback with the configured port.
 fn mcp_url(listen: &str) -> String {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     let addr = match listen.parse::<SocketAddr>() {
@@ -7167,8 +6400,6 @@ fn pairs(m: &std::collections::BTreeMap<String, String>) -> Vec<Value> {
         .collect()
 }
 
-/// `mcpServers` for `session/new`: the optional Paseo endpoint plus the
-/// project's `mcp.<name>` servers. HTTP servers only go to agents that advertise them.
 pub fn mcp_servers(
     ctx: &Ctx,
     pc: &ProjectConfig,
@@ -7199,7 +6430,6 @@ pub fn mcp_servers(
     out
 }
 
-/// `(choices, current)` from an ACP `modes` / `models` object.
 fn choices(v: &Value, list: &str, id_key: &str, current: &str) -> (Vec<Choice>, Option<String>) {
     let items = v[list]
         .as_array()
@@ -7236,8 +6466,6 @@ fn mark_default(mut list: Vec<Choice>, current: Option<&str>) -> Vec<Choice> {
     list
 }
 
-/// Each model's `_meta`, by id, from `models.availableModels` and the
-/// `model` config option's choices (flat or grouped).
 fn model_meta(resp: &Value) -> HashMap<String, Value> {
     let mut out = HashMap::new();
     for m in resp["models"]["availableModels"]
@@ -7264,15 +6492,11 @@ fn model_meta(resp: &Value) -> HashMap<String, Value> {
     out
 }
 
-/// A model's thinking levels (as the TS daemon's `deriveACPModelThinking`):
-/// its own `_meta.reasoningEfforts` or `_meta.thinking_levels`, none when it says it
-/// has none, else the session's `thought_level` choices.
 fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Choice> {
     let session_default = session.iter().find(|c| c.is_default).map(|c| c.id.clone());
     if meta["supportsReasoningEffort"] == false {
         return vec![];
     }
-    // Mistral Vibe lists a model's level ids as plain `_meta.thinking_levels` strings.
     let explicit = meta["reasoningEfforts"].as_array();
     let levels: Vec<Value>;
     let efforts = match explicit {
@@ -7314,8 +6538,6 @@ fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Cho
         session_default.clone().filter(|_| is_default),
         meta["reasoningEffort"].as_str().map(String::from),
         marked,
-        // Vibe lists only level ids, so a model without a default keeps the
-        // level the agent is currently on, when it offers that level.
         session_default.filter(|_| explicit.is_none()),
     ]
     .into_iter()
@@ -7344,12 +6566,9 @@ fn capitalize(value: &str) -> String {
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
-        // v1 serves no files or terminals to the agent: it uses its own tools.
         "clientCapabilities": {
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
-            // Form elicitations are how claude-agent-acp asks AskUserQuestion
-            // (without this it disables the tool) and codex-acp its questions.
             "elicitation": {"form": {}},
             "_meta": paseo_provider::acp::air_client_meta(),
         },
@@ -7357,9 +6576,6 @@ fn initialize_params() -> Value {
     })
 }
 
-/// The modes and models a `session/new` or `session/load` reply reports,
-/// with their current values and, when they came as `configOptions`, the
-/// option ids that set them.
 struct Reported {
     modes: Vec<Choice>,
     cur_mode: Option<String>,
@@ -7369,9 +6585,6 @@ struct Reported {
     model_cfg: Option<String>,
 }
 
-/// `per_model`: the session's `thought_level` choices are the current
-/// model's only (see `ProviderPlugin::thinking_per_model`); other models get
-/// none here and keep what the cache learned.
 fn reported(resp: &Value, per_model: bool) -> Reported {
     let (mut modes, mut cur_mode) =
         choices(&resp["modes"], "availableModes", "id", "currentModeId");
@@ -7395,9 +6608,6 @@ fn reported(resp: &Value, per_model: bool) -> Reported {
     let session_thinking = config_select(&resp["configOptions"], "thought_level")
         .map(|(_, list, _)| list)
         .unwrap_or_default();
-    // Codex ACP can report a new default in configOptions before its legacy
-    // list includes it. Keep the legacy modelId[effort] form for clients that
-    // set a model through session/set_model.
     if let Some(current) = cur_model.as_deref()
         && let Some((base, _)) = current.strip_suffix(']').and_then(|id| id.rsplit_once('['))
         && !models.iter().any(|model| model.id == current)
@@ -7443,8 +6653,6 @@ fn reported(resp: &Value, per_model: bool) -> Reported {
     }
 }
 
-/// The `select` config option of `category` ("mode" or "model"):
-/// `(config id, choices, current value)`.
 fn config_select(opts: &Value, category: &str) -> Option<(String, Vec<Choice>, Option<String>)> {
     let o = opts
         .as_array()?
@@ -7458,13 +6666,11 @@ fn config_select(opts: &Value, category: &str) -> Option<(String, Vec<Choice>, O
     ))
 }
 
-/// The choices of a `select` config option, its current value marked.
 fn option_choices(o: &Value) -> Vec<Choice> {
     let (list, cur) = choices(o, "options", "value", "currentValue");
     if !list.is_empty() {
         return list;
     }
-    // Options may come in groups: `{group, name, options: [...]}`.
     let list = o["options"]
         .as_array()
         .into_iter()
@@ -7474,7 +6680,6 @@ fn option_choices(o: &Value) -> Vec<Choice> {
     mark_default(list, cur.as_deref())
 }
 
-/// The `select` config option `key` names: by id, else by category.
 fn find_option<'a>(opts: &'a Value, key: &str) -> Option<&'a Value> {
     let selects = || {
         opts.as_array()
@@ -7487,13 +6692,10 @@ fn find_option<'a>(opts: &'a Value, key: &str) -> Option<&'a Value> {
         .or_else(|| selects().find(|o| o["category"] == key))
 }
 
-/// True when config option `o` sets the session mode.
 fn is_mode_option(o: &Value, mode_cfg: Option<&str>) -> bool {
     o["category"] == "mode" || mode_cfg.is_some_and(|id| o["id"] == id)
 }
 
-/// Empty the choices of every option but the mode and model: they were the last model's (TS
-/// clears a sleeping agent's `controls` when its model changes).
 fn forget_choices(opts: &mut Value) {
     for o in opts.as_array_mut().into_iter().flatten() {
         if o["type"] == "select" && o["category"] != "mode" && o["category"] != "model" {
@@ -7502,8 +6704,6 @@ fn forget_choices(opts: &mut Value) {
     }
 }
 
-/// Record a `session/set_config_option` reply in `opts`: the `configOptions`
-/// it carries, else `value` as option `cfg`'s current value.
 fn after_set(opts: &mut Value, reply: &Value, cfg: Option<&str>, value: &str) {
     if reply["configOptions"].is_array() {
         *opts = reply["configOptions"].clone();
@@ -7516,9 +6716,6 @@ fn after_set(opts: &mut Value, reply: &Value, cfg: Option<&str>, value: &str) {
     }
 }
 
-/// Set the session's mode, model or another option: through its config
-/// option when the adapter reported it that way, else `session/set_mode` /
-/// `session/set_model`.
 async fn set_value(
     conn: &Conn,
     session_id: &str,
@@ -7545,7 +6742,6 @@ async fn set_value(
     }
 }
 
-/// The mode, model and thinking level a fresh session should run with.
 #[derive(Default)]
 pub(crate) struct Selection {
     pub mode: Option<String>,
@@ -7553,8 +6749,6 @@ pub(crate) struct Selection {
     pub thought_level: Option<String>,
 }
 
-/// Put a just-created session (`resp`, its `session/new` reply) on `want`,
-/// skipping what it already has, and keep `resp["configOptions"]` current.
 pub(crate) async fn apply_selection(
     conn: &Conn,
     session: &str,
@@ -7584,7 +6778,6 @@ pub(crate) async fn apply_selection(
     Ok(())
 }
 
-/// First non-empty line, cut to `max` characters.
 pub fn first_line(s: &str, max: usize) -> String {
     let line = s
         .lines()
@@ -7598,17 +6791,14 @@ pub fn first_line(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// Effective background: the agent's own flag, or its workspace's (TS `effectiveBackground`).
 pub(crate) fn is_background(agent: bool, workspace: bool) -> bool {
     agent || workspace
 }
 
-/// Background agents report to whoever created them, never to the user (TS `raisesAttention`).
 pub(crate) fn raises_attention(agent: bool, workspace: bool) -> bool {
     !is_background(agent, workspace)
 }
 
-/// Drops the background agents, and the ones in background workspaces, from `agents`.
 pub(crate) async fn without_background(ctx: &Ctx, agents: &mut Vec<Agent>) {
     let mut workspace_background: HashMap<String, bool> = HashMap::new();
     let mut kept = Vec::with_capacity(agents.len());
@@ -7631,7 +6821,6 @@ pub(crate) async fn without_background(ctx: &Ctx, agents: &mut Vec<Agent>) {
     *agents = kept;
 }
 
-/// [`attention::raise_for_agent`], unless the agent or its workspace is background.
 async fn raise_attention(
     ctx: &Ctx,
     agent_background: bool,
@@ -7667,13 +6856,10 @@ mod tests {
         assert!(!raises_attention(true, true));
     }
 
-    /// What `respond` sends.
     fn allow() -> Value {
         json!({"outcome": "selected", "optionId": "allow"})
     }
 
-    /// The answer was sent before the withdrawal was seen: it is delivered
-    /// and nothing is withdrawn.
     #[tokio::test]
     async fn an_answer_already_sent_beats_a_withdrawal() {
         let (tx, rx) = oneshot::channel();
@@ -7685,7 +6871,6 @@ mod tests {
         assert_eq!(got, Ok(Some(allow())));
     }
 
-    /// Withdrawn before any answer: the agent gets `request_cancelled`.
     #[tokio::test]
     async fn a_withdrawal_before_any_answer_cancels_the_request() {
         let (_tx, rx) = oneshot::channel::<Value>();
@@ -7695,10 +6880,6 @@ mod tests {
         assert_eq!(got, Err(RpcError::request_cancelled()));
     }
 
-    /// `respond` passed its withdrawn check, then the token was cancelled
-    /// while it held the agent lock: the withdrawal finds the request
-    /// answered (it ran after `respond` released the lock) and the answer
-    /// `respond` reported reaches the agent, once.
     #[tokio::test]
     async fn a_withdrawal_that_loses_to_respond_delivers_the_answer() {
         let (tx, rx) = oneshot::channel();
@@ -7712,8 +6893,6 @@ mod tests {
         assert_eq!(got, Ok(Some(allow())));
     }
 
-    /// Cancelled with the turn while being withdrawn: the sender is gone,
-    /// nothing waits forever.
     #[tokio::test]
     async fn a_withdrawal_after_the_turn_cancelled_does_not_hang() {
         let (tx, rx) = oneshot::channel::<Value>();
@@ -7735,12 +6914,10 @@ mod tests {
     #[test]
     fn open_text_items_stream_as_appends() {
         let mut s = Sent::default();
-        // First sight of an item: full.
         let d = s.shape(version("hé", false, 1), false).expect("delta");
         assert_eq!(d["op"], "upsert");
         assert_eq!(d["item"]["data"]["text"], "hé");
         assert_eq!(d["item"]["rev"], 1);
-        // Pure extension: the suffix, offset in UTF-16 units.
         let d = s.shape(version("hé😀", false, 1), false).expect("delta");
         assert_eq!(
             d,
@@ -7748,7 +6925,6 @@ mod tests {
         );
         let d = s.shape(version("hé😀!", false, 2), true).expect("delta");
         assert_eq!(d["offset"], 4);
-        // A live duplicate or an older version is dropped; a logged one is not.
         assert!(s.shape(version("hé😀!", false, 2), false).is_none());
         assert!(s.shape(version("hé", false, 1), true).is_none());
         let d = s.shape(version("hé😀!", false, 3), true).expect("delta");
@@ -7756,21 +6932,16 @@ mod tests {
             d,
             json!({"op": "append", "id": "i1", "offset": 5, "text": "", "rev": 3})
         );
-        // Rewritten text: full.
         let d = s.shape(version("other", false, 3), false).expect("delta");
         assert_eq!(d["op"], "upsert");
-        // Another field changed: full.
         let mut v = version("other!", false, 3);
         v["data"]["sender"] = json!("x");
         assert_eq!(s.shape(v, false).expect("delta")["op"], "upsert");
-        // Done: full, and the item is forgotten.
         let d = s.shape(version("other!!", true, 4), true).expect("delta");
         assert_eq!(d["op"], "upsert");
         assert!(s.open.is_empty());
     }
 
-    /// `api::TimelineDelta` (the topic's declared delta type) reads and
-    /// writes the shapes `Sent::shape` builds unchanged.
     #[test]
     fn timeline_deltas_match_their_declared_type() {
         let mut s = Sent::default();
@@ -7793,8 +6964,6 @@ mod tests {
         assert_eq!(first_line(&long, 60).chars().count(), 60);
     }
 
-    /// Shutdown kills the adapter through the process slot even while
-    /// something holds the agent's state lock past `SHUTDOWN_LOCK`.
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_kills_the_adapter_while_the_state_is_locked() -> anyhow::Result<()> {
@@ -7856,7 +7025,6 @@ mod tests {
             let rt = rt.clone();
             async move { rt.stop_process().await }
         });
-        // Killed well before the lock wait gives up.
         let t0 = Instant::now();
         while procs::identity(pid).is_some() && t0.elapsed() < Duration::from_secs(3) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -7877,7 +7045,6 @@ mod tests {
 
     #[test]
     fn catalog_keeps_descriptions_defaults_and_thinking() {
-        // claude-agent-acp: models as a config option, effort as thought_level.
         let claude = json!({
             "modes": {"currentModeId": "auto", "availableModes": [
                 {"id": "default", "name": "Manual", "description": "Always ask"},
@@ -7904,7 +7071,6 @@ mod tests {
             r.models[0].default_thinking_option_id.as_deref(),
             Some("medium")
         );
-        // A model's own `_meta.reasoningEfforts` win; `supportsReasoningEffort: false` has none.
         let own = json!({
             "models": {"currentModelId": "m1", "availableModels": [
                 {"modelId": "m1", "name": "One", "_meta": {"reasoningEffort": "hi",
@@ -7934,9 +7100,6 @@ mod tests {
             .collect()
     }
 
-    // Wire shape of Mistral Vibe 3.2: no `models` state, one `model` select
-    // whose options carry `_meta.thinking_levels` (string ids), and one
-    // `thought_level` select for the active model.
     #[test]
     fn each_model_gets_its_own_thinking_levels_from_model_option_thinking_levels() {
         let vibe = json!({
@@ -8039,9 +7202,6 @@ mod tests {
         assert_eq!(mcp_url("myhost:7767"), "http://127.0.0.1:7767/mcp");
     }
 
-    /// A question item as `ask_question` records it from Claude's AskUserQuestion
-    /// form (claude_native/permissions/request.rs: `question_<n>` titled by the header and described by
-    /// the question, plus `question_<n>_custom`).
     fn worker_question_item(questions: Value) -> Value {
         let mut properties = serde_json::Map::new();
         for (i, q) in questions.as_array().expect("questions").iter().enumerate() {
@@ -8076,7 +7236,6 @@ mod tests {
         })
     }
 
-    /// The reply content for the app's `agent.permission.decide` answers.
     fn decide(item: &Value, answers: Value) -> Result<Value, String> {
         let params: PermissionDecisionParams = serde_json::from_value(
             json!({"id": "agt", "request_id": "perm", "behavior": "allow", "answers": answers}),
@@ -8087,8 +7246,6 @@ mod tests {
         elicitation::accept_content(item, &answers.expect("answers"))
     }
 
-    /// The 2026-12-19 AskUserQuestion from the desktop app's log: the question form sends
-    /// each answer under the question's header and under its text, one answer per question.
     #[test]
     fn app_answers_keyed_by_header_and_text_are_one_answer_each() {
         let text = "You wrote: \"Grand rule to the Repo: No more counts is allowed. Comments\". Which rule do you mean?";
@@ -8107,8 +7264,6 @@ mod tests {
         );
     }
 
-    /// Two questions share their text: the text key holds only the last answer, while the
-    /// app makes each header unique (`Scope (2)`), so the header copy is each question's own.
     #[test]
     fn app_answers_to_questions_sharing_their_text_stay_with_their_question() {
         let item = worker_question_item(json!([
@@ -8132,8 +7287,6 @@ mod tests {
 mod queued_persistence_tests {
     use super::*;
 
-    /// A queue row written before `steer` existed loads with `steer: false`
-    /// and keeps its prompt, so a daemon upgrade does not refuse the agent.
     #[test]
     fn queue_row_without_steer_loads_as_an_ordinary_prompt() {
         let row = Queued {

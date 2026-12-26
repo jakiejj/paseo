@@ -1,7 +1,3 @@
-//! Turn boundaries from a per-window speech flag, the TS `SherpaSileroVadSession` state machine
-//! (`silero-vad-session.ts`): speech has to last `CONFIRM_MS` before `speech_started`, and
-//! silence `SILENCE_MS` before `speech_stopped`. Time is counted in samples, not wall time.
-
 use crate::protocol::VadEvent;
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -34,7 +30,6 @@ impl Default for Boundaries {
 }
 
 impl Boundaries {
-    /// One window: whether the detector heard speech in it.
     pub fn step(&mut self, detected: bool) -> Option<VadEvent> {
         self.now_ms += MS_PER_WINDOW;
         let now = self.now_ms;

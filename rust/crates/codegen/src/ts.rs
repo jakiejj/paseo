@@ -1,61 +1,33 @@
-//! JSON Schema (as `schemars` 1 writes it) to TypeScript.
-//!
-//! Every method and topic schema is its own root with its own `$defs`. Types
-//! are merged by name across roots. A name that stands for two different
-//! types (several crates each have a `CreateParams`) is qualified everywhere
-//! by the method that first uses each shape: `ScheduleCreateParams`,
-//! `AgentCreateParams`, so names do not depend on registration order.
-//!
-//! Params are schemas of what the daemon accepts (serde's deserialize
-//! contract); results and topic events of what it sends (serialize
-//! contract), where a field is optional only if serde skips it. A Rust type
-//! used both ways with different shapes keeps its name for the output shape
-//! and gets an `Input` suffix for the params shape: `Agent` / `AgentInput`.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-/// Which way a root schema's values travel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
-    /// Params: sent by the client, read by the daemon.
     Input,
-    /// Results, snapshots and deltas: sent by the daemon.
     Output,
 }
 
-/// One root schema and the global names of its local definitions.
 pub struct Scope {
     dir: Dir,
     defs: Map<String, Value>,
-    /// The root's own local name when it is emitted as a named type.
     root: Option<String>,
-    /// Qualifier for conflicting names: the method in PascalCase (`AgentCreate`).
     qualifier: String,
-    /// Name for the root when its own name is ambiguous (`AgentCreateParams`).
     role_name: String,
-    /// Local name to shape fingerprint.
     shapes: Vec<(String, String)>,
     names: HashMap<String, String>,
 }
 
-/// Collects named types from many root schemas; call [`Types::finish`]
-/// after the last [`Types::add`].
 #[derive(Default)]
 pub struct Types {
     scopes: Vec<Scope>,
-    /// Global name to its body and the scope it is rendered in.
     named: BTreeMap<String, (usize, Value)>,
-    /// Same name, different shapes, as `Name -> Qualified` lines.
     pub conflicts: Vec<String>,
 }
 
-/// A reference into [`Types`]: render with [`Types::expr`].
 #[derive(Clone, Copy)]
 pub struct Slot(Option<usize>);
 
-/// `agent.timeline.page` -> `AgentTimelinePage`.
 pub fn pascal(name: &str) -> String {
     name.split(['.', '_'])
         .map(|seg| {
@@ -69,9 +41,6 @@ pub fn pascal(name: &str) -> String {
 }
 
 impl Types {
-    /// Add a root schema used as `role` (`Params`, `Result`, …) of method or
-    /// topic `owner`, travelling `dir`. `Value::Null` (no schema declared)
-    /// renders as `unknown`.
     pub fn add(&mut self, root: &Value, owner: &str, role: &str, dir: Dir) -> Slot {
         let Some(obj) = root.as_object() else {
             return Slot(None);
@@ -116,10 +85,7 @@ impl Types {
         Slot(Some(self.scopes.len() - 1))
     }
 
-    /// Give every definition its global name.
     pub fn finish(&mut self) {
-        // Distinct shapes per local name, in first-use order: those sent by
-        // the daemon, and those only ever accepted from the client.
         let mut outputs: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for scope in self.scopes.iter().filter(|s| s.dir == Dir::Output) {
             for (local, fp) in &scope.shapes {
@@ -149,8 +115,6 @@ impl Types {
                         let scope = &self.scopes[idx];
                         let base = ident(&local);
                         let sent = outputs.get(&local).map_or(0, Vec::len);
-                        // An input shape that differs from what the daemon
-                        // sends under the same name.
                         let input_variant = scope.dir == Dir::Input
                             && sent > 0
                             && !outputs[&local].contains(&key.1);
@@ -191,7 +155,6 @@ impl Types {
         }
     }
 
-    /// TypeScript for a slot, naming types as `{prefix}Name`.
     pub fn expr(&self, slot: Slot, prefix: &str) -> String {
         let Some(idx) = slot.0 else {
             return "unknown".into();
@@ -203,7 +166,6 @@ impl Types {
         }
     }
 
-    /// Every named type, sorted by name.
     pub fn types_file(&self) -> String {
         let mut out = String::new();
         for (name, (idx, def)) in &self.named {
@@ -235,10 +197,8 @@ impl Types {
 
 const INLINE_ROOT: &str = "\0root";
 
-/// Separates a union member's doc comment from its type until the union is laid out.
 const DOC_END: char = '\u{1}';
 
-/// `= T` / `: T`, without a trailing space before a multi-line union.
 pub fn after(sep: &str, e: &str) -> String {
     if e.starts_with('\n') {
         format!("{sep}{e}")
@@ -247,8 +207,6 @@ pub fn after(sep: &str, e: &str) -> String {
     }
 }
 
-/// Whether a root deserves a name of its own: objects and unions, not arrays,
-/// scalars or untyped (`Value`) schemas.
 fn nameable(body: &Map<String, Value>) -> bool {
     body.get("type").and_then(Value::as_str) == Some("object")
         || ["properties", "oneOf", "anyOf", "allOf", "enum"]
@@ -256,7 +214,6 @@ fn nameable(body: &Map<String, Value>) -> bool {
             .any(|k| body.contains_key(*k))
 }
 
-/// A valid TypeScript identifier for a schema title (`Page_for_Agent`).
 pub fn ident(s: &str) -> String {
     let mut out: String = s
         .chars()
@@ -279,8 +236,6 @@ fn ref_name(r: &str) -> Option<&str> {
         .or_else(|| r.strip_prefix("#/definitions/"))
 }
 
-/// The schema with every local `$ref` expanded (recursion cut by name), so
-/// two same-named defs compare by their whole shape.
 fn fingerprint(v: &Value, scope: &Scope, stack: &mut Vec<String>) -> Value {
     match v {
         Value::Object(o) => {
@@ -318,7 +273,6 @@ fn pad(level: usize) -> String {
     "  ".repeat(level)
 }
 
-/// `/** … */` from a schema's `description`, at `level`.
 pub fn jsdoc(v: &Value, level: usize) -> String {
     match v.get("description").and_then(Value::as_str) {
         Some(d) => doc_comment(d, level),
@@ -406,7 +360,6 @@ impl Render<'_> {
             return self.union(parts, level);
         }
         let mut parts: Vec<String> = Vec::new();
-        // The schema's own type, minus the combinators handled below.
         let own = match o.get("type") {
             Some(Value::String(t)) => Some(self.typed(t, o, level)),
             Some(Value::Array(ts)) => {
@@ -439,7 +392,6 @@ impl Render<'_> {
         }
     }
 
-    /// A union member, with its description as a leading comment.
     fn member(&self, v: &Value, level: usize) -> String {
         let e = self.expr(v, level + 1);
         let doc = jsdoc(v, level + 1);
@@ -467,7 +419,6 @@ impl Render<'_> {
                 if one_line.len() <= 80 && !one_line.contains('\n') {
                     one_line
                 } else {
-                    // Each member on its own line, its doc comment above it.
                     let p = pad(level + 1);
                     parts
                         .iter()
@@ -544,8 +495,6 @@ impl Render<'_> {
             out.push_str(&jsdoc(s, level + 1));
             let req = required.contains(k.as_str());
             let opt = if req { "" } else { "?" };
-            // The daemon leaves an optional field out (`skip_serializing_if`)
-            // rather than sending `null`.
             let ty = if !req && self.scope.dir == Dir::Output {
                 self.expr(&without_null(s), level + 1)
             } else {
@@ -566,9 +515,6 @@ impl Render<'_> {
     }
 }
 
-/// `s` without its `null` alternative: `type: ["string", "null"]` becomes
-/// `type: "string"`; `null` leaves `enum`, and a `{ "type": "null" }`
-/// member leaves `anyOf` / `oneOf`.
 fn without_null(s: &Value) -> Value {
     let Some(o) = s.as_object() else {
         return s.clone();
@@ -609,7 +555,6 @@ fn without_null(s: &Value) -> Value {
     Value::Object(o)
 }
 
-/// Wrap a multi-member union so it can sit inside `&`.
 fn paren(s: String) -> String {
     if s.contains(" | ") || s.starts_with('\n') || s.contains(" & ") {
         format!("({s})")
@@ -630,13 +575,11 @@ mod tests {
     #[test]
     fn output_shape_keeps_the_name_and_input_gets_a_suffix() {
         let mut t = Types::default();
-        // As the daemon sends it: `model` skipped when none, `tags` always sent.
         let out = root(
             "Foo",
             json!({ "model": { "type": ["string", "null"] }, "tags": { "type": "array", "items": { "type": "string" } } }),
             &["tags"],
         );
-        // As it accepts it: both optional.
         let inp = root(
             "Foo",
             json!({ "model": { "type": ["string", "null"] }, "tags": { "type": "array", "items": { "type": "string" } } }),

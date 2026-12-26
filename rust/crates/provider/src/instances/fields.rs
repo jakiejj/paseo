@@ -1,6 +1,3 @@
-//! The settings form a provider declares, and which of its fields are visible. A port of the field
-//! half of `packages/protocol/src/provider-config.ts` and of `internal/fields.ts`.
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -122,7 +119,6 @@ pub struct SettingsSnapshot {
     pub secret_status: BTreeMap<String, bool>,
 }
 
-/// Saved values safe to show in provider settings. Defaults are applied separately.
 pub fn public_settings(fields: &[ConfigField], stored: &Map<String, Value>) -> Map<String, Value> {
     let secret = |key: &str| {
         fields
@@ -136,7 +132,6 @@ pub fn public_settings(fields: &[ConfigField], stored: &Map<String, Value>) -> M
         .collect()
 }
 
-/// What each setting stands at: the stored value, else the field's declared default, else absent.
 pub fn effective_settings(
     fields: &[ConfigField],
     settings: &Map<String, Value>,
@@ -149,7 +144,6 @@ pub fn effective_settings(
     values
 }
 
-/// Structural equality with JavaScript's numbers: `1` and `1.0` are the same value.
 fn equal_json(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
@@ -165,8 +159,6 @@ fn equal_json(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The fields a form shows for these settings: those whose `visible_when` condition holds against
-/// the effective values.
 pub fn visible_fields<'a>(
     fields: &'a [ConfigField],
     settings: &Map<String, Value>,
@@ -187,7 +179,6 @@ pub fn visible_fields<'a>(
     fields.iter().filter(|f| visible(f)).collect()
 }
 
-/// A stored secret is a non-empty string.
 pub fn stored_secret<'a>(stored: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     stored
         .get(key)
@@ -195,7 +186,6 @@ pub fn stored_secret<'a>(stored: &'a BTreeMap<String, String>, key: &str) -> Opt
         .filter(|value| !value.is_empty())
 }
 
-/// Only the secrets of visible secret fields: a hidden field's saved value never reaches hooks.
 pub fn visible_secrets(
     fields: &[ConfigField],
     settings: &Map<String, Value>,
@@ -208,8 +198,6 @@ pub fn visible_secrets(
         .collect()
 }
 
-/// The labels of the visible required secret fields that have no value. An instance cannot run
-/// while there is one.
 pub fn missing_required_secrets(
     fields: &[ConfigField],
     settings: &Map<String, Value>,
@@ -223,7 +211,6 @@ pub fn missing_required_secrets(
         .collect()
 }
 
-/// What the user reads when a launch is refused. Every surface shows this text as it is.
 pub fn missing_secrets_message(provider: &str, labels: &[String]) -> String {
     let missing = match labels {
         [rest @ .., last] if rest.len() > 1 => format!("{}, and {last}", rest.join(", ")),
@@ -248,7 +235,6 @@ mod tests {
             .collect()
     }
 
-    // messages.provider-instances.test.ts, "directory values and structural visibility".
     #[test]
     fn visibility_compares_structures() {
         let managed = json!({"mode": "managed"});
@@ -267,8 +253,6 @@ mod tests {
         assert_eq!(keys(&fields, reordered), ["either"]);
     }
 
-    // "matches the stored value, else the declared default, against one value or a list" and
-    // "an unset field with no default matches nothing".
     #[test]
     fn visibility_falls_back_to_the_declared_default() {
         let mode = ConfigField::new(FieldKind::Select, "mode", "Mode");

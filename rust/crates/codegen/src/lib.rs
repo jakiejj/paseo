@@ -1,8 +1,3 @@
-//! `paseo-codegen ts` (D2, V2-SPEC V4): TypeScript types and typed method
-//! maps for `rust/client-ts`, generated from the method registry and its
-//! `schemars` schemas. Nothing here lists methods; every crate's `init` fills
-//! the registry and the output follows it.
-
 use std::path::{Path, PathBuf};
 
 use paseo_core::config::Config;
@@ -13,17 +8,13 @@ pub mod ts;
 
 use ts::{Dir, Types, after, doc_comment};
 
-/// Where the checked-in output lives: `rust/client-ts/src/generated`.
 pub fn default_out_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client-ts/src/generated")
 }
 
-/// The full registry, as `paseo daemon run` assembles it, from a throwaway
-/// home with the default config. Nothing is started or served.
 pub async fn load_registry() -> anyhow::Result<Registry> {
     let home = tempfile::tempdir()?;
     let mut config = Config::load(home.path())?;
-    // Keep the output independent of the machine it runs on.
     config.host_name = Some("codegen".into());
     let ctx = Ctx::open(config)?;
     let reg = paseo_daemon::registry(&ctx).await;
@@ -31,20 +22,15 @@ pub async fn load_registry() -> anyhow::Result<Registry> {
     reg
 }
 
-/// A generated file: name relative to the output dir, and its contents.
 pub struct File {
     pub name: &'static str,
     pub contents: String,
 }
 
-/// What generation found worth telling the person running it.
 #[derive(Default, Debug)]
 pub struct Report {
-    /// Topics with no declared snapshot / delta schema (`Registry::topic_events`).
     pub topics_without_events: Vec<String>,
-    /// Methods whose params or result schema is untyped (`unknown`).
     pub untyped: Vec<String>,
-    /// Different Rust types that share a name; the later ones got a suffix.
     pub renamed: Vec<String>,
 }
 
@@ -63,8 +49,6 @@ fn quote(s: &str) -> String {
     serde_json::Value::String(s.into()).to_string()
 }
 
-/// Generate `types.ts` and `api.ts`. Internal methods and topics (cluster
-/// plumbing only peers can call) are left out.
 pub fn generate(reg: &Registry) -> (Vec<File>, Report) {
     let mut types = Types::default();
     let mut report = Report::default();
@@ -171,14 +155,10 @@ pub fn generate(reg: &Registry) -> (Vec<File>, Report) {
     )
 }
 
-/// Indent the continuation lines of a multi-line type by one level, so it
-/// nests under a `params:` / `result:` key.
 fn indent(s: &str) -> String {
     s.replace('\n', "\n    ")
 }
 
-/// Files in `dir` that differ from `files`: changed, missing, or stale
-/// generated files that generation no longer writes.
 pub fn diff(dir: &Path, files: &[File]) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for f in files {
@@ -194,7 +174,6 @@ pub fn diff(dir: &Path, files: &[File]) -> anyhow::Result<Vec<String>> {
     Ok(out)
 }
 
-/// Write `files` into `dir`, removing generated files it no longer has.
 pub fn write(dir: &Path, files: &[File]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     for stale in stale_files(dir, files)? {

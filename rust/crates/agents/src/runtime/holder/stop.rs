@@ -1,5 +1,3 @@
-//! Stop the owner over a passive, authenticated connection.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -30,7 +28,6 @@ pub(super) fn admission_closed() -> ApiError {
     ApiError::conflict("the agent holder is draining for a stop")
 }
 
-/// Return success only after the owner reports that shutdown is complete.
 pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Result<Option<u32>> {
     ensure!(
         wait_secs <= MAX_STOP_WAIT_SECS,
@@ -45,9 +42,6 @@ pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Re
         "this agent holder does not support holder-stop"
     );
     let mut reply = std::pin::pin!(read_frame::<Result<(), String>>(&mut stream, MAX_RESPONSE));
-    // The requested wait for turns, then the providers' exit and the store's
-    // close, for as long as the holder runs and makes progress: a loaded
-    // host can take minutes.
     let reply = match timeout(Duration::from_secs(wait_secs), &mut reply).await {
         Ok(reply) => reply,
         Err(_) => patiently("the stopping agent holder", pid, Patience::HOLDER, reply)
@@ -60,9 +54,6 @@ pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Re
     Ok(pid)
 }
 
-/// Confirm that the process groups the holder owned exited after shutdown.
-/// Bounded by the holder's stall time: on a loaded host an exit that was
-/// already signalled can take that long to be reaped.
 pub async fn wait_for_provider_exit(groups: &[u32]) -> anyhow::Result<()> {
     timeout(Patience::HOLDER.stall, async {
         while groups
@@ -173,9 +164,7 @@ async fn drain(
 
 enum Readiness {
     Ready,
-    /// The agents with a running turn or background task, by id.
     Busy(Vec<String>),
-    /// The agents with a pending approval, by id.
     Approval(Vec<String>),
 }
 
@@ -191,7 +180,6 @@ fn in_flight(rt: &AgentRt, state: Option<&State>) -> bool {
     }) || !rt.tasks_tx.borrow().is_empty()
 }
 
-/// Advisory only. Never use a previous snapshot to authorize a stop.
 pub(super) async fn busy_agents(agents: &Agents) -> Vec<Agent> {
     let mut busy = Vec::new();
     for rt in agents.all() {
@@ -210,16 +198,12 @@ pub(super) async fn busy_agents(agents: &Agents) -> Vec<Agent> {
 
 async fn try_quiesce(agents: &Agents) -> Readiness {
     let runtimes = agents.all();
-    // Admission is closed. Do file I/O without the state locks, then
-    // reject the stop if a provider sent an update while we looked.
     let checked_at = std::time::Instant::now();
     let mut background = Vec::new();
     for rt in &runtimes {
         let active = in_flight(rt, rt.st.try_lock().ok().as_deref());
         background.push(active || agents.subagents_running(rt).await);
     }
-    // Avoid an app-server round trip on every drain tick while a turn
-    // is still in flight. Recheck state after the probes as for transcripts.
     if !background.contains(&true) {
         background = futures::future::join_all(runtimes.iter().map(|rt| rt.codex_busy())).await;
     }
@@ -251,8 +235,6 @@ async fn try_quiesce(agents: &Agents) -> Readiness {
     if !busy.is_empty() {
         return Readiness::Busy(busy);
     }
-    // Hold the state locks until cancellation so a provider cannot open a
-    // new approval in the gap between the check and shutting down.
     agents.ctx.cancel.cancel();
     Readiness::Ready
 }

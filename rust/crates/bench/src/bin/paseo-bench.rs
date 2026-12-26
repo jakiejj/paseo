@@ -1,16 +1,3 @@
-//! Daemon benchmarks over the real WebSocket client. Each scenario starts its
-//! own `paseo daemon run` (temp `PASEO_RS_HOME`, random port), drives it and
-//! prints a JSON report; everything is also written to `--out`.
-//!
-//! ```text
-//! paseo-bench [--paseo PATH] [--acp PATH] [--scratch DIR] [--out FILE] [--keep] SCENARIO...
-//! SCENARIO: idle | throughput | echo | fanout | agent-stream | resume | churn | codec-mem | all
-//! ```
-//!
-//! Sizes scale with env vars: `BENCH_TERM_MB` (default 200), `BENCH_ECHO_KEYS`
-//! (300), `BENCH_FANOUT_SECS` (15), `BENCH_AGENTS` (4), `BENCH_CHUNKS` (20000),
-//! `BENCH_CHUNK_RATE` (2000/s), `BENCH_RESUME_SECS` (20).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,7 +50,6 @@ async fn main() -> anyhow::Result<()> {
     } else {
         false
     };
-    // The daemon runs with another cwd: paths must be absolute.
     let paseo = std::fs::canonicalize(&paseo)
         .with_context(|| format!("{} not found (pass --paseo)", paseo.display()))?;
     let acp = std::fs::canonicalize(&acp)
@@ -120,8 +106,6 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- helpers
-
 async fn terminal(c: &Client, ws: &str, script: &str, title: &str) -> anyhow::Result<String> {
     let t = c
         .call(
@@ -134,7 +118,6 @@ async fn terminal(c: &Client, ws: &str, script: &str, title: &str) -> anyhow::Re
     Ok(s(&t["id"]))
 }
 
-/// Keeps the last bytes seen so a marker split across frames is still found.
 struct Tail(Vec<u8>);
 
 impl Tail {
@@ -153,20 +136,16 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Sample the daemon's RSS after things settle.
 async fn settled_rss(d: &Daemon) -> u64 {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     d.proc().rss_kb
 }
-
-// ---------------------------------------------------------------- idle
 
 async fn idle(o: &DaemonOpts) -> anyhow::Result<Value> {
     let d = Daemon::start(o).await?;
     let boot = settled_rss(&d).await;
     let c = d.client().await?;
     let ws = d.workspace(&c).await?;
-    // host.ping RTT: the floor for every call.
     let mut ping = Lat::default();
     for _ in 0..500 {
         let t = Instant::now();
@@ -196,11 +175,8 @@ async fn idle(o: &DaemonOpts) -> anyhow::Result<Value> {
     }))
 }
 
-// ---------------------------------------------------------------- throughput
-
 #[derive(Clone, Copy, Debug)]
 enum Mode {
-    /// `paseo_core::client::Client` (always zstd).
     Client,
     RawZstd,
     RawPlain,
@@ -216,7 +192,6 @@ impl Mode {
     }
 }
 
-/// One subscriber for terminal output, whichever client it uses.
 #[allow(clippy::large_enum_variant)]
 enum OutSub {
     Client {
@@ -339,7 +314,6 @@ impl OutSub {
     }
 
     async fn input(&mut self, d: &Daemon, term: &str, data: &str) -> anyhow::Result<()> {
-        // Inputs go over a separate client so the subscriber's socket is only output.
         let c = d.client().await?;
         c.call("terminal.input", json!({ "id": term, "data": data }), None)
             .await?;
@@ -348,7 +322,6 @@ impl OutSub {
     }
 }
 
-/// Make a ~`mb` MiB text file that looks like build/log output.
 fn big_file(dir: &Path, mib: u64) -> anyhow::Result<PathBuf> {
     let p = dir.join(format!("big-{mib}m.txt"));
     if p.exists() {
@@ -483,9 +456,6 @@ async fn throughput(o: &DaemonOpts) -> anyhow::Result<Value> {
     }))
 }
 
-// ---------------------------------------------------------------- echo
-
-/// Keystroke -> echo latency for one terminal running `cat`.
 async fn echo_once(d: &Daemon, ws: &str, mode: Mode, keys: u64) -> anyhow::Result<Value> {
     let c = d.client().await?;
     let term = terminal(&c, ws, "exec cat", "echo").await?;
@@ -590,8 +560,6 @@ async fn echo_once(d: &Daemon, ws: &str, mode: Mode, keys: u64) -> anyhow::Resul
     Ok(json!({ "mode": mode.name(), "echo": lat.summary(), "input_call_ack": ack.summary() }))
 }
 
-/// Background load for "under load" runs: a terminal flooding output to a
-/// subscriber on its own connection, and agents streaming to timeline subscribers.
 struct Load {
     stop: tokio_util_shim::Stop,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -626,7 +594,6 @@ impl Load {
         let mut tasks = vec![];
         let c = d.client().await?;
         for i in 0..flood_terms {
-            // Build-log-like output, ~1-2 MB/s, forever.
             let term = terminal(
                 &c,
                 ws,
@@ -726,8 +693,6 @@ async fn echo(o: &DaemonOpts) -> anyhow::Result<Value> {
     }))
 }
 
-// ---------------------------------------------------------------- fanout
-
 #[derive(Default)]
 struct ConnStats {
     events: AtomicU64,
@@ -742,7 +707,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
     let c = d.client().await?;
     let ws = d.workspace(&c).await?;
     let rss0 = settled_rss(&d).await;
-    // 4 terminals with steady output, 2 agents streaming, 1 probe terminal.
     let mut terms = vec![];
     for i in 0..4 {
         terms.push(
@@ -769,8 +733,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
     }
     let probe = terminal(&c, &ws, "exec cat", "probe").await?;
 
-    // Per connection: 4 terminal.output + agents + terminals + attention +
-    // 2 agent.timeline + workspaces = 10 subscriptions. 20 connections = 200.
     let topics: Vec<(String, Value)> = terms
         .iter()
         .map(|t| ("terminal.output".to_string(), json!({ "id": t })))
@@ -839,7 +801,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
         for (i, (topic, params)) in topics.iter().enumerate() {
             raw.send(ClientMsg::sub(i as u64 + 1, topic, params.clone(), None))?;
         }
-        // Wait for the answers, then stop reading the socket.
         let mut answered = 0;
         while answered < topics.len() {
             match tokio::time::timeout(Duration::from_secs(10), raw.rx.recv()).await {
@@ -854,7 +815,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
     let subscribe_secs = sub_start.elapsed().as_secs_f64();
     let total_subs = (FAST + SLOW + STALLED) * topics.len();
 
-    // Probe keystroke latency on its own fast connection during the fan-out.
     let pc = d.client().await?;
     let mut psub = pc
         .subscribe("terminal.output", json!({ "id": probe }), None, None)
@@ -919,7 +879,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
     for a in &agents {
         let _ = c.call("agent.cancel", json!({ "id": a }), None).await;
     }
-    // Drop the stalled connections and see whether memory comes back.
     drop(keep_raw);
     drop(keep_clients);
     let rss_end = settled_rss(&d).await;
@@ -939,8 +898,6 @@ async fn fanout(o: &DaemonOpts) -> anyhow::Result<Value> {
         "daemon_rss_after_disconnect_mb": mb(rss_end * 1024),
     }))
 }
-
-// ---------------------------------------------------------------- agent stream
 
 fn db_stats(db: &Path) -> anyhow::Result<Value> {
     let c = rusqlite::Connection::open_with_flags(
@@ -990,7 +947,6 @@ async fn agent_stream_run(
     let before = db_stats(&d.db_path())?;
     let mut ids = vec![];
     for _ in 0..agents {
-        // Created idle so the subscriber sees the whole turn.
         let a = c
             .call(
                 "agent.create",
@@ -1000,7 +956,6 @@ async fn agent_stream_run(
             .await?;
         ids.push(s(&a["id"]));
     }
-    // One subscriber per agent on its own connection.
     let delta_msgs = Arc::new(AtomicU64::new(0));
     let delta_bytes = Arc::new(AtomicU64::new(0));
     let resyncs = Arc::new(AtomicU64::new(0));
@@ -1073,7 +1028,6 @@ async fn agent_stream_run(
     }
     let (cpu, peak, _) = sampler.finish(d.pid());
     let after = db_stats(&d.db_path())?;
-    // A timeline.get the way MCP get_agent_activity does it.
     let t = Instant::now();
     let tl = c
         .call(
@@ -1147,19 +1101,12 @@ async fn agent_stream(o: &DaemonOpts) -> anyhow::Result<Value> {
     }))
 }
 
-// ---------------------------------------------------------------- resume
-
-/// What one subscriber saw of a topic.
 #[derive(Default, Debug)]
 struct Seen {
     seqs: Vec<u64>,
-    /// item id -> (done, text len in UTF-16 units, status) from the latest
-    /// upsert or append.
     items: BTreeMap<String, (bool, usize, String)>,
     removed: BTreeSet<String>,
     order_violations: u64,
-    /// Appends for an item we don't hold, or whose text is shorter than
-    /// their offset: a missed upsert (a real client would resubscribe).
     append_gaps: u64,
     duplicates: u64,
     snapshots_on_resume: u64,
@@ -1189,7 +1136,6 @@ impl Seen {
                     .unwrap_or_default()
                     .to_string();
                 let done = it["done"].as_bool().unwrap_or(false);
-                // Keep the furthest-along version (live text can be ahead of a checkpoint).
                 let e = self
                     .items
                     .entry(id.clone())
@@ -1202,15 +1148,12 @@ impl Seen {
                 }
                 self.removed.remove(&id);
             }
-            // `{op:"append", id, offset, text, rev?}`: the client's text cut
-            // to `offset` (UTF-16 units) plus `text`, on an open item.
             Some("append") => {
                 let id = s(&delta["id"]);
                 let offset = delta["offset"].as_u64().unwrap_or(0) as usize;
                 let len = offset + text_len(&delta["text"]);
                 match self.items.get_mut(&id) {
                     Some(e) if e.1 >= offset => {
-                        // A done item never gets appends; keep its final length.
                         if !e.0 {
                             e.1 = len;
                         }
@@ -1244,7 +1187,6 @@ impl Seen {
     }
 }
 
-/// Text length as the protocol counts it (JS `string.length`).
 fn text_len(v: &Value) -> usize {
     v.as_str().map_or(0, |t| t.encode_utf16().count())
 }
@@ -1252,7 +1194,6 @@ fn text_len(v: &Value) -> usize {
 struct Topic {
     name: &'static str,
     params: Value,
-    /// Deltas carry strictly increasing seqs (every delta is logged).
     strict: bool,
 }
 
@@ -1281,8 +1222,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
     let d = Daemon::start(o).await?;
     let c = d.client().await?;
     let ws = d.workspace(&c).await?;
-    // Agent A streams long text with frequent tool checkpoints; the load
-    // churns terminals (create/kill) so `terminals` has a steady change rate.
     let a = c
         .call(
             "agent.create",
@@ -1308,7 +1247,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
             strict: false,
         },
     ];
-    // Control: one connection that never drops.
     let control = d.client().await?;
     let mut ctl_seen: Vec<Seen> = topics.iter().map(|_| Seen::default()).collect();
     let mut ctl_subs = vec![];
@@ -1347,7 +1285,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
     .await?;
     let sampler = Sampler::start(d.pid(), Duration::from_millis(200));
 
-    // Drive both: the test client drops and resumes every 300-900ms.
     let t0 = Instant::now();
     let mut reconnects = 0u64;
     let mut next_drop = Instant::now() + Duration::from_millis(500);
@@ -1356,7 +1293,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
     let mut ended_early = 0u64;
     loop {
         let done = t0.elapsed() > Duration::from_secs(secs + 2);
-        // Drain control.
         for (i, sub) in ctl_subs.iter_mut().enumerate() {
             while let Ok(ev) = sub.events.try_recv() {
                 if let ClientEvent::Msg(m) = ev {
@@ -1393,7 +1329,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
             rng ^= rng << 13;
             rng ^= rng >> 7;
             rng ^= rng << 17;
-            // Stay away a little so changes pile up while disconnected.
             tokio::time::sleep(Duration::from_millis(50 + rng % 200)).await;
             cl = d.client().await?;
             for (i, t) in topics.iter().enumerate() {
@@ -1414,7 +1349,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
             None,
         )
         .await;
-    // Let the tail arrive on both, then compare with a fresh snapshot.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     for (i, sub) in ctl_subs.iter_mut().enumerate() {
         while let Ok(ev) = sub.events.try_recv() {
@@ -1441,7 +1375,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
         let fresh_c = d.client().await?;
         let mut fresh = Seen::default();
         let _f = follow(&fresh_c, t, None, &mut fresh).await?;
-        // Logged seqs: compare the sets after the test client's first reply seq.
         let start = seen[i].seqs.first().copied().unwrap_or(0);
         let a: BTreeSet<u64> = ctl_seen[i]
             .seqs
@@ -1458,7 +1391,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
         let missing: Vec<u64> = a.difference(&b).copied().take(10).collect();
         let extra: Vec<u64> = b.difference(&a).copied().take(10).collect();
         let n_missing = a.difference(&b).count();
-        // Final state: every item in the fresh snapshot, as the test client has it.
         let mut state_mismatch = vec![];
         for (id, v) in &fresh.items {
             match seen[i].items.get(id) {
@@ -1473,9 +1405,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
                 state_mismatch.push(json!({"id": id, "fresh": "absent", "resumed": "present"}));
             }
         }
-        // agent.timeline drops replayed checkpoints older than the live text
-        // it already sent (runtime.rs merge_live), so seq holes are expected
-        // there; the final state must still match.
         let topic_ok = (n_missing == 0 || !t.strict)
             && seen[i].order_violations == 0
             && seen[i].append_gaps == 0
@@ -1513,10 +1442,6 @@ async fn resume(o: &DaemonOpts) -> anyhow::Result<Value> {
     }))
 }
 
-// ---------------------------------------------------------------- codec-mem
-
-/// Daemon RSS for 20 connections x 4 busy terminal.output subscriptions, with
-/// and without zstd (per-channel compressor state is the suspect).
 async fn codec_mem(o: &DaemonOpts) -> anyhow::Result<Value> {
     let mut out = serde_json::Map::new();
     for zstd in [false, true] {
@@ -1568,10 +1493,6 @@ async fn codec_mem(o: &DaemonOpts) -> anyhow::Result<Value> {
     Ok(Value::Object(out))
 }
 
-// ---------------------------------------------------------------- churn
-
-/// Does a removed terminal give its memory back? Each round fills a terminal's
-/// scrollback (20k lines of ~110 bytes), removes it, and samples RSS.
 async fn churn(o: &DaemonOpts) -> anyhow::Result<Value> {
     let d = Daemon::start(o).await?;
     let c = d.client().await?;
@@ -1624,14 +1545,12 @@ mod tests {
         let item = |text: &str, done: bool| json!({"op": "upsert", "item": {"id": "i1", "data": {"text": text}, "done": done}});
         seen.apply(1, &item("hé😀", false), false);
         assert_eq!(seen.items["i1"].1, 4);
-        // Extends the 4 units the client holds.
         seen.apply(
             1,
             &json!({"op": "append", "id": "i1", "offset": 4, "text": "ab"}),
             false,
         );
         assert_eq!(seen.items["i1"].1, 6);
-        // Rewinds: cut to the offset, then append.
         seen.apply(
             1,
             &json!({"op": "append", "id": "i1", "offset": 3, "text": "😀"}),
@@ -1639,7 +1558,6 @@ mod tests {
         );
         assert_eq!(seen.items["i1"].1, 5);
         assert_eq!(seen.append_gaps, 0);
-        // Past what the client holds, or for an unknown item: a gap.
         seen.apply(
             1,
             &json!({"op": "append", "id": "i1", "offset": 9, "text": "x"}),

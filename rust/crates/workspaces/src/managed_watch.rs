@@ -1,5 +1,3 @@
-//! Observe the roots that have no project watcher. One task owns the watch
-//! set and serializes refreshes, including when an archive races a rescan.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,8 +67,6 @@ pub(super) fn start(ctx: &Ctx) {
                 let _ = watcher.unwatch(path);
             }
             watched.retain(|path| wanted.contains(path));
-            // A new watch missed what happened before it, such as `git init`
-            // writing HEAD just after it made `.git`.
             let mut added = HashSet::new();
             for path in wanted {
                 if !watched.contains(&path)
@@ -126,8 +122,6 @@ pub(super) async fn refresh(ctx: &Ctx, rows: &[Workspace]) {
     if !root.is_dir() {
         return;
     }
-    // Never discover a repository above the managed root (even when the
-    // daemon home lives inside a checkout).
     let jj = if root.join(".jj/repo").is_dir() {
         let Ok(tool) = vcs::host_jj().await else {
             return;

@@ -1,6 +1,3 @@
-//! W2: migrations keep data across upgrades. The mechanism, with lists made
-//! up here; `crates/daemon/tests/migrations.rs` checks every crate's real list.
-
 use paseo_core::db::{Db, FORMAT_VERSION, Migrations, Step};
 use rusqlite::Connection;
 
@@ -48,11 +45,9 @@ fn baseline_creates_tables_and_records_the_step() -> anyhow::Result<()> {
     let db = Db::open(&path)?;
     db.migrate(&[&NOTES_V1])?;
     assert_eq!(version(&db, "notes")?, Some(1));
-    // `Db::open` applies the shared `kv` table's own list.
     assert_eq!(version(&db, "db")?, Some(1));
     let v: i32 = db.with(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))?;
     assert_eq!(v, FORMAT_VERSION);
-    // Running it again is a no-op (the baseline's CREATE has no IF NOT EXISTS).
     db.migrate(&[&NOTES_V1])?;
     Ok(())
 }
@@ -134,7 +129,6 @@ fn an_owner_ahead_of_this_build_is_refused() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert!(err.contains("notes schema version 3"), "{err}");
     assert!(err.contains("newer Paseo"), "{err}");
-    // Nothing was written.
     assert_eq!(version(&db, "notes")?, Some(3));
     Ok(())
 }

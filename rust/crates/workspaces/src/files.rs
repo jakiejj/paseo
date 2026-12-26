@@ -1,5 +1,3 @@
-//! File explorer: list, read and fuzzy search inside a workspace (spec 3.9).
-
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -9,15 +7,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const READ_CAP: u64 = 5 * 1024 * 1024;
-/// Stop walking huge trees; search is for picking a file, not indexing.
 const SEARCH_WALK_CAP: usize = 200_000;
 
-/// Canonical `root` and `rel` joined to it with `.`/`..` folded, rejecting
-/// anything that lexically leaves the root. Nothing past the root has to exist.
 pub(crate) fn lexical(root: &Path, rel: Option<&str>) -> ApiResult<(PathBuf, PathBuf)> {
     let root = std::fs::canonicalize(root)
         .map_err(|e| ApiError::not_found(format!("workspace directory: {e}")))?;
-    // Exact: a listed name can start or end with whitespace (TS keeps it too).
     let rel = rel.unwrap_or("");
     let joined = if Path::new(rel).is_absolute() {
         PathBuf::from(rel)
@@ -45,9 +39,7 @@ pub(crate) fn normalize(joined: &Path) -> PathBuf {
     lexical
 }
 
-/// Resolve `rel` inside `root`, rejecting anything that escapes it, symlinks included.
 pub fn resolve(root: &Path, rel: Option<&str>) -> ApiResult<PathBuf> {
-    // Lexical check first so a non-existent `../x` gets the same answer as an existing one.
     let (root, lexical) = lexical(root, rel)?;
     let real = std::fs::canonicalize(&lexical)
         .map_err(|e| ApiError::not_found(format!("{}: {e}", rel.unwrap_or(""))))?;
@@ -81,7 +73,6 @@ pub struct Entry {
     pub mtime: i64,
 }
 
-/// Modification time in ms since the epoch; 0 when the platform has none.
 pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -90,11 +81,6 @@ pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Kind and metadata of an entry, not following a final symlink for the
-/// kind, except that a symlink to a directory inside `root` (and outside
-/// `.git`) is a `dir`, as the TS daemon lists it. A symlink to a file inside
-/// `root` reports that file's size and mtime; nothing outside the workspace
-/// is described.
 pub(crate) fn entry_of(root: &Path, path: &Path) -> ApiResult<Entry> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| ApiError::not_found(format!("{}: {e}", rel_of(root, path))))?;
@@ -128,7 +114,6 @@ pub(crate) fn entry_of(root: &Path, path: &Path) -> ApiResult<Entry> {
 
 pub fn list(root: &Path, rel: Option<&str>) -> ApiResult<Vec<Entry>> {
     let dir = resolve(root, rel)?;
-    // Children keep the path they were asked by, through a symlinked directory too.
     let (root, requested) = lexical(root, rel)?;
     let mut out = vec![];
     for e in std::fs::read_dir(&dir)
@@ -138,7 +123,6 @@ pub fn list(root: &Path, rel: Option<&str>) -> ApiResult<Vec<Entry>> {
         if e.file_name() == ".git" || e.file_name() == ".jj" {
             continue;
         }
-        // As in TS, dangling links and links out of the workspace are not listed.
         if e.file_type().is_ok_and(|t| t.is_symlink())
             && !std::fs::canonicalize(e.path()).is_ok_and(|real| real.starts_with(&root))
         {
@@ -171,8 +155,6 @@ pub struct FileContent {
     pub not_modified: bool,
 }
 
-// Match fileRevision in the TypeScript file explorer. Milliseconds alone
-// miss same-size rewrites and replacements preserving the timestamp.
 pub(crate) fn revision(meta: &std::fs::Metadata) -> String {
     #[cfg(unix)]
     let (dev, ino, ns) = {
@@ -222,8 +204,6 @@ pub(crate) fn read_conditional(
         ))
         .with_data(serde_json::json!({ "size": size,"download":true })));
     }
-    // Only sample the prefix on a hit. The adapter needs the file kind
-    // even when neither text nor base64 is sent.
     let limit = if not_modified { 8192 } else { READ_CAP + 1 };
     let mut bytes = Vec::with_capacity(size.min(limit) as usize);
     (&mut file)
@@ -243,7 +223,6 @@ pub(crate) fn read_conditional(
         not_modified,
     };
     if not_modified {
-        // A sample can end inside a multibyte character.
         content.binary |=
             std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_some() || size <= limit);
     } else if content.binary {
@@ -261,8 +240,6 @@ pub(crate) fn read_conditional(
     Ok(content)
 }
 
-/// Paths matching `query` as a fuzzy subsequence, best first. Respects
-/// `.gitignore` and leaves out paths, with all they hold, that `skip` matches.
 pub fn search(
     root: &Path,
     query: &str,
@@ -279,7 +256,6 @@ pub fn search(
     } else {
         query
     };
-    // As in the TypeScript daemon, a link may differ in case from the file.
     let query = query.to_lowercase();
     let suffix_path = suffix.then(|| Path::new(&query));
     let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
@@ -308,8 +284,6 @@ pub fn search(
     Ok(hits.into_iter().take(limit).map(|(_, p)| p).collect())
 }
 
-/// Subsequence match with bonuses for consecutive characters, word starts and
-/// matches in the file name. `None` when `query` is not a subsequence.
 pub fn fuzzy_score(query: &[char], path: &str) -> Option<i64> {
     if query.is_empty() {
         return Some(0);

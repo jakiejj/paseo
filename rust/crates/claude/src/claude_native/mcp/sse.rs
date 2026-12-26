@@ -1,20 +1,14 @@
-//! The reply reader of rs-worker-mcp.ts (`readReply`): a JSON body, or a server-sent
-//! event stream whose `data:` lines are progress notes and then the reply.
-
 use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{Failed, RpcFailure};
 
-/// The reply the daemon sent, as `response` in rs-worker-mcp.ts reads it.
 pub(super) enum Reply {
     Result(Value),
     Error(String),
 }
 
-/// Decodes UTF-8 across chunk boundaries, as TextDecoderStream does: a sequence split by a
-/// chunk waits for its rest, and an invalid byte becomes U+FFFD.
 #[derive(Default)]
 struct Utf8 {
     pending: Vec<u8>,
@@ -47,7 +41,6 @@ impl Utf8 {
                     let valid = e.valid_up_to();
                     out.push_str(std::str::from_utf8(&self.pending[..valid]).unwrap_or_default());
                     match e.error_len() {
-                        // An incomplete sequence at the end: wait for the rest.
                         None => {
                             self.pending.drain(..valid);
                             return out;
@@ -63,9 +56,6 @@ impl Utf8 {
     }
 }
 
-/// `response.parse` in rs-worker-mcp.ts, checked against the installed zod: an `error` with a
-/// message wins over a result, a malformed error falls through to a present result, and an
-/// object with neither (`{}`) fails.
 fn parse_reply(value: &Value) -> Result<Reply, RpcFailure> {
     if let Some(message) = value["error"]
         .as_object()
@@ -80,7 +70,6 @@ fn parse_reply(value: &Value) -> Result<Reply, RpcFailure> {
     }
 }
 
-/// `progress` in rs-worker-mcp.ts: a `notifications/progress` with an object `params`.
 fn progress_note(value: &Value) -> Option<Value> {
     let params = value.get("params").filter(|p| p.is_object())?;
     (value["method"] == "notifications/progress")
@@ -91,7 +80,6 @@ fn is_stream(content_type: Option<&str>, has_body: bool) -> bool {
     has_body && content_type.is_some_and(|v| v.starts_with("text/event-stream"))
 }
 
-/// Reads the reply of one forwarded call. Progress notes go to `progress` in order, before the reply.
 pub(super) async fn read_reply(
     response: reqwest::Response,
     cancel: &CancellationToken,
@@ -101,8 +89,6 @@ pub(super) async fn read_reply(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    // Fetch exposes a null body for these successful POST statuses, even
-    // when a server included an event-stream content type.
     let has_body = !matches!(response.status().as_u16(), 204 | 205);
     if !is_stream(content_type, has_body) {
         let body = tokio::select! {
@@ -132,7 +118,6 @@ async fn read_stream(
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| Failed::Rpc(RpcFailure::internal(e.to_string())))?;
         buffer.push_str(&utf8.push(&chunk));
-        // Complete lines only: the tail after the last newline waits for the next chunk.
         let Some(last) = buffer.rfind('\n') else {
             continue;
         };
@@ -149,7 +134,6 @@ async fn read_stream(
             }
         }
     }
-    // The stream ended without a reply; text after its last newline was never a line.
     Err(Failed::Rpc(RpcFailure::internal(
         "Paseo MCP closed the stream without a reply",
     )))

@@ -1,12 +1,3 @@
-//! Processes a terminal started that `killpg` misses: jobs an interactive
-//! shell moved to their own process group, daemons that called `setsid`, and
-//! anything still holding the pty. Linux reads `/proc`. macOS asks `ps` for
-//! processes, `getsid` for their session and `lsof` for holders of the pty,
-//! and the manager records what is left of the session when the leader is
-//! reaped (see [`session`]). Elsewhere this finds nothing and removal relies
-//! on the process group alone.
-
-/// A process, identified by pid and start time so a reused pid is never signalled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Proc {
     pub pid: i32,
@@ -27,9 +18,7 @@ mod imp {
 
     fn stat(pid: i32) -> Option<Stat> {
         let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // The command name may contain spaces and parens: fields follow the last ')'.
         let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
-        // f[0] is field 3 (state); field N is f[N - 3].
         Some(Stat {
             ppid: f.get(1)?.parse().ok()?,
             session: f.get(3)?.parse().ok()?,
@@ -116,7 +105,6 @@ mod imp {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    /// `lstart` (a date to the second) as a number: equal only for equal dates.
     fn start<'a>(lstart: impl Iterator<Item = &'a str>) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         lstart.for_each(|word| word.hash(&mut h));
@@ -132,7 +120,6 @@ mod imp {
             .unwrap_or_default()
     }
 
-    /// `ps -o pid=,ppid=,lstart=` for `pids`, or every process: pid to (ppid, start).
     fn ps(pids: Option<&[Proc]>) -> HashMap<i32, (i32, u64)> {
         let mut cmd = Command::new("/bin/ps");
         cmd.args(["-o", "pid=,ppid=,lstart="]);
@@ -168,9 +155,6 @@ mod imp {
             .collect()
     }
 
-    /// When a session leader exits, macOS revokes its pty from every process
-    /// that holds it and its descendants are reparented: with the leader
-    /// gone there is nothing left to find here (see [`session`]).
     pub fn find(leader: Option<i32>, leader_alive: bool, tty: Option<&Path>) -> Vec<Proc> {
         let Some(leader) = leader.filter(|_| leader_alive) else {
             return vec![];
@@ -237,22 +221,11 @@ mod imp {
     }
 }
 
-/// Processes tied to the terminal right now: in the session of `leader`
-/// (the session leader, while its pid still names it; see `Term::signal`),
-/// its descendants while `leader_alive` (not yet reaped: after that its pid
-/// may name an unrelated process), and holders of `tty` (the pty slave path,
-/// which stays ours while we hold the master).
 pub use imp::find;
 
-/// The processes in the session `leader` led, which outlive it. macOS only:
-/// there the leader's exit revokes the pty, so jobs it left behind hold
-/// nothing `find` can see. Call it once the leader is reaped, before its pid
-/// can name anything else; the session's id stays reserved while it has
-/// members.
 #[cfg(target_os = "macos")]
 pub use imp::session;
 
-/// SIGKILL each process that is still the one found.
 pub fn kill(procs: &[Proc]) {
     for p in imp::current(procs) {
         if let Err(e) = nix::sys::signal::kill(

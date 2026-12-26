@@ -1,13 +1,3 @@
-//! Agent events reach the daemon through the agent interface when the agent
-//! session holder runs the agents: a phone push and the turn-end jj
-//! checkpoint for every turn, once, across front replacements.
-//!
-//! - A turn that ends while no front runs is pushed and checkpointed by the
-//!   next front, and its attention item reaches the daemon's table.
-//! - A front killed while a push waits out its grace leaves the push and
-//!   the checkpoint to the next front, which does each once.
-//! - A front replaced with nothing new repeats neither.
-
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,7 +37,6 @@ pub async fn delivers_agent_events() -> anyhow::Result<()> {
     result
 }
 
-/// A stand-in ntfy server: the body of every post.
 pub(super) async fn ntfy() -> anyhow::Result<(String, Pushes)> {
     let pushes: Pushes = Arc::default();
     let p = pushes.clone();
@@ -79,7 +68,6 @@ fn jj(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent's turn checkpoints in the workspace's operation log.
 async fn turn_ops(client: &Client, workspace: &str, agent: &str) -> anyhow::Result<usize> {
     let log = client
         .call("jj.op.log", json!({"workspace_id": workspace}), None)
@@ -108,7 +96,6 @@ async fn until_turn_ops(
     .with_context(|| format!("{n} turn checkpoints"))?
 }
 
-/// `agent.finished` events the holder recorded.
 fn recorded_finishes(home: &Path) -> usize {
     let count = || -> anyhow::Result<i64> {
         let db = rusqlite::Connection::open_with_flags(
@@ -173,7 +160,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .await?;
     let id = created["id"].as_str().context("agent id")?.to_owned();
 
-    // A turn that ends while no front runs.
     ws.call(
         "agent.prompt",
         json!({"id": id, "text": "wait for holder-stop-first", "op": "gated"}),
@@ -213,8 +199,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "the finished item reaches the daemon: {attention}"
     );
 
-    // Another agent's turn ends (another agent: the same one within the
-    // debounce would not notify) and the front dies within the push's grace.
     let second = ws
         .call(
             "agent.create",
@@ -224,8 +208,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .await?;
     let second = second["id"].as_str().context("second id")?.to_owned();
     std::fs::write(work.join("second.txt"), "written by the second agent\n")?;
-    // A first prompt carries the jj instructions, whose text the fake reads
-    // as "hang"; an open gate ends the turn first.
     std::fs::write(home.join("holder-stop-second"), "")?;
     ws.call(
         "agent.prompt",
@@ -251,7 +233,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     until_turn_ops(&ws, &workspace, &second, 1).await?;
     ws.shutdown().await;
 
-    // Nothing new: the next front repeats nothing.
     stop(home, front).await?;
     let mut front = daemon(home, 4)?;
     unix_client(home, &mut front).await?.shutdown().await;
@@ -264,8 +245,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         ensure!(ops == 1, "{ops} turn checkpoints for {agent}'s one turn");
     }
 
-    // A permission raises the app's needs-input dot (the agent's
-    // `permission_pending` item) on the daemon, and answering clears it.
     let asking = ws
         .call(
             "agent.create",
@@ -301,7 +280,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Until `agent`'s `permission_pending` attention item is there (`open`) or gone.
 async fn until_permission_item(client: &Client, agent: &str, open: bool) -> anyhow::Result<()> {
     tokio::time::timeout(TIMEOUT, async {
         loop {

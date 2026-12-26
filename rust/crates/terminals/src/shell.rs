@@ -1,32 +1,7 @@
-//! Shell integration: interactive bash and zsh print OSC 633 marks (`A`
-//! prompt, `C` command started, `D;<code>` command finished) with no setup
-//! from the user, so activity tracking knows when a command ends.
-//!
-//! zsh gets a `ZDOTDIR` holding `.zshenv`, `.zprofile`, `.zshrc` and
-//! `.zlogin` shims, as VS Code's shell integration does. Each points
-//! `ZDOTDIR` at the user's directory, sources the user's file of the same
-//! name, then points it back here so zsh reads the next shim. The hooks go
-//! in after the user's `.zshrc`, so a `.zshrc` that assigns `precmd_functions`
-//! keeps them; the last shim (`.zshrc`, or `.zlogin` for a login shell) puts
-//! the user's `ZDOTDIR` back for good. A system `zshenv` that sets `ZDOTDIR`
-//! itself bypasses the shims: no marks, and input is held only briefly (see
-//! `Held` in the manager).
-//!
-//! Bash gets an `--rcfile` that runs the user's startup files and then adds
-//! the hooks. `--rcfile` only works for a non-login shell, so for `-l` it
-//! runs the login files itself (`/etc/profile`, then the first of
-//! `~/.bash_profile`, `~/.bash_login`, `~/.profile`); that shell is not a
-//! real login shell: `shopt login_shell` is off and `~/.bash_logout` does
-//! not run. Other shells, and shells given arguments beyond `-l`, run
-//! untouched.
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Sets up the shims' state and the two helpers they share. `PASEO_ZSH_ZDOTDIR`
-/// is the user's `ZDOTDIR` (empty when unset). `${x-}` everywhere, as a user
-/// file may `setopt nounset`.
 const ZSHENV: &str = r#"typeset -g _paseo_zdotdir="$ZDOTDIR"
 typeset -g _paseo_user_zdotdir="${PASEO_ZSH_ZDOTDIR:-$HOME}"
 typeset -g _paseo_zdotdir_set="${PASEO_ZSH_ZDOTDIR:+1}"
@@ -97,15 +72,6 @@ _paseo_zdotdir_done
 unfunction _paseo_zdotdir_back _paseo_zdotdir_done
 "#;
 
-// PS0 is expanded in the shell itself before a command runs (not for an
-// empty line); the array subscript is arithmetic, so it sets the flag and
-// expands to nothing (`-` keeps it quiet under `set -u`). `_paseo_precmd`
-// returns the status it found, so a user PROMPT_COMMAND after it sees `$?`.
-// Bash before 4.4 (macOS ships 3.2) has no PS0: a DEBUG trap marks the
-// first command after the prompt instead. PROMPT_COMMAND arms it last; an
-// empty line runs `_paseo_precmd` first, which disarms it unmarked. bash
-// restores `$?` after the trap, and it returns 0 so `extdebug` runs every
-// command.
 const BASHRC: &str = r#"if [[ -n "${PASEO_BASH_LOGIN-}" ]]; then
   unset PASEO_BASH_LOGIN
   if [[ -r /etc/profile ]]; then . /etc/profile; fi
@@ -142,7 +108,6 @@ else
 fi
 "#;
 
-/// Write the scripts under `dir`; returns `dir`.
 pub fn install(dir: PathBuf) -> io::Result<PathBuf> {
     let zsh = dir.join("zsh");
     std::fs::create_dir_all(&zsh)?;
@@ -158,9 +123,6 @@ pub fn install(dir: PathBuf) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// The arguments that make `program args` load the integration in `dir`,
-/// adding what it needs to `env`. `None` for anything but an interactive
-/// bash or zsh, which runs as it is.
 pub fn wrap(
     dir: &Path,
     program: &str,

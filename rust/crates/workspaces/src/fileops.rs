@@ -1,15 +1,3 @@
-//! File write, upload and download (spec 3.9) and directory suggestions
-//! (spec 3.10, in `suggest`).
-//!
-//! Writes land atomically: bytes go to a temp file next to the target, then a
-//! rename (or a hard link when `overwrite` is false, so an existing file is
-//! never clobbered). Targets resolve under the canonical workspace root, and
-//! the nearest existing ancestor is canonicalized too, so a symlinked
-//! directory cannot carry a write outside the workspace.
-//!
-//! Uploads without a workspace (attachments) are staged under
-//! `$PASEO_RS_HOME/uploads/<upload id>/<file name>` and removed after a day.
-
 mod search_fs;
 mod suggest;
 
@@ -33,22 +21,14 @@ use tokio::task::JoinHandle;
 use crate::download::open_download;
 use crate::{files, resolve_file_target};
 
-/// `file.write` takes the whole file in one JSON message.
 pub const WRITE_CAP: u64 = files::READ_CAP;
 pub const UPLOAD_CAP: u64 = 512 * 1024 * 1024;
 pub const CHUNK_CAP: u64 = 4 * 1024 * 1024;
-/// An upload that sends nothing for this long fails.
 const UPLOAD_IDLE: Duration = Duration::from_secs(60);
-/// Finished uploads nobody asked about are forgotten after this.
 const UPLOAD_KEEP: Duration = Duration::from_secs(600);
-/// Staged attachments are removed this long after they land.
 pub const STAGED_KEEP: Duration = Duration::from_secs(24 * 3600);
-/// How often the daemon looks for expired staged uploads.
 const STAGED_SWEEP_EVERY: Duration = Duration::from_secs(3600);
-/// Longest staged file name, in bytes (most file systems allow 255).
 const MAX_FILE_NAME_BYTES: usize = 200;
-
-// ---------------------------------------------------------------- params
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WriteParams {
@@ -147,11 +127,6 @@ pub struct Chunk {
     pub eof: bool,
 }
 
-// ---------------------------------------------------------------- paths
-
-/// True when `path` (under `root`) is `.git` or `.jj`, or inside one. Callers
-/// check the lexical path and again once symlinks are resolved.
-/// Case-insensitive: on macOS and Windows `.GIT/hooks` is `.git/hooks`.
 pub(crate) fn under_git(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -162,8 +137,6 @@ pub(crate) fn under_git(root: &Path, path: &Path) -> bool {
         })
 }
 
-/// `rel` joined to the canonical root (see [`files::lexical`]), refusing the
-/// root itself and anything under `.git`.
 pub(crate) fn lexical_entry(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
     let (root, lexical) = files::lexical(root, Some(rel))?;
     if lexical == root {
@@ -177,17 +150,12 @@ pub(crate) fn lexical_entry(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathB
     Ok((root, lexical))
 }
 
-/// Where a write to `rel` lands: the real path of an existing file (symlinks
-/// inside the workspace are followed), or the canonical nearest existing
-/// ancestor plus the missing components. Rejects escapes, the root itself,
-/// directories and anything under `.git`.
 pub(crate) fn resolve_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
     if rel.is_empty() || rel.ends_with('/') {
         return Err(ApiError::bad_request("path must name a file"));
     }
     let (root, lexical) = lexical_entry(root, rel)?;
     let outside = || ApiError::forbidden("path is outside the workspace");
-    // Nearest ancestor that exists (a dangling symlink counts and then fails to canonicalize).
     let mut existing = lexical.clone();
     let mut missing: Vec<std::ffi::OsString> = vec![];
     while std::fs::symlink_metadata(&existing).is_err() {
@@ -204,8 +172,6 @@ pub(crate) fn resolve_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, Path
     if !real.starts_with(&root) {
         return Err(outside());
     }
-    // Again on the resolved path: a symlink such as `gitlink -> .git` hides
-    // `.git` from the text of `gitlink/hooks/pre-commit`.
     if under_git(&root, &real) {
         return Err(ApiError::forbidden(".git is not editable"));
     }
@@ -226,23 +192,12 @@ pub(crate) fn resolve_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, Path
     Ok((root, out))
 }
 
-/// Serializes this daemon's writes where they touch shared state: making
-/// parent directories through creating the temp file, the mtime check and
-/// the rename, and the cleanup of a failed write. A failed write removes only
-/// the empty directories it made; holding this from `mkdir` until the temp
-/// file sits in the directory means another write's cleanup cannot remove a
-/// directory this one is about to use. Other processes can still slip in
-/// between the mtime check and the rename; the window is one `stat` long.
 static FS_LOCK: Mutex<()> = Mutex::new(());
 
-/// Hold [`FS_LOCK`] while making a parent directory and the entry that
-/// fills it (`file.create`, rename, duplicate).
 pub(crate) fn fs_lock() -> std::sync::MutexGuard<'static, ()> {
     lock(&FS_LOCK)
 }
 
-/// [`commit`], first checking that the target's mtime is still `if_mtime`.
-/// Hold [`FS_LOCK`].
 fn commit_checked(
     tmp: &Path,
     target: &Path,
@@ -263,14 +218,11 @@ fn commit_checked(
             );
         }
     }
-    // A later writer may replace the path as soon as commit returns.
     let mtime = files::mtime_ms(&std::fs::metadata(tmp).map_err(|e| ApiError::from_io(&e))?);
     commit(tmp, target, overwrite)?;
     Ok(mtime)
 }
 
-/// Move a finished temp file into place. Without `overwrite` an existing
-/// target is a `conflict` and stays untouched.
 pub(crate) fn commit(tmp: &Path, target: &Path, overwrite: bool) -> ApiResult<()> {
     if overwrite {
         if let Ok(meta) = std::fs::metadata(target) {
@@ -292,10 +244,6 @@ fn already_exists() -> ApiError {
     ApiError::conflict("file already exists (pass overwrite: true to replace it)")
 }
 
-/// [`create_parent`], returning the directories it made, outermost first,
-/// so a failed write can remove them again ([`remove_created`]). `target`
-/// is canonical up to its missing components, so these paths are real paths.
-/// Hold [`FS_LOCK`].
 pub(crate) fn make_parent(target: &Path) -> ApiResult<Vec<PathBuf>> {
     let mut missing = vec![];
     let mut dir = target.parent();
@@ -311,11 +259,6 @@ pub(crate) fn make_parent(target: &Path) -> ApiResult<Vec<PathBuf>> {
     Ok(missing)
 }
 
-/// Remove the directories [`make_parent`] made, innermost first; any that
-/// gained other entries meanwhile stay. One whose path no longer resolves to
-/// itself (a directory on the way was moved or swapped for a symlink) stays
-/// too: removing it would follow the swap, possibly out of the workspace.
-/// Hold [`FS_LOCK`].
 pub(crate) fn remove_created(created: &[PathBuf]) {
     for d in created.iter().rev() {
         if std::fs::canonicalize(d).ok().as_deref() == Some(d.as_path()) {
@@ -331,8 +274,6 @@ pub(crate) fn create_parent(target: &Path) -> ApiResult<()> {
     }
 }
 
-// ---------------------------------------------------------------- write
-
 pub fn write(
     root: &Path,
     rel: &str,
@@ -346,7 +287,6 @@ pub fn write(
             bytes.len()
         )));
     }
-    // `if_mtime` names an existing file, so it implies replacing it.
     let overwrite = overwrite || if_mtime.is_some();
     let (root, target) = resolve_target(root, rel)?;
     if !overwrite && std::fs::symlink_metadata(&target).is_ok() {
@@ -381,23 +321,14 @@ fn decode_content(p: &WriteParams) -> ApiResult<Vec<u8>> {
     }
 }
 
-// ---------------------------------------------------------------- upload
-
-/// Where an upload lands, made ready before any byte arrives.
 struct Slot {
     root: PathBuf,
     target: PathBuf,
-    /// The real directory checked at the start; it must still be the
-    /// target's directory when the upload lands.
     landing: PathBuf,
     temp: UploadTemp,
-    /// Directories made for the upload, removed again if it fails.
     created: Vec<PathBuf>,
 }
 
-/// Make `target`'s missing directories and the upload's temp file in one
-/// hold of [`FS_LOCK`], so no other write's cleanup removes a directory in
-/// between (the temp keeps it non-empty from then on).
 fn prepare_upload(root: PathBuf, target: PathBuf) -> ApiResult<(Slot, std::fs::File)> {
     let _held = lock(&FS_LOCK);
     let created = make_parent(&target)?;
@@ -423,10 +354,6 @@ fn prepare_upload(root: PathBuf, target: PathBuf) -> ApiResult<(Slot, std::fs::F
     }
 }
 
-/// Write exactly `size` bytes from `rx` to the slot's temp file, then move it
-/// into place. The receiver closing (END flag or a dropped connection) ends
-/// the upload; anything but `size` bytes fails and leaves no file behind,
-/// nor the directories the upload made.
 async fn receive<B: AsRef<[u8]>>(
     mut rx: mpsc::Receiver<B>,
     slot: Slot,
@@ -439,8 +366,6 @@ async fn receive<B: AsRef<[u8]>>(
     tokio::task::spawn_blocking(move || {
         let _held = lock(&FS_LOCK);
         let res = received.and_then(|()| {
-            // The body took minutes: a directory on the way may have been
-            // swapped for a symlink out of the workspace since the start.
             if landing_dir(&slot.root, &slot.target)? != slot.landing {
                 return Err(ApiError::forbidden(
                     "the upload's directory moved while it was being received",
@@ -462,8 +387,6 @@ async fn receive<B: AsRef<[u8]>>(
     .map_err(internal)?
 }
 
-/// The real directory `target` lands in, refused unless it is inside `root`
-/// and outside `.git`.
 fn landing_dir(root: &Path, target: &Path) -> ApiResult<PathBuf> {
     let outside = || ApiError::forbidden("path is outside the workspace");
     let parent = target.parent().ok_or_else(outside)?;
@@ -478,12 +401,7 @@ fn landing_dir(root: &Path, target: &Path) -> ApiResult<PathBuf> {
     Ok(real)
 }
 
-/// An upload's temp file. On unix it is created and removed through a handle
-/// on the directory checked at the start, so a directory renamed (or swapped
-/// for a symlink) mid-upload neither redirects the temp nor strands it in
-/// the moved-away directory.
 struct UploadTemp {
-    /// The lexical sibling of the target; the commit renames this path.
     path: PathBuf,
     #[cfg(unix)]
     dir: std::os::fd::OwnedFd,
@@ -526,7 +444,6 @@ impl UploadTemp {
         }
     }
 
-    /// Remove the temp wherever its directory is now.
     fn remove(&self) {
         #[cfg(unix)]
         if let Some(name) = self.path.file_name() {
@@ -537,7 +454,6 @@ impl UploadTemp {
     }
 }
 
-/// Write exactly `size` bytes from `rx` to `file` and sync it.
 async fn receive_body<B: AsRef<[u8]>>(
     rx: &mut mpsc::Receiver<B>,
     mut file: tokio::fs::File,
@@ -577,16 +493,10 @@ struct Upload {
 #[derive(Default)]
 struct Uploads(Mutex<HashMap<String, Upload>>);
 
-// ---------------------------------------------------------------- staged uploads
-
-/// Where staged uploads live: `$PASEO_RS_HOME/uploads`.
 pub(crate) fn staging_root(home: &Path) -> PathBuf {
     home.join("uploads")
 }
 
-/// A client's file name as a single safe path component, like Paseo's
-/// `sanitizeFileName`: last component only, control characters and
-/// `\/:*?"<>|` replaced, at most [`MAX_FILE_NAME_BYTES`] (extension kept).
 pub(crate) fn sanitize_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = base
@@ -621,8 +531,6 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
     stem + &ext
 }
 
-/// Remove staged upload dirs (`upl_*`) last modified more than `keep` ago.
-/// Returns how many went.
 pub(crate) fn sweep_staged(root: &Path, keep: Duration) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -647,7 +555,6 @@ pub(crate) fn sweep_staged(root: &Path, keep: Duration) -> usize {
     removed
 }
 
-/// Sweep expired staged uploads now and every hour until the daemon stops.
 pub(crate) fn spawn_staged_sweeper(ctx: &paseo_core::Ctx) {
     let root = staging_root(&ctx.config.home);
     let cancel = ctx.cancel.clone();
@@ -663,9 +570,6 @@ pub(crate) fn spawn_staged_sweeper(ctx: &paseo_core::Ctx) {
     });
 }
 
-/// Receive a staged upload into its slot (rooted at the upload's own dir);
-/// on failure the whole dir goes. The result's `path` is absolute, for
-/// agents to read.
 async fn receive_staged<B: AsRef<[u8]>>(
     rx: mpsc::Receiver<B>,
     slot: Slot,
@@ -684,10 +588,6 @@ async fn receive_staged<B: AsRef<[u8]>>(
     })
 }
 
-// ---------------------------------------------------------------- download
-
-/// A chunk of a downloadable file; the path rules are the download-token
-/// route's ([`crate::download::download_target`]), so `.git/**` is refused.
 pub fn read_chunk(root: &Path, rel: &str, offset: u64, length: u64) -> ApiResult<Chunk> {
     let (mut f, size, _) = open_download(root, rel)?;
     if offset > size {
@@ -717,8 +617,6 @@ pub fn read_chunk(root: &Path, rel: &str, offset: u64, length: u64) -> ApiResult
         size,
     })
 }
-
-// ---------------------------------------------------------------- registration
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
@@ -774,7 +672,6 @@ pub(crate) fn register(reg: &mut Registry) {
                         &p.path,
                     )
                     .await?;
-                    // `if_mtime` names an existing file, so it implies replacing it.
                     let overwrite = p.overwrite.unwrap_or(false) || p.if_mtime.is_some();
 
                     let (slot, file) = tokio::task::spawn_blocking(move || {
@@ -894,7 +791,6 @@ mod tests {
         let old = t.path().join("upl_old");
         let new = t.path().join("upl_new");
         let other = t.path().join("keep_me");
-        // A prompt image the timeline names (agents `prompt_images`) is history.
         let prompt_image = t.path().join("upload_old");
         for d in [&old, &new, &other, &prompt_image] {
             std::fs::create_dir_all(d)?;

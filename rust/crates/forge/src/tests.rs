@@ -1,7 +1,3 @@
-//! Drives the crate through a real `Ctx` with `paseo-workspaces`, real jj
-//! repositories (colocated, pushing to a bare git remote) in temp dirs and a
-//! scripted gh fed recorded JSON.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,8 +15,6 @@ const AUTH_OK: &str = include_str!("../tests/fixtures/auth_status_ok.txt");
 const AUTH_OUT: &str = include_str!("../tests/fixtures/auth_status_logged_out.txt");
 const MERGED_SHA: &str = "9f2c1e0b7a6d5c4b3a291807f6e5d4c3b2a19080";
 
-/// Answers by the first two args (`pr view`, `auth status`): queued answers
-/// first, then the sticky one. Records every call.
 #[derive(Default)]
 struct FakeGh {
     queued: Mutex<HashMap<String, VecDeque<GhOutput>>>,
@@ -104,7 +98,6 @@ fn jj(dir: &Path, args: &[&str]) -> String {
     run("jj", dir, args)
 }
 
-/// The commit a bookmark points at, as jj has it.
 fn bookmark_commit(dir: &Path, name: &str) -> String {
     jj(dir, &["log", "--no-graph", "-r", name, "-T", "commit_id"])
 }
@@ -133,7 +126,6 @@ async fn env() -> anyhow::Result<Env> {
     ] {
         sh(&repo, args);
     }
-    // Paseo opens only jj repos; users colocate once.
     jj(&repo, &["git", "init", "--colocate"]);
     jj(&repo, &["config", "set", "--repo", "user.name", "Test"]);
     jj(
@@ -173,8 +165,6 @@ impl Env {
             .await
     }
 
-    /// A daemon-made workspace with bookmark `bookmark` and one described
-    /// change, pushed; returns (id, path, the bookmark's commit).
     async fn worktree(&self, bookmark: &str) -> anyhow::Result<(String, PathBuf, String)> {
         let (id, path) = self.unpushed(bookmark).await?;
         self.call("jj.git.push", json!({"workspace_id": id}))
@@ -183,8 +173,6 @@ impl Env {
         Ok((id, path, head))
     }
 
-    /// Like [`Env::worktree`], before the first push: the bookmark is only a
-    /// name.
     async fn unpushed(&self, bookmark: &str) -> anyhow::Result<(String, PathBuf)> {
         let opened = self
             .call("project.open", json!({"path": self.repo}))
@@ -209,7 +197,6 @@ fn merged_at(head: &str) -> GhOutput {
 #[tokio::test]
 async fn status_reads_the_bookmark_pr_in_the_workspace_dir() -> anyhow::Result<()> {
     let e = env().await?;
-    // Not pushed: no bookmark, and gh is not asked.
     let (draft, _) = e.unpushed("feat/draft").await?;
     let s = e.call("forge.status", json!({"workspace": draft})).await?;
     assert_eq!(s.get("bookmark"), None, "{s}");
@@ -227,11 +214,8 @@ async fn status_reads_the_bookmark_pr_in_the_workspace_dir() -> anyhow::Result<(
     assert_eq!(s["pr"]["review_decision"], json!("review_required"));
     let calls = e.gh.calls("pr view");
     assert_eq!(calls[0].0, path);
-    // jj leaves git's HEAD detached: gh is told which branch.
     assert_eq!(&calls[0].1[..4], ["pr", "view", "feat/login", "--json"]);
 
-    // A workspace that is not a git worktree (git older than 2.42) has no
-    // `.git`: gh runs in the project's Main workspace instead.
     let mut w = e.ctx.workspace(&id).await?;
     if let Some(j) = w.jj.as_mut() {
         j.colocated = false;
@@ -278,12 +262,10 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
     let listed = e.call("workspace.get", json!({"id": id})).await?;
     assert_eq!(listed["auto_archive_on_merge"], json!(true));
 
-    // Merged the first time it is seen: no transition, no archive.
     e.gh.then("pr view", merged_at(&head));
     e.forge.watch_pass().await;
     assert!(path.exists());
 
-    // Open, then merged with another head (local commits since): kept.
     e.gh.then("pr view", GhOutput::ok(OPEN));
     e.forge.watch_pass().await;
     e.gh.then("pr view", GhOutput::ok(MERGED));
@@ -294,7 +276,6 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
         json!(false)
     );
 
-    // Merged at the bookmark, but with work committed on top of it: kept.
     std::fs::write(path.join("c.txt"), "three\n")?;
     jj(&path, &["commit", "-m", "More"]);
     e.gh.then("pr view", GhOutput::ok(OPEN));
@@ -303,8 +284,6 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
     e.forge.watch_pass().await;
     assert!(path.exists());
 
-    // Open, then merged at the bookmark with nothing on top: archived and
-    // the directory removed.
     jj(&path, &["abandon", "@-"]);
     e.gh.then("pr view", GhOutput::ok(OPEN));
     e.forge.watch_pass().await;
@@ -315,7 +294,6 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
         json!(true)
     );
     assert!(!path.exists());
-    // The bookmark stays (archive never deletes bookmarks).
     assert_eq!(bookmark_commit(&e.repo, "feat/login"), head);
     Ok(())
 }
@@ -329,7 +307,6 @@ async fn watches_only_flagged_workspaces() -> anyhow::Result<()> {
     e.forge.watch_pass().await;
     e.forge.watch_pass().await;
     assert!(e.gh.calls("pr view").is_empty(), "unflagged: never polled");
-    // Turned off again: not archived.
     e.call(
         "workspace.update",
         json!({"id": id, "auto_archive_on_merge": true}),
@@ -382,7 +359,6 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     assert_eq!(r["url"], json!("https://github.com/acme/app/pull/43"));
     assert_eq!(r["number"], json!(43));
     assert_eq!(r["status"]["pr"]["number"], json!(42));
-    // Create pushed the bookmark through `jj.git.push` first.
     let head = bookmark_commit(&path, "feat/gen");
     assert_eq!(sh(&e.remote, &["rev-parse", "refs/heads/feat/gen"]), head);
     let mut pushed = false;
@@ -426,14 +402,11 @@ async fn create_without_llm_fills_from_change_descriptions() -> anyhow::Result<(
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    // One change since main: its subject and body, like `gh pr create --fill`.
     assert_eq!(at("--head").as_deref(), Some("feat/fill"));
     assert_eq!(at("--title").as_deref(), Some("Add feature"));
     assert_eq!(at("--body").as_deref(), Some("Details here."));
     assert_eq!(at("--base").as_deref(), Some("main"));
 
-    // Two changes: the bookmark moves to the newer one, and the text is the
-    // bookmark name and a list, oldest first.
     std::fs::write(path.join("c.txt"), "three\n")?;
     jj(&path, &["commit", "-m", "Second change"]);
     e.call("forge.pr.create", json!({"workspace": id})).await?;
@@ -454,7 +427,6 @@ async fn create_without_llm_fills_from_change_descriptions() -> anyhow::Result<(
         bookmark_commit(&path, "feat/fill")
     );
 
-    // A given title is used as is; an existing PR is a conflict.
     e.gh.then(
         "pr create",
         GhOutput::fail(1, "a pull request for branch \"feat/fill\" into branch \"main\" already exists:\nhttps://github.com/acme/app/pull/44"),
@@ -499,7 +471,6 @@ async fn merge_runs_gh_and_archives_a_watched_workspace() -> anyhow::Result<()> 
     assert!(!args.iter().any(|a| a.contains("delete")));
     assert!(!path.exists(), "archived on merge");
 
-    // Nothing open to merge.
     let e2 = env().await?;
     let (id2, _, _) = e2.worktree("feat/x").await?;
     e2.gh.set("pr view", GhOutput::ok(MERGED));
@@ -549,7 +520,6 @@ async fn topic_snapshot_then_refresh_after_push() -> anyhow::Result<()> {
     assert_eq!(snap["pr"], Value::Null);
     assert_eq!(snap["bookmark"], json!("feat/topic"));
 
-    // A push through the daemon refreshes at once (the poll is an hour here).
     e.gh.set("pr view", GhOutput::ok(OPEN));
     e.ctx.events.emit(
         "jj.pushed",
@@ -558,7 +528,6 @@ async fn topic_snapshot_then_refresh_after_push() -> anyhow::Result<()> {
     let d = next_delta(&mut sub).await?;
     assert_eq!(d["pr"]["number"], json!(42));
 
-    // Unchanged results are not re-sent; the poller stops with the last subscriber.
     assert!(lock(&e.forge.pollers).contains_key(&id));
     drop(sub);
     assert!(!lock(&e.forge.pollers).contains_key(&id));
@@ -576,7 +545,6 @@ async fn capability_follows_gh_auth_status() -> anyhow::Result<()> {
     e.gh.set("auth status", ok);
     assert!(e.forge.probe_auth().await);
     assert!(e.ctx.capabilities().await.contains(&CAPABILITY.to_string()));
-    // Cached: no new probe within the TTL.
     let n = e.gh.calls("auth status").len();
     e.ctx.capabilities().await;
     tokio::task::yield_now().await;
@@ -701,8 +669,6 @@ async fn pr_sheet_search_references_by_kind() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Agent change-request watches are for agents only, and their records
-/// round-trip through the daemon's database.
 #[tokio::test]
 async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> anyhow::Result<()> {
     use paseo_core::agent_api::{ChangeRequestWaits, change_request_counts, change_request_waits};
@@ -765,7 +731,6 @@ async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> an
     ];
     store.save(&records).await?;
     assert_eq!(store.load().await?, records);
-    // Neither the daemon nor the session holder should need a live poller.
     let holder = watches::WaitSource::Host(path);
     assert_eq!(change_request_waits(&ctx, "agt_1").await?, 2);
     assert_eq!(change_request_waits(&ctx, "agt_2").await?, 0);

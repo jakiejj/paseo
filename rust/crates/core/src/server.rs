@@ -1,27 +1,3 @@
-//! WebSocket + HTTP server (D1, D6).
-//!
-//! `GET /ws` speaks the protocol. Auth, first valid wins: `Authorization:
-//! Bearer <token>`, the login cookie (`paseo_token`, or `__Host-paseo_token`
-//! with `[server] https`) set by `POST /login`, then `?token=` (browsers cannot
-//! set WebSocket headers; the URL is never logged). A browser
-//! request (one with `Origin`) must use an allowed `Host` (DNS rebinding) and a
-//! same-host or allowed `Origin`. The first message must be `hello` within 15s
-//! (else close code 4001); after `welcome`, if a codec was negotiated, every
-//! message in both directions is a binary frame and control JSON rides channel 0.
-//!
-//! The local Unix socket (`$PASEO_RS_HOME/paseo.sock`, mode 0600, see
-//! [`serve_unix`]) serves the same router. A `/ws` connection over it needs
-//! no token: the file mode admits only this user, who is a client.
-//!
-//! Liveness: the server pings every 20s and drops a connection that sent
-//! nothing (not even a pong) for 45s. Revoking the connection's token closes it
-//! with close code 4003 (`token revoked`).
-//!
-//! Limits per connection: 64 calls in flight and 256 subscriptions (more
-//! answer `limit_exceeded`). Binary frames are taken only on channel 0 and on
-//! open upload channels; compressed frames only when a codec was negotiated
-//! (else the connection closes), with at most 16 live decoders.
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -58,49 +34,27 @@ pub(crate) mod diagnostics;
 mod machine_kind;
 
 pub const TOKEN_COOKIE: &str = "paseo_token";
-/// The cookie's name when it is `Secure` (`[server] https`).
 pub const SECURE_TOKEN_COOKIE: &str = "__Host-paseo_token";
 
-/// The client must send `hello` within this long.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
-/// Close code for a missing hello.
 pub const CLOSE_NO_HELLO: u16 = 4001;
-/// Close code when the connection's token is revoked.
 pub const CLOSE_TOKEN_REVOKED: u16 = 4003;
-/// Close code when `access.session.evict` ends the connection. Nothing is
-/// revoked, so the client reconnects.
 pub const CLOSE_EVICTED: u16 = 4401;
-/// Both ends ping this often.
 pub const PING_INTERVAL: Duration = Duration::from_secs(20);
-/// A connection whose socket moved no bytes for this long is dead: nothing
-/// read, and no write drained a full send buffer. Bytes, not whole messages,
-/// so a large message trickling over a slow link keeps it alive.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
-/// [`IDLE_TIMEOUT`], shortened in unit tests so they can watch a stall.
 #[cfg(not(test))]
 const CONN_IDLE: Duration = IDLE_TIMEOUT;
 #[cfg(test)]
 const CONN_IDLE: Duration = Duration::from_millis(500);
-/// Calls in flight per connection; more answer `limit_exceeded`.
 pub const MAX_CALLS_IN_FLIGHT: usize = 64;
-/// Open subscriptions per connection; more answer `limit_exceeded`.
 pub const MAX_SUBSCRIPTIONS: usize = 256;
-/// Live zstd decoders per connection (control plus open uploads). A
-/// compressed frame that would open one more ends its upload instead.
 pub const MAX_DECODERS: usize = 16;
-/// `Max-Age` of the browser login cookie.
 const COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 3600;
-/// After its token is revoked, a connection takes no new messages and closes
-/// once its calls in flight answer, or after this long.
 const REVOKE_GRACE: Duration = Duration::from_secs(2);
 
-/// File name of the local socket in the home dir.
 pub const SOCKET_FILE: &str = "paseo.sock";
-/// Caller name of a connection over the local socket.
 pub const LOCAL_CALLER: &str = "local";
 
-/// Bind every `[server] listen` address, then serve on all of them until
-/// `ctx.cancel` fires. A bind failure on any address fails before serving.
 pub async fn serve(ctx: Ctx) -> anyhow::Result<()> {
     let mut listeners = Vec::new();
     for a in ctx.config.server.listen.addrs() {
@@ -122,9 +76,6 @@ pub async fn serve(ctx: Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Loopback, Tailscale (100.64.0.0/10), private LAN (RFC 1918, link-local,
-/// IPv6 ULA and link-local): addresses where cleartext stays off the internet.
-/// `0.0.0.0` / `::` listen on every interface, so they are not private.
 fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -156,10 +107,6 @@ pub async fn serve_on(ctx: Ctx, listener: tokio::net::TcpListener) -> anyhow::Re
     Ok(())
 }
 
-/// Serve on the local Unix socket at `path` until `ctx.cancel` fires. The
-/// socket is created 0600 (in the 0700 home) and removed on shutdown. A stale
-/// file from a crashed daemon is replaced; a socket that still answers is an
-/// error (another daemon owns this home).
 #[cfg(unix)]
 pub async fn serve_unix(ctx: Ctx, path: &std::path::Path) -> anyhow::Result<()> {
     let listener = bind_unix(path).await?;
@@ -168,13 +115,8 @@ pub async fn serve_unix(ctx: Ctx, path: &std::path::Path) -> anyhow::Result<()> 
     res
 }
 
-/// Serve on an already bound local socket until `ctx.cancel` fires. Leaves
-/// the socket file alone: the daemon's upgrade handover keeps the listener
-/// open across daemons, so only the process that owns it removes the file.
 #[cfg(unix)]
 pub async fn serve_unix_on(ctx: Ctx, listener: tokio::net::UnixListener) -> anyhow::Result<()> {
-    // The socket file is created by this user in a 0700 home, so its owner
-    // is this process's user.
     let owner = rustix::process::getuid().as_raw();
     if let Ok(addr) = listener.local_addr()
         && let Some(p) = addr.as_pathname()
@@ -192,7 +134,6 @@ pub async fn serve_unix_on(ctx: Ctx, listener: tokio::net::UnixListener) -> anyh
     Ok(())
 }
 
-/// Bind `path` with mode 0600.
 #[cfg(unix)]
 pub async fn bind_unix(path: &std::path::Path) -> anyhow::Result<tokio::net::UnixListener> {
     if path.exists() {
@@ -207,8 +148,6 @@ pub async fn bind_unix(path: &std::path::Path) -> anyhow::Result<tokio::net::Uni
     Ok(listener)
 }
 
-/// Accepts the local socket's connections from its owner (this user) or
-/// root only. The file mode already says so; the peer check backs it up.
 #[cfg(unix)]
 struct UnixTrackedListener {
     listener: tokio::net::UnixListener,
@@ -256,7 +195,6 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Unix
     }
 }
 
-/// Accepts [`Tracked`] sockets, so a connection can tell bytes are moving.
 struct TrackedListener(tokio::net::TcpListener);
 
 impl axum::serve::Listener for TrackedListener {
@@ -265,8 +203,6 @@ impl axum::serve::Listener for TrackedListener {
 
     async fn accept(&mut self) -> (Tracked, SocketAddr) {
         let (tcp, addr) = axum::serve::Listener::accept(&mut self.0).await;
-        // Without TCP_NODELAY, a reply written right after another message
-        // waits ~40ms for the client's delayed ACK (Nagle): keystroke echo lags.
         let _ = tcp.set_nodelay(true);
         (Tracked::new(tcp), addr)
     }
@@ -276,20 +212,14 @@ impl axum::serve::Listener for TrackedListener {
     }
 }
 
-/// Connect info: the peer address and its socket's [`Progress`]. Routes
-/// added with `Registry::http` read it as
-/// `Option<Extension<ConnectInfo<Peer>>>` (absent when the router is served
-/// elsewhere).
 #[derive(Clone)]
 pub struct Peer {
     pub addr: String,
-    /// Over the local Unix socket: no token needed.
     pub local: bool,
     progress: Progress,
 }
 
 impl Peer {
-    /// On this machine: the local Unix socket or a loopback TCP address.
     pub fn is_loopback(&self) -> bool {
         self.local
             || self
@@ -311,21 +241,12 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Trac
     }
 }
 
-/// A duplex byte stream that is not a socket of this machine: one relay
-/// connection, for [`serve_streams`].
 pub trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> ByteStream for T {}
 
 pub type BoxedStream = Box<dyn ByteStream>;
 
-/// Serve the router on byte streams a listener hands over, one per connection:
-/// `(stream, label)`, where the label names the connection in logs and becomes
-/// `relay:<label>` as [`Peer::addr`]. The streams are never loopback and never
-/// `local`, so each one authenticates as a TCP connection does (a bad token
-/// gets the 4003 close, no token a 401). Runs until `ctx.cancel` fires. Once
-/// the sender side drops, it accepts nothing more; abort the task to stop it
-/// sooner.
 pub async fn serve_streams(
     ctx: Ctx,
     streams: mpsc::Receiver<(BoxedStream, String)>,
@@ -341,7 +262,6 @@ pub async fn serve_streams(
     Ok(())
 }
 
-/// The listener behind [`serve_streams`].
 struct StreamListener(mpsc::Receiver<(BoxedStream, String)>);
 
 impl axum::serve::Listener for StreamListener {
@@ -387,13 +307,8 @@ pub fn router(ctx: Ctx) -> axum::Router {
     app
 }
 
-/// Directories of the web export that hold only exported files. A miss there
-/// is a 404, never the SPA page: a stale tab asking for an old bundle must fail
-/// loudly instead of parsing `index.html` as JavaScript.
 const WEB_FILE_DIRS: [&str; 2] = ["/_expo/static", "/assets"];
 
-/// API prefixes that never get the SPA page: an unknown API path (or an OAuth
-/// client probing `/.well-known/…`) must see a 404, not `200 index.html`.
 const NO_SPA_PREFIXES: [&str; 3] = ["/api", "/mcp", "/.well-known"];
 
 async fn no_spa_for_api(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -407,19 +322,12 @@ async fn no_spa_for_api(req: axum::extract::Request, next: axum::middleware::Nex
     next.run(req).await
 }
 
-/// The web UI (`[server] web_root`, an `expo export --platform web` output).
-/// `ServeDir` rejects `..` and decodes percent escapes before the check.
-/// Other unknown paths get `index.html` (SPA routes). Content-hashed files are
-/// `immutable`; everything else is `no-cache`, so a rebuilt bundle is picked up
-/// on the next load.
 fn web_ui(root: &std::path::Path) -> axum::Router {
     use tower_http::services::{ServeDir, ServeFile};
     let mut app = axum::Router::new();
     for dir in WEB_FILE_DIRS {
         app = app.nest_service(dir, ServeDir::new(root.join(&dir[1..])));
     }
-    // gzip only here: the web bundle is ~20 MB, while /ws and plugin routes
-    // stay uncompressed.
     app.fallback_service(ServeDir::new(root).fallback(ServeFile::new(root.join("index.html"))))
         .layer(axum::middleware::from_fn(no_spa_for_api))
         .layer(axum::middleware::from_fn(web_cache_headers))
@@ -429,14 +337,6 @@ fn web_ui(root: &std::path::Path) -> axum::Router {
         ))
 }
 
-/// Gzipped bodies of content-hashed web files, keyed by path, length and
-/// `Last-Modified`. The bundle takes seconds to compress (20 s in a debug
-/// build), so each one is compressed once, not per request.
-///
-/// Requests are unauthenticated, so compression is bounded: only plain paths
-/// (one spelling per file, see [`plain_web_path`]) are compressed, one at a
-/// time, and only up to a size cap. Waiting for the permit holds no thread and
-/// reads no body; the blocking pool is shared with `Db::call`.
 struct GzipCache {
     entries: Mutex<HashMap<(String, u64, String), Bytes>>,
     busy: tokio::sync::Semaphore,
@@ -451,13 +351,9 @@ impl Default for GzipCache {
     }
 }
 
-/// Cached bytes past this drop the whole cache (a rebuilt bundle's new names).
 const GZIP_CACHE_MAX: usize = 128 << 20;
-/// Larger content-hashed files are sent as they are.
 const GZIP_HASHED_MAX: u64 = 64 << 20;
-/// Larger other files (compressed on every request) are sent as they are.
 const GZIP_OTHER_MAX: u64 = 1 << 20;
-/// Smaller bodies are sent as they are.
 const GZIP_MIN: u64 = 1024;
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
@@ -535,7 +431,6 @@ async fn gzip_web(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    // Lowercased: on a case-insensitive filesystem `/A.js` and `/a.js` are one file.
     let key = hashed.then(|| (path.to_ascii_lowercase(), len, modified));
     let cached = || {
         key.as_ref()
@@ -548,7 +443,6 @@ async fn gzip_web(
             let Ok(_permit) = cache.busy.acquire().await else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
-            // Another request may have compressed it while this one waited.
             match cached() {
                 Some(gz) => gz,
                 None => {
@@ -588,15 +482,10 @@ async fn gzip_web(
     Response::from_parts(parts, axum::body::Body::from(gz))
 }
 
-/// A path `ServeDir` serves as written: no percent escapes, empty segments or
-/// dot segments. Anything else is served uncompressed, so one file cannot be
-/// compressed (and cached) under many spellings.
 fn plain_web_path(path: &str) -> bool {
     !path.contains('%') && !path.contains("//") && !path.split('/').any(|s| s == "." || s == "..")
 }
 
-/// Bundles under `/_expo/static/` are named by content hash; so are files under
-/// `/assets/` with a `.<32 hex>` segment (`icon.8005ed36….png`, `….c94f…@2x.png`).
 fn is_hashed_web_file(path: &str) -> bool {
     if path.starts_with("/_expo/static/") {
         return true;
@@ -623,8 +512,6 @@ async fn web_cache_headers(req: axum::extract::Request, next: axum::middleware::
     res
 }
 
-/// Presented tokens in order of preference: `Authorization` header, login
-/// cookie, then `?token=`. Never log these.
 fn token_candidates(headers: &HeaderMap, query: Option<&str>) -> Vec<String> {
     let mut out = vec![];
     if let Some(v) = headers
@@ -651,7 +538,6 @@ fn token_candidates(headers: &HeaderMap, query: Option<&str>) -> Vec<String> {
     out
 }
 
-/// `host[:port]` or `[v6]:port` without the port, lowercased.
 fn host_only(h: &str) -> String {
     let h = h.trim();
     let bare = if let Some(rest) = h.strip_prefix('[') {
@@ -664,7 +550,6 @@ fn host_only(h: &str) -> String {
     bare.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// The port of `host[:port]` or `[v6]:port`; empty when there is none.
 fn port_of(h: &str) -> &str {
     let h = h.trim();
     let after = match h.strip_prefix('[') {
@@ -675,16 +560,10 @@ fn port_of(h: &str) -> &str {
     after.strip_prefix(':').unwrap_or(after)
 }
 
-/// `localhost` or a loopback IP literal (already passed through [`host_only`]).
 fn is_loopback_name(h: &str) -> bool {
     h == "localhost" || h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Does a browser's `Origin` authority name the same server as `Host`?
-/// When the daemon listens on loopback, `localhost`, `127.0.0.1` and `[::1]`
-/// on the same port are one server: a page loaded from one may open the
-/// socket under another (the app rewrites loopback IPs to `localhost`).
-/// Rebound names never match: both sides must be loopback names.
 fn same_origin_host(ctx: &Ctx, origin_host: &str, host: &str) -> bool {
     if origin_host.eq_ignore_ascii_case(host) {
         return true;
@@ -697,9 +576,6 @@ fn same_origin_host(ctx: &Ctx, origin_host: &str, host: &str) -> bool {
         && port_of(origin_host) == port_of(host)
 }
 
-/// DNS-rebinding guard: may a browser reach this daemon under this `Host`?
-/// IP literals cannot be rebound; names must be loopback, this host's own
-/// names, or configured (`[server] allowed_hosts`, hosts of `allowed_origins`).
 fn host_allowed(ctx: &Ctx, host_header: &str) -> bool {
     let h = host_only(host_header);
     if h.is_empty() {
@@ -721,8 +597,6 @@ fn host_allowed(ctx: &Ctx, host_header: &str) -> bool {
         .any(|a| a == h)
 }
 
-/// Reject browsers on foreign origins (CSRF) and rebound names (DNS
-/// rebinding). No `Origin` = a native client, which cannot be rebound.
 fn origin_ok(ctx: &Ctx, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
@@ -734,9 +608,6 @@ fn origin_ok(ctx: &Ctx, headers: &HeaderMap) -> bool {
     if !host_allowed(ctx, host) {
         return false;
     }
-    // The desktop renderer uses its private `paseo://app` scheme, which has
-    // no daemon port to compare with Host. Admit it only for loopback Hosts;
-    // host_allowed above continues to enforce the DNS-rebinding boundary.
     if origin == "paseo://app" && is_loopback_name(&host_only(host)) {
         return true;
     }
@@ -750,7 +621,6 @@ fn origin_ok(ctx: &Ctx, headers: &HeaderMap) -> bool {
             .any(|o| o == origin)
 }
 
-/// Resolve the caller for an HTTP request, or a 401/403 response.
 pub async fn authenticate(
     ctx: &Ctx,
     headers: &HeaderMap,
@@ -761,7 +631,6 @@ pub async fn authenticate(
         .map(|(_, c)| c)
 }
 
-/// [`authenticate`], also returning the token id (for [`crate::auth::Auth::watch`]).
 pub async fn authenticate_id(
     ctx: &Ctx,
     headers: &HeaderMap,
@@ -785,14 +654,11 @@ pub async fn authenticate_id(
             (StatusCode::UNAUTHORIZED, "token required").into_response(),
         ));
     }
-    // A stale cookie must not shadow a valid `?token=`, nor a query token a
-    // valid header: the first one that verifies wins.
     for token in candidates {
         match ctx.auth.verify_id(&token).await {
             Ok(Some(c)) => return Ok(c),
             Ok(None) => {}
             Err(e) => {
-                // Unauthenticated callers get no database details.
                 tracing::error!("auth failed: token lookup error: {e:#}");
                 return Err(Box::new(
                     (
@@ -822,8 +688,6 @@ async fn ws_handler(
     peer: Option<Extension<ConnectInfo<Peer>>>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Without our listener (a router served elsewhere), only whole messages
-    // count as progress.
     let (peer, local, progress) = peer.map_or_else(
         || ("unknown".into(), false, Progress::default()),
         |Extension(ConnectInfo(p))| (p.addr, p.local, p.progress),
@@ -840,9 +704,6 @@ async fn ws_handler(
             ws.max_message_size(64 << 20)
                 .on_upgrade(move |s| connection(ctx, admission, peer, progress, s))
         }
-        // A well-formed token this host does not know may be one the client
-        // chose for an invitation: its hello must redeem one, else it gets
-        // the 4003 close below after the hello.
         Err(r)
             if r.status() == StatusCode::UNAUTHORIZED
                 && let Some(token) = token_candidates(&headers, q.token.as_deref())
@@ -853,10 +714,6 @@ async fn ws_handler(
             ws.max_message_size(64 << 20)
                 .on_upgrade(move |s| connection(ctx, admission, peer, progress, s))
         }
-        // A wrong or revoked token gets the socket and a 4003 close, the code a
-        // revoked connection gets: browsers cannot read a refused handshake's
-        // status, so the app could not tell a bad password from a dead host.
-        // No token at all stays a plain 401.
         Err(r)
             if r.status() == StatusCode::UNAUTHORIZED
                 && token_candidates(&headers, q.token.as_deref())
@@ -880,8 +737,6 @@ async fn ws_handler(
     }
 }
 
-// ---- browser login: one-time code -> cookie ----
-
 const WEB_CODE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
@@ -889,8 +744,6 @@ struct LoginQuery {
     code: String,
 }
 
-/// `GET /login?code=` only shows a confirm button: link unfurlers, mail
-/// scanners and prefetch fetch the link without spending the code.
 const LOGIN_CSS: &str = "body{margin:0;min-height:100vh;display:flex;align-items:center;\
 justify-content:center;background:#0f0f10;color:#e8e8ea;font:16px/1.5 system-ui,sans-serif}\
 form{background:#1a1a1c;border:1px solid #2c2c30;border-radius:12px;padding:32px;\
@@ -907,7 +760,6 @@ async fn login_page(State(ctx): State<Ctx>, Query(q): Query<LoginQuery>) -> Resp
     if !valid {
         return (StatusCode::UNAUTHORIZED, "code expired or already used").into_response();
     }
-    // Valid codes are hex (`web_code`), so the value needs no escaping.
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>Paseo sign-in</title><style>{LOGIN_CSS}</style><form method=post action=/login>\
@@ -919,9 +771,6 @@ async fn login_page(State(ctx): State<Ctx>, Query(q): Query<LoginQuery>) -> Resp
     (
         [
             (header::CACHE_CONTROL, "no-store"),
-            // `same-origin`: the code in the URL never leaves this origin,
-            // and the form's POST still carries a real `Origin` (with
-            // `no-referrer` browsers send `Origin: null`, which is refused).
             (header::REFERRER_POLICY, "same-origin"),
         ],
         axum::response::Html(page),
@@ -929,8 +778,6 @@ async fn login_page(State(ctx): State<Ctx>, Query(q): Query<LoginQuery>) -> Resp
         .into_response()
 }
 
-/// `POST /login` (form `code=`) spends the code and sets the cookie. Same
-/// Origin and Host checks as `/ws`.
 async fn login(
     State(ctx): State<Ctx>,
     headers: HeaderMap,
@@ -953,8 +800,6 @@ async fn login(
         tracing::warn!("web login failed: code expired or already used");
         return (StatusCode::UNAUTHORIZED, "code expired or already used").into_response();
     };
-    // The token exists only once the code is redeemed, so an unused code
-    // leaves nothing live behind.
     let issued = match &account {
         Some(account) => ctx.auth.issue_client_for(&name, account).await,
         None => ctx.auth.issue_client(&name).await,
@@ -972,9 +817,6 @@ async fn login(
     }
 }
 
-/// A browser login code waiting for `/login`: the token name, and the
-/// account the token will belong to (the one that asked for the code;
-/// `None` for the daemon itself, which issues to the owner).
 pub(crate) struct WebCode {
     name: String,
     account: Option<String>,
@@ -985,9 +827,6 @@ fn prune_web_codes(codes: &mut HashMap<String, WebCode>) {
     codes.retain(|_, code| code.at.elapsed() < WEB_CODE_TTL);
 }
 
-/// `Secure` only by config (`[server] https`): a client-sent
-/// `X-Forwarded-Proto` is not proof of TLS. A `Secure` cookie gets the
-/// `__Host-` prefix, which pins it to this host and `Path=/`.
 fn login_cookie(token: &str, secure: bool) -> String {
     if secure {
         format!(
@@ -1000,16 +839,11 @@ fn login_cookie(token: &str, secure: bool) -> String {
     }
 }
 
-// ---- connection ----
-
 enum Out {
     Msg(Box<ServerMsg>),
-    /// A subscription took a channel: start a fresh stream on it. Queue it
-    /// before the snapshot that names the channel.
     OpenChannel(Lease),
     Bytes(Lease, Bytes),
     CloseChannel(Lease),
-    /// Send a close frame and stop writing.
     Close(u16, &'static str),
 }
 
@@ -1019,11 +853,6 @@ impl Out {
     }
 }
 
-/// One subscription's hold on a binary channel. Channel numbers are
-/// recycled; `generation` never is (per connection). A subscription that
-/// ended (or was aborted mid-send) can still have frames queued after its
-/// channel went to a new subscription, and the writer uses the generation to
-/// drop them instead of mixing them into the new owner's stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Lease {
     channel: u16,
@@ -1032,25 +861,17 @@ struct Lease {
 
 #[derive(Default)]
 struct ConnState {
-    /// Identity for diagnostics, independent of the caller and request IDs.
     diagnostic_connection: Arc<()>,
     calls: HashMap<u64, AbortHandle>,
     subs: HashMap<u64, (AbortHandle, Option<Lease>)>,
     next_channel: u16,
     next_generation: u64,
-    /// Done signal of the last ordered call; the next ordered call waits for it.
     ordered_tail: Option<tokio::sync::oneshot::Receiver<()>>,
-    /// Calls refused for the in-flight limit since the last accepted call, by method.
     refused: std::collections::BTreeMap<String, u64>,
-    /// The origin a prompt sent on this connection records ([`crate::origin`]): the device
-    /// from the hello, for client connections only. Agents are attributed by their own
-    /// identity, and a peer carries the origin with each forwarded call.
     origin: Option<crate::origin::MessageOrigin>,
 }
 
 impl ConnState {
-    /// Give subscription `id` a binary channel in 1..=0x7fff, skipping
-    /// channels other subscriptions still hold (at most [`MAX_SUBSCRIPTIONS`]).
     fn open_channel(&mut self, id: u64) -> Lease {
         let mut ch = self.next_channel;
         loop {
@@ -1076,8 +897,6 @@ impl ConnState {
     }
 }
 
-/// Parse a control message. On failure, return the id (when one could be
-/// read) so the error reply reaches the right request.
 fn parse_client_msg(bytes: &[u8]) -> Result<ClientMsg, (Option<u64>, String)> {
     let v: Value = serde_json::from_slice(bytes).map_err(|e| (None, e.to_string()))?;
     let id = v.get("id").and_then(Value::as_u64);
@@ -1095,13 +914,8 @@ fn bad_msg(id: Option<u64>, e: String) -> Out {
 type Sink = futures::stream::SplitSink<WebSocket, Message>;
 type Stream = futures::stream::SplitStream<WebSocket>;
 
-/// Who a connection is before its hello.
 enum Admission {
-    /// A verified token and its id, or the local socket (no token).
     Known(Caller, Option<String>),
-    /// A standard-format token this host does not know. The hello must redeem
-    /// an invitation for it ([`crate::auth::Auth::redeem_invitation`]), else
-    /// the connection closes with [`CLOSE_TOKEN_REVOKED`].
     Redeem(String),
 }
 
@@ -1128,8 +942,6 @@ async fn connection(
     );
 }
 
-/// Serve one connection; returns why it closed, and the caller's name once
-/// the hello admitted it.
 async fn run_connection(
     ctx: Ctx,
     admission: Admission,
@@ -1159,7 +971,6 @@ async fn run_connection(
     (reason, Some(name))
 }
 
-/// Serve an admitted connection until it closes; returns why.
 #[allow(clippy::too_many_arguments)]
 async fn serve_admitted(
     ctx: Ctx,
@@ -1176,7 +987,6 @@ async fn serve_admitted(
     mut stream: Stream,
 ) -> String {
     let token_id = token_id.as_deref();
-    // Listed in `daemon.clients` until this connection ends, under the id the welcome named.
     let identity = crate::clients::Identity {
         principal: caller.name(),
         account_id: caller.account_id(),
@@ -1194,8 +1004,6 @@ async fn serve_admitted(
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
 
-    // A person's prompts name their account; a service account's (the Hub's)
-    // name none, as TS `promptAuthor` leaves them out.
     let author = match caller.account_id() {
         Some(account) => match ctx.auth.prompt_author(account).await {
             Ok(author) => author,
@@ -1281,28 +1089,19 @@ async fn serve_admitted(
         }
     };
 
-    // Tear down: end uploads and subscriptions. Calls in flight keep running (see below).
     conn.close_all();
     abort_all(&mut crate::lock(&state).subs);
     if let Some((code, why)) = closing {
-        // The revoking or evicting call may be running on this very
-        // connection (a join handshake revokes its invite token): give calls
-        // in flight a moment to answer, then say why the connection closes.
         calls.close();
         let _ = tokio::time::timeout(REVOKE_GRACE, calls.wait()).await;
         let _ = out_tx.send(Out::Close(code, why)).await;
     }
-    // Calls keep running to completion: their replies have no socket to reach, but their effects
-    // still apply, as in the TypeScript daemon. Subscriptions end with the connection (above).
     crate::lock(&state).calls.clear();
     drop(out_tx);
     let _ = writer.await;
     reason
 }
 
-/// Queue a direct reply. Replies are never dropped: a client whose socket
-/// moves no bytes for [`IDLE_TIMEOUT`] while the queue is full loses the
-/// connection.
 async fn send_reply(out: &mpsc::Sender<Out>, progress: &Progress, reply: Out) -> bool {
     tokio::select! {
         r = out.send(reply) => r.is_ok(),
@@ -1316,8 +1115,6 @@ fn abort_all(subs: &mut HashMap<u64, (AbortHandle, Option<Lease>)>) {
     }
 }
 
-/// A connection past its hello: who it is, the watch on its token, and the codec (`None` when
-/// uncompressed).
 struct Admitted {
     caller: Caller,
     token_id: Option<String>,
@@ -1326,7 +1123,6 @@ struct Admitted {
     hello: paseo_protocol::Hello,
 }
 
-/// Close before the welcome with [`CLOSE_TOKEN_REVOKED`], the code a wrong or revoked token gets.
 async fn refuse(sink: &mut Sink, reason: &'static str) {
     let _ = sink
         .send(Message::Close(Some(CloseFrame {
@@ -1336,9 +1132,6 @@ async fn refuse(sink: &mut Sink, reason: &'static str) {
         .await;
 }
 
-/// Resolve who the connection is once its hello arrived: a known token, or a redemption of the
-/// hello's invitation for the token the client presented. Then watch the token: a revoke
-/// between verify and here still cuts, because the watch is taken before the re-check.
 async fn admit(
     ctx: &Ctx,
     admission: Admission,
@@ -1391,14 +1184,11 @@ async fn admit(
             }
             w
         }
-        // A local-socket connection has no token to revoke.
         None => crate::auth::TokenWatch::none(),
     };
     Ok((caller, token_id, revoked))
 }
 
-/// Read the next hello before `deadline` and check its protocol. On failure the reply (or close
-/// frame) is already sent and the error says why.
 async fn read_hello(
     timeout: Duration,
     deadline: tokio::time::Instant,
@@ -1438,8 +1228,6 @@ async fn read_hello(
     Ok(hello)
 }
 
-/// Read `hello`, admit the connection, and answer `welcome`. On failure the reply (or close frame)
-/// is already sent and the error says why.
 async fn handshake(
     ctx: &Ctx,
     admission: Admission,
@@ -1451,9 +1239,6 @@ async fn handshake(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut hello = read_hello(timeout, deadline, sink, stream).await?;
     if hello.identify {
-        // Answered before `admit`, and the same whatever the token and invitation are, so it
-        // tells a caller nothing about either. Once per connection: a peer that sends more
-        // without reading could otherwise hold this send past the deadline.
         let msg = ServerMsg {
             identity: Some(paseo_protocol::HostIdentity {
                 host: ctx.host_id.clone(),
@@ -1499,7 +1284,6 @@ async fn handshake(
     })
 }
 
-/// A pre-welcome error reply (always text).
 async fn send_err(sink: &mut Sink, e: ApiError) {
     let msg = ServerMsg {
         err: Some(e),
@@ -1508,8 +1292,6 @@ async fn send_err(sink: &mut Sink, e: ApiError) {
     let _ = sink.send(Message::Text(json_text(&msg).into())).await;
 }
 
-/// The writer, which also pings. Ends when every sender is gone, on a write
-/// error, or after sending [`Out::Close`].
 async fn write_loop(mut sink: Sink, mut out_rx: mpsc::Receiver<Out>, codec: Option<Codec>) {
     let mut w = Writer {
         codecs: ChannelCodecs::new(codec.unwrap_or_default()),
@@ -1553,14 +1335,8 @@ enum Write {
     Close(CloseFrame),
 }
 
-/// The writer's codec state.
 struct Writer {
     codecs: ChannelCodecs,
-    /// The generation that owns each open channel. Bytes and closes from any
-    /// other generation are stale: an aborted subscription task can still
-    /// queue bytes after its `CloseChannel`, or after its channel went to a
-    /// new subscription. Encoding them would corrupt the new owner's stream
-    /// or open a zstd stream nothing frees.
     owners: HashMap<u16, u64>,
     compressed: bool,
 }
@@ -1608,19 +1384,12 @@ impl Writer {
 }
 
 enum Inbound {
-    /// Control JSON (channel 0).
     Control(Bytes),
-    /// Bytes for an open upload.
     Upload(mpsc::Sender<Bytes>, Bytes),
-    /// Not for anyone: unknown or ended channel, or over the decoder cap.
     Drop,
-    /// Protocol violation or undecodable data: close the connection.
     Close(&'static str),
 }
 
-/// Route one binary frame. Compressed frames need a negotiated codec, and a
-/// frame is only decompressed when someone takes it (control or an open
-/// upload), so a client cannot grow decoders on arbitrary channels.
 fn inbound_frame(
     dec: &mut ChannelCodecs,
     conn: &ConnHandle,
@@ -1685,8 +1454,6 @@ fn handle(
     let Some(id) = m.id else {
         return Some(bad_msg(None, "missing id".into()));
     };
-    // Hold the state lock across spawn so the task cannot finish (and remove
-    // its entry) before the entry exists, and so a reused id is caught.
     let mut st = crate::lock(state);
     if st.calls.contains_key(&id) || st.subs.contains_key(&id) {
         return Some(Out::msg(ServerMsg::err(
@@ -1695,7 +1462,6 @@ fn handle(
         )));
     }
     if m.call.is_some() && st.calls.len() >= MAX_CALLS_IN_FLIGHT {
-        // One summary line per burst (see below), not one line per refused call.
         let method = m.call.clone().unwrap_or_default();
         *st.refused.entry(method).or_default() += 1;
         return Some(Out::msg(ServerMsg::err(
@@ -1747,8 +1513,6 @@ fn handle(
             out.clone(),
             state.clone(),
         );
-        // Calls run concurrently, so fast keystrokes could reach a terminal out of order. An
-        // ordered method waits for the previous ordered call on this connection to finish.
         let order = ctx
             .registry()
             .methods
@@ -1765,7 +1529,6 @@ fn handle(
             let _done = match order {
                 Some((prev, done)) => {
                     if let Some(prev) = prev {
-                        // A dropped sender (the call ended or was cancelled) also releases us.
                         let _ = prev.await;
                     }
                     Some(done)
@@ -1793,8 +1556,6 @@ fn handle(
                 err = error,
                 "call"
             );
-            // Whoever removes the entry replies: a cancel that got here
-            // first has already sent `cancelled`.
             if crate::lock(&st2).calls.remove(&id).is_none() {
                 return;
             }
@@ -1894,8 +1655,6 @@ impl Ctx {
         host.is_none_or(|h| h.is_empty() || h == self.host_id || h == "local")
     }
 }
-
-// ---- core methods ----
 
 #[derive(Serialize, JsonSchema)]
 struct PingResult {
@@ -1999,7 +1758,6 @@ pub(crate) fn register_core(reg: &mut Registry) {
             .permission(Permission::AccessManage),
         |req, p: IssueParams| async move {
             check_token_name(&p.name)?;
-            // A client mints tokens for its own account, never a wider one.
             let issued = match req.caller.account_id() {
                 Some(account) => req.ctx.auth.issue_client_for(&p.name, account).await,
                 None => req.ctx.auth.issue_client(&p.name).await,
@@ -2044,27 +1802,19 @@ pub(crate) fn register_core(reg: &mut Registry) {
         MethodOpts::client("One-time browser login code for a new client token")
             .permission(Permission::AccessManage),
         |req, p: IssueParams| async move {
-            // Redeemed for the caller's own account, as `token.issue`.
             web_code(&req.ctx, &p.name, req.caller.account_id()).await
         },
     );
 }
 
-/// The owner's devices, the local socket and the daemon administer every
-/// token; a delegated manager only other accounts' devices, as
-/// `access.credential.revoke` allows (docs/permissions.md).
 fn acts_as_owner(caller: &Caller) -> bool {
     caller.grant_account().unwrap_or(crate::auth::OWNER_ACCOUNT) == crate::auth::OWNER_ACCOUNT
 }
 
-/// `link:` names verify as cluster peers (full authority); only the cluster
-/// crate mints them, through `Auth::issue_link`.
 fn check_token_name(name: &str) -> ApiResult<()> {
     crate::auth::check_client_name(name).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-/// A one-time code that `/login` trades for a new client token named `name`,
-/// belonging to `account` (the owner when `None`), and a cookie holding it.
 async fn web_code(ctx: &Ctx, name: &str, account: Option<&str>) -> ApiResult<WebCodeResult> {
     check_token_name(name)?;
     let code = crate::ids::secret(16);
@@ -2160,14 +1910,12 @@ mod tests {
         let mut enc = ChannelCodecs::default();
         let mut dec = ChannelCodecs::default();
 
-        // Not negotiated: any compressed frame closes the connection.
         let f = zframe(&mut ChannelCodecs::default(), CONTROL_CHANNEL, b"{}")?;
         assert!(matches!(
             inbound_frame(&mut dec, &conn, false, &f),
             Inbound::Close(_)
         ));
 
-        // Channels nobody opened are dropped without a decoder.
         for ch in 1..2000u16 {
             let f = zframe(&mut enc, ch, b"junk")?;
             assert!(matches!(
@@ -2177,7 +1925,6 @@ mod tests {
         }
         assert_eq!(dec.decoder_count(), 0);
 
-        // Control and open uploads decode.
         let f = zframe(&mut enc, CONTROL_CHANNEL, b"{}")?;
         assert!(matches!(
             inbound_frame(&mut dec, &conn, true, &f),
@@ -2195,7 +1942,6 @@ mod tests {
         }
         assert_eq!(dec.decoder_count(), MAX_DECODERS);
 
-        // Over the cap: the new upload ends instead of decoding.
         let (over, _rx) = conn.open_upload();
         let f = zframe(&mut enc, over, b"data")?;
         assert!(matches!(
@@ -2205,7 +1951,6 @@ mod tests {
         assert!(!conn.upload_open(over));
         assert_eq!(dec.decoder_count(), MAX_DECODERS);
 
-        // An aborted upload (receiver dropped) frees its decoder for the next.
         let (gone, rx) = uploads.remove(0);
         drop(rx);
         let f = zframe(&mut enc, gone, b"more")?;
@@ -2223,7 +1968,6 @@ mod tests {
         ));
         assert_eq!(dec.decoder_count(), MAX_DECODERS);
 
-        // At the cap, uploads whose receiver went away are swept first.
         let (swept, rx) = uploads.remove(0);
         drop(rx);
         let (last, _rx3) = conn.open_upload();
@@ -2248,8 +1992,6 @@ mod tests {
         }
     }
 
-    /// Direct replies come back to the read loop instead of a `try_send`
-    /// that a full queue would drop; `send_reply` waits for room.
     #[tokio::test]
     async fn direct_replies_survive_a_full_queue() -> anyhow::Result<()> {
         let ctx = ctx(Config::default())?;
@@ -2291,7 +2033,6 @@ mod tests {
         });
         assert_eq!(reply_err(missing), Some((None, code::BAD_REQUEST.into())));
 
-        // The queue is full; the reply waits for room instead of vanishing.
         let reply = Out::msg(ServerMsg::err(7, ApiError::cancelled()));
         let send = tokio::spawn({
             let out = out.clone();
@@ -2303,8 +2044,6 @@ mod tests {
         Ok(())
     }
 
-    /// A message trickling in over a slow link outlasts [`CONN_IDLE`] (500ms
-    /// here) as long as bytes keep arriving; silence after it still closes.
     #[tokio::test]
     async fn trickled_message_outlasts_idle() -> anyhow::Result<()> {
         use tokio::io::AsyncWriteExt;
@@ -2332,8 +2071,6 @@ mod tests {
         let welcome = ws.next().await.ok_or_else(|| anyhow::anyhow!("closed"))??;
         assert!(matches!(welcome, WsMsg::Text(_)));
 
-        // One masked (zero key) text frame of 4000 bytes of bad JSON, written
-        // in 20 slices 100ms apart: 2s for a message, never 500ms of silence.
         let payload = vec![b'x'; 4000];
         let mut frame = vec![0x81, 0x80 | 126];
         frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
@@ -2352,7 +2089,6 @@ mod tests {
         let m: ServerMsg = serde_json::from_str(&t)?;
         assert_eq!(m.err.map(|e| e.code), Some(code::BAD_REQUEST.into()));
 
-        // Now silent: the server closes after CONN_IDLE.
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(m)) = ws.next().await {
                 if m.is_close() {
@@ -2373,8 +2109,6 @@ mod tests {
         }
     }
 
-    /// Bytes an aborted subscription task queued after its `CloseChannel`
-    /// are dropped instead of opening an encoder nothing frees.
     #[test]
     fn writer_drops_bytes_for_a_closed_channel() {
         let mut w = writer();
@@ -2391,9 +2125,6 @@ mod tests {
         assert_eq!(w.codecs.encoder_count(), 0);
     }
 
-    /// A channel number handed to a new subscription while the old one still
-    /// has frames queued: the old frames never reach the new stream, and the
-    /// old close does not end it.
     #[test]
     fn writer_keeps_a_recycled_channel_for_its_new_owner() {
         let mut w = writer();
@@ -2410,8 +2141,6 @@ mod tests {
         let data = |l| Out::Bytes(l, Bytes::from_static(b"data"));
         assert!(matches!(w.encode(Out::OpenChannel(old)), Write::Skip));
         assert!(matches!(w.encode(data(old)), Write::Send(_)));
-        // The old subscription ended and its channel went to `new` before the
-        // old task's last frames and its close got through the queue.
         assert!(matches!(w.encode(Out::OpenChannel(new)), Write::Skip));
         assert_eq!(w.codecs.encoder_count(), 0, "fresh stream for new");
         assert!(matches!(w.encode(data(old)), Write::Skip));
@@ -2422,7 +2151,6 @@ mod tests {
         assert_eq!(w.codecs.encoder_count(), 0);
     }
 
-    /// Every lease is a new generation, even when the channel number repeats.
     #[test]
     fn open_channel_never_repeats_a_generation() {
         let mut st = ConnState::default();
@@ -2542,7 +2270,6 @@ mod tests {
 
         let lines = log.slow_calls();
         assert_eq!(lines.len(), 4, "{lines:?}");
-        // (id, queue wait, execution, connection start/peak, daemon start/peak)
         for (id, wait, execution, conn_start, conn_peak, daemon_start, daemon_peak) in [
             (1, 0, 650, 1, 2, 1, 3),
             (2, 550, 20, 1, 1, 1, 1),
@@ -2572,8 +2299,6 @@ mod tests {
         Ok(())
     }
 
-    /// A cancel that removes the call after its method returned, but before
-    /// the call task replied, is the only reply.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_racing_completion_sends_one_reply() -> anyhow::Result<()> {
         let ctx = ctx(Config::default())?;
@@ -2603,8 +2328,6 @@ mod tests {
         let call = ClientMsg::call(1, "test.gated", Value::Null);
         assert!(handle(&ctx, &caller, &conn, &state, &calls, &out, call).is_none());
 
-        // Hold the state lock so the call task stops right after its method
-        // returns, then cancel the way `handle` does.
         {
             let mut st = crate::lock(&state);
             gate.add_permits(1);

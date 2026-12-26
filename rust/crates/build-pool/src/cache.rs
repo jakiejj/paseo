@@ -1,4 +1,3 @@
-//! Only installed dependency directories are published, never a job's source or test state.
 mod npm;
 use crate::{Lease, Pool, checked, digest, output, run_child};
 use anyhow::{Context, Result, bail, ensure};
@@ -90,7 +89,6 @@ pub(crate) async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Resu
     }
 }
 
-// Bun and pnpm can install workspace links. A cache must remain relocatable.
 fn check_links(dir: &Path, root: &Path) -> Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -146,10 +144,8 @@ async fn restore(entry: &Path, root: &Path, leases: &[Lease]) -> Result<()> {
     result
 }
 
-/// In a snapshot whose inputs matched the trunk when it was last used.
 const TRUNK: &str = "trunk";
 
-/// Whether these inputs are the trunk's too, so checkouts of the trunk use the same snapshot.
 fn matches_trunk(repo: &Path, root: &Path, inputs: &[PathBuf]) -> Result<bool> {
     let Some(trunk) = crate::trunk(repo)? else {
         return Ok(false);
@@ -174,15 +170,12 @@ fn matches_trunk(repo: &Path, root: &Path, inputs: &[PathBuf]) -> Result<bool> {
     Ok(true)
 }
 
-/// Best effort: without the mark the snapshot only rotates sooner.
 fn mark_trunk(snapshot: &Path, repo: &Path, root: &Path, inputs: &[PathBuf]) {
     if matches_trunk(repo, root, inputs).unwrap_or(false) {
         let _ = fs::write(snapshot.join(TRUNK), "");
     }
 }
 
-/// Snapshots to drop when `entry` is new. The trunk's goes last: new checkouts start from it,
-/// while a branch that changes its lockfile often would otherwise fill every place.
 fn outdated(base: &Path, entry: &Path, keep: usize) -> Result<Vec<PathBuf>> {
     let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
     let mut old: Vec<_> = fs::read_dir(base)?
@@ -216,7 +209,6 @@ async fn publish(
     let tmp = tempfile::Builder::new()
         .prefix(".pending-")
         .tempdir_in(base)?;
-    // macOS cp -c can silently byte-copy across filesystems.
     #[cfg(target_os = "macos")]
     {
         let probe = tmp.path().join("probe");
@@ -250,9 +242,6 @@ fn interrupted(error: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
 }
 
-/// Environment the manager reads. Leave out what it ignores: shell profiles export
-/// `BUN_INSTALL` and `PNPM_HOME` but the daemon has neither, and a key that includes them
-/// keeps the daemon and agents from sharing an npm install.
 fn dependency_env(
     manager: &str,
     vars: impl Iterator<Item = (OsString, OsString)>,
@@ -271,9 +260,6 @@ fn dependency_env(
     env
 }
 
-/// Leave out nested projects that `npm ci` in `dir` never installs: they have their own
-/// lockfile and `dir`'s lockfile does not list them or anything inside them. Otherwise each
-/// change to one discards the saved install. A recipe names any that its scripts read.
 fn drop_separate_projects(dir: &Path, inputs: &mut Vec<PathBuf>) -> Result<()> {
     let path = dir.join("package-lock.json");
     if !path.is_file() {
@@ -316,7 +302,6 @@ fn user_configs(dir: &Path) -> Vec<PathBuf> {
     configs
 }
 
-// A read lease protects all directories in a snapshot from generation pruning.
 pub(crate) async fn reader(path: &Path) -> Result<File> {
     let file = File::options()
         .create(true)
@@ -335,7 +320,6 @@ pub(crate) async fn reader(path: &Path) -> Result<File> {
     }
 }
 
-// Only call while holding the namespace's exclusive lock.
 fn clean_pending(base: &Path) -> Result<()> {
     for item in fs::read_dir(base)? {
         let item = item?;
@@ -351,8 +335,6 @@ fn clean_pending(base: &Path) -> Result<()> {
     Ok(())
 }
 
-// Older Paseo snapshots install Git hooks unconditionally. The isolated
-// archive has no Git metadata. Keep all other lifecycle scripts intact.
 async fn install_snapshot(
     cmd: Command,
     leases: &[Lease],
@@ -497,8 +479,6 @@ impl Install {
         fs::create_dir_all(base)?;
         let lock = base.join("writer");
 
-        // Readers may clone in parallel. Drop the read lock before waiting for
-        // the writer, then check again in case another installer won the race.
         let mut guard = reader(&lock).await?;
         for exclusive in [false, true] {
             if exclusive {
@@ -613,9 +593,7 @@ mod tests {
         let keep = [
             "package-lock.json",
             "packages/app/package.json",
-            // npm ignores a lockfile inside a workspace member.
             "packages/app/package-lock.json",
-            // No lockfile of its own, so a root script may still install from it.
             "examples/plain/package.json",
             "outer/package-lock.json",
             "outer/member/package.json",
@@ -658,7 +636,6 @@ mod tests {
         drop(first);
         assert!(crate::pool::lock(&path)?.is_none());
         drop(second);
-        // A child that another test is starting can hold a copy of the lock until its exec.
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             crate::pool::lock_wait(&path),

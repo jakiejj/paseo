@@ -1,10 +1,3 @@
-//! Harness for the daemon benchmarks: a real `paseo daemon run` process on a
-//! temp `PASEO_RS_HOME` and a random port, `/proc` sampling for its CPU and
-//! RSS, a raw WebSocket connection (for runs without zstd and for consumers
-//! that stop reading the socket), and percentile helpers.
-//!
-//! The scenarios live in `src/bin/paseo-bench.rs`.
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -23,8 +16,6 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-
-// ---------------------------------------------------------------- daemon
 
 pub struct Daemon {
     pub home: PathBuf,
@@ -101,7 +92,6 @@ impl Daemon {
         std::fs::write(repo.join("README.md"), "bench\n")?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-qm", "init"])?;
-        // The daemon opens a git repository only once jj is colocated in it.
         jj(&repo, &["git", "init", "--colocate"])?;
         jj(&repo, &["config", "set", "--repo", "user.name", "bench"])?;
         jj(
@@ -109,7 +99,6 @@ impl Daemon {
             &["config", "set", "--repo", "user.email", "bench@example.com"],
         )?;
 
-        // No daemon yet, so this writes the token to the database directly.
         let out = Command::new(&o.paseo)
             .args(["token", "issue", "--name", "bench"])
             .env("PASEO_RS_HOME", &home)
@@ -181,7 +170,6 @@ impl Daemon {
         self.home.join("paseo.db")
     }
 
-    /// Opens the repo as a project; returns the Main workspace id.
     pub async fn workspace(&self, c: &Client) -> anyhow::Result<String> {
         let r = c
             .call("project.open", json!({ "path": self.repo }), None)
@@ -210,12 +198,9 @@ impl Drop for Daemon {
     }
 }
 
-// ---------------------------------------------------------------- /proc
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcSample {
     pub at: Option<Instant>,
-    /// utime + stime in clock ticks.
     pub cpu_ticks: u64,
     pub rss_kb: u64,
     pub hwm_kb: u64,
@@ -223,7 +208,6 @@ pub struct ProcSample {
 }
 
 fn clk_tck() -> u64 {
-    // sysconf(_SC_CLK_TCK) is 100 on every Linux we run on.
     100
 }
 
@@ -241,7 +225,6 @@ impl ProcSample {
             && let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r)
         {
             let f: Vec<&str> = rest.split_whitespace().collect();
-            // Fields after ")" start at field 3 (state); utime=14, stime=15.
             let ut: u64 = f.get(11).and_then(|v| v.parse().ok()).unwrap_or(0);
             let st: u64 = f.get(12).and_then(|v| v.parse().ok()).unwrap_or(0);
             s.cpu_ticks = ut + st;
@@ -266,7 +249,6 @@ impl ProcSample {
         s
     }
 
-    /// Without `/proc` (macOS): CPU time and RSS from `ps`, threads from `ps -M`.
     fn read_ps(&mut self, pid: u32) {
         let ps = |args: &[&str]| {
             Command::new("ps")
@@ -280,7 +262,6 @@ impl ProcSample {
         let mut fields = out.split_whitespace();
         self.rss_kb = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
         self.hwm_kb = self.rss_kb;
-        // `[[hours:]minutes:]seconds.hundredths`
         let seconds = fields
             .next()
             .unwrap_or("0")
@@ -292,7 +273,6 @@ impl ProcSample {
         self.threads = ps(&["-M", "-p"]).lines().count().saturating_sub(1) as u64;
     }
 
-    /// CPU use between two samples, in percent of one core.
     pub fn cpu_pct_since(&self, earlier: &ProcSample) -> f64 {
         let (Some(a), Some(b)) = (earlier.at, self.at) else {
             return 0.0;
@@ -305,7 +285,6 @@ impl ProcSample {
     }
 }
 
-/// Samples a pid every `every` until stopped; keeps the peak RSS seen.
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<(u64, Vec<ProcSample>)>>,
@@ -335,7 +314,6 @@ impl Sampler {
         }
     }
 
-    /// `(avg cpu %, peak rss kB, end sample)`.
     pub fn finish(mut self, pid: u32) -> (f64, u64, ProcSample) {
         self.stop.store(true, Ordering::SeqCst);
         let (peak, _) = self
@@ -348,24 +326,16 @@ impl Sampler {
     }
 }
 
-// ---------------------------------------------------------------- raw connection
-
-/// What a raw connection hands back.
 #[derive(Debug)]
 pub enum RawEvent {
     Msg(Box<ServerMsg>),
     Bytes(u16, Bytes),
 }
 
-/// A minimal protocol client over tokio-tungstenite with the codec chosen by
-/// the caller. `paseo_core::client::Client` always offers zstd; this one can
-/// turn it off. With `read = false` it never reads the socket after `welcome`
-/// (a stalled consumer: TCP backpressure reaches the daemon's writer).
 pub struct RawConn {
     pub tx: mpsc::UnboundedSender<ClientMsg>,
     pub rx: mpsc::UnboundedReceiver<RawEvent>,
     pub compressed: bool,
-    /// Wire bytes received (after framing, before decompression).
     pub wire_bytes: Arc<std::sync::atomic::AtomicU64>,
     stop_reading: Arc<AtomicBool>,
 }
@@ -439,7 +409,6 @@ impl RawConn {
             let mut dec = ChannelCodecs::default();
             loop {
                 if stop2.load(Ordering::SeqCst) {
-                    // Hold the stream without reading: the socket fills up.
                     tokio::time::sleep(Duration::from_secs(3600)).await;
                     continue;
                 }
@@ -489,7 +458,6 @@ impl RawConn {
         })
     }
 
-    /// Stop reading the socket (after messages already in flight).
     pub fn stall(&self) {
         self.stop_reading.store(true, Ordering::SeqCst);
     }
@@ -500,7 +468,6 @@ impl RawConn {
             .map_err(|_| anyhow::anyhow!("raw conn closed"))
     }
 
-    /// Call and wait for the answer, passing other events to `other`.
     pub async fn call(
         &mut self,
         id: u64,
@@ -518,8 +485,6 @@ impl RawConn {
         }
     }
 }
-
-// ---------------------------------------------------------------- stats
 
 #[derive(Debug, Clone, Default)]
 pub struct Lat {

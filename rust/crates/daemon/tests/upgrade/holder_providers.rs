@@ -1,24 +1,3 @@
-//! Holder qualification of a provider route, run the same for each route:
-//! the provider's own code (a plugin's launch and transforms, or the plain
-//! ACP adapter) in the agent session holder, with the scripted ACP agent
-//! (`fake_acp`) in place of the provider's CLI.
-//!
-//! 1. A legacy daemon creates the agent and runs a turn.
-//! 2. The cutover deploy admits the agent: the holder carries the provider.
-//! 3. A turn in the holder loads the same provider session.
-//! 4. A deploy while the turn waits on its approval, with a prompt queued:
-//!    the same holder and provider process keep the turn, the approval is
-//!    answered once, and the queue runs.
-//! 5. The front is killed while a turn waits on its approval; the next
-//!    daemon finds the turn and cancels it.
-//! 6. A deploy of another build replaces the idle holder (a refresh); the
-//!    next turn loads the same session.
-//! 7. The daemon and the holder stop, the daemon starts again, and the next
-//!    turn loads the same session.
-//!
-//! One provider session throughout, and every prompt reaches the provider
-//! once, in order.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -41,18 +20,10 @@ const KILLED: &str = "needs permission when the front dies";
 const REFRESHED: &str = "after the holder refresh";
 const RESTARTED: &str = "after the restart";
 
-/// Qualify `provider`, one of the routes [`config`] configures.
 pub async fn qualifies(provider: &'static str) -> anyhow::Result<()> {
     isolated(move |home| Box::pin(async move { run(&home, provider).await })).await
 }
 
-/// The home's config: every route under qualification runs the scripted
-/// ACP agent with its own log (`acp-<provider>.log`), through the provider's
-/// own code. `antigravity`: the Antigravity plugin (`agy acp`, which replays
-/// a loaded session after its reply, as agy does). `codex`: the built-in
-/// Codex provider on its default ACP adapter (`codex-acp`). `custom`: a
-/// provider only the config declares, on the plain ACP adapter. `extra` is
-/// appended (`[holder]`).
 fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let route = |id: &str, more: &str| {
@@ -83,7 +54,6 @@ fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the fake agent received, in order.
 fn received(home: &Path, provider: &str) -> anyhow::Result<Vec<Value>> {
     let text = std::fs::read_to_string(home.join(format!("acp-{provider}.log")))?;
     Ok(text
@@ -96,7 +66,6 @@ fn method_count(calls: &[Value], method: &str) -> usize {
     calls.iter().filter(|c| c["method"] == method).count()
 }
 
-/// The text of each `session/prompt`, in order.
 fn prompts(calls: &[Value]) -> Vec<String> {
     calls
         .iter()
@@ -105,8 +74,6 @@ fn prompts(calls: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Prompt `id` with `text`, a turn that waits on its approval, and wait
-/// until it does.
 async fn block(client: &Client, id: &str, text: &str, op: &str) -> anyhow::Result<Value> {
     prompt(client, id, text, op).await?;
     tokio::time::timeout(TIMEOUT, async {
@@ -127,7 +94,6 @@ async fn block(client: &Client, id: &str, text: &str, op: &str) -> anyhow::Resul
     Ok(pending)
 }
 
-/// After a turn ends: the agent is idle in session `session`.
 async fn same_session(client: &Client, id: &str, session: &str) -> anyhow::Result<Agent> {
     let agent = idle(client, id).await?;
     ensure!(
@@ -137,8 +103,6 @@ async fn same_session(client: &Client, id: &str, session: &str) -> anyhow::Resul
     Ok(agent)
 }
 
-/// Signal the daemon that serves the home, and wait until it no longer
-/// holds the home's pid file.
 async fn stop_front(home: &Path, how: &str) -> anyhow::Result<()> {
     let front = owner(home).context("no daemon")?;
     signal(front, how)?;
@@ -151,8 +115,6 @@ async fn stop_front(home: &Path, how: &str) -> anyhow::Result<()> {
     .with_context(|| format!("the daemon outlived {how}"))
 }
 
-/// Start a daemon on the home, as its service manager would, logging to
-/// `<name>.out` and `<name>.err`, and connect once it serves.
 async fn start_front(bin: &Path, home: &Path, name: &str) -> anyhow::Result<Client> {
     let mut child = cli(bin, home, &["daemon", "run"])
         .stdout(std::fs::File::create(home.join(format!("{name}.out")))?)
@@ -187,8 +149,6 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     let bin = home.join("bin/paseo");
     std::fs::copy(&build, &bin)?;
 
-    // 1. The legacy daemon runs the agent, in an attended mode: Antigravity's
-    // default, full access, approves without asking.
     cli(&bin, home, &["daemon", "run"])
         .stdout(std::fs::File::create(home.join("daemon.out"))?)
         .stderr(std::fs::File::create(home.join("daemon.err"))?)
@@ -215,7 +175,6 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
         .context("no provider session")?;
     client.shutdown().await;
 
-    // 2. The cutover deploy carries the agent to the holder.
     config(home, port, ENABLED)?;
     let (attempt, passed) = deploy(&bin, home, &build, "cutover", &["--skip-preflight"]).await?;
     ensure!(
@@ -226,14 +185,12 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     let holder = holder_pid(home)?;
     ensure!(alive(holder));
 
-    // 3. The holder loads the session for the next turn.
     let client = local(home).await?;
     prompt(&client, &id, CUTOVER, "cutover").await?;
     same_session(&client, &id, &session).await?;
     let loads = method_count(&received(home, provider)?, "session/load");
     ensure!(loads >= 1, "the holder did not load the session");
 
-    // 4. A deploy while the turn waits on its approval, a prompt queued.
     let pending = block(&client, &id, BLOCKED, "blocked").await?;
     let queued = json!({"id": id, "text": QUEUED, "op": "queued"});
     let accepted = client.call("agent.prompt", queued.clone(), None).await?;
@@ -282,7 +239,6 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     );
     same_session(&client, &id, &session).await?;
 
-    // 5. The front dies while a turn waits on its approval.
     let pending = block(&client, &id, KILLED, "killed").await?;
     client.shutdown().await;
     stop_front(home, "-KILL").await?;
@@ -302,7 +258,6 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     ensure!(none.as_array().is_some_and(Vec::is_empty), "{none}");
     client.shutdown().await;
 
-    // 6. Another build replaces the idle holder.
     let next = built(home, protocol, "qualify-refresh")?;
     let (attempt, passed) = deploy(&bin, home, &next, "refresh", &[]).await?;
     let records = outcome(home, &attempt);
@@ -318,7 +273,6 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     same_session(&client, &id, &session).await?;
     client.shutdown().await;
 
-    // 7. The daemon and the holder stop; the next daemon starts a holder.
     stop_front(home, "-TERM").await?;
     let stopped = cli(&bin, home, &["daemon", "holder-stop"]).output().await?;
     ensure!(stopped.status.success(), "holder-stop: {stopped:?}");

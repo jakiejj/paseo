@@ -1,6 +1,3 @@
-//! `forge_change_request_watches`: the watch records, one row each, in
-//! the daemon's database.
-
 use std::collections::HashMap;
 
 use async_trait::async_trait;
@@ -9,9 +6,6 @@ use rusqlite::params;
 
 use super::{Record, WatchStore};
 
-/// The session holder reads the same committed groups as the in-process
-/// runtime. Reading the poller's state would race startup recovery and could
-/// deadlock when a poll queues an agent message while holding its state lock.
 pub enum WaitSource {
     Local(paseo_core::db::Db),
     Host(std::path::PathBuf),
@@ -21,8 +15,6 @@ pub enum WaitSource {
 impl paseo_core::agent_api::ChangeRequestWaits for WaitSource {
     async fn counts(&self) -> anyhow::Result<HashMap<String, usize>> {
         fn read(c: &rusqlite::Connection) -> anyhow::Result<HashMap<String, usize>> {
-            // Only groups with a registered source are restored. A pending
-            // digest can outlive the last watcher on a closed pull request.
             let mut q = c.prepare(
                 "SELECT json_extract(w.value, '$.agent_id'), count(DISTINCT g.url)
                  FROM forge_change_request_watches g, json_each(g.record, '$.watchers') w

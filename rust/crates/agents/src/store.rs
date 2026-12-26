@@ -1,5 +1,3 @@
-//! SQLite tables `agents` and `timeline_items` (D3).
-
 pub mod cutover;
 #[cfg(test)]
 mod cutover_fixture;
@@ -12,15 +10,9 @@ use paseo_protocol::types::{Agent, TimelineItem, TimelineKind, ToolPolicy};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-/// This crate's tables (W2): `agents`, `timeline_items`, `prompt_ops`,
-/// `timeline_fts`, `provider_profiles`, `external_sessions`, `agent_seeds`,
-/// `agent_processes`, `npx_bins`, `provider_cache`, `agent_commands`,
-/// `daemon_preferences`, `agent_subscriptions`. Append steps; never edit
-/// a released one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "agents",
     steps: &[
-        // 1: the v3.0 baseline.
         baseline,
         durable_prompt_queue,
         agent_instructions,
@@ -82,14 +74,11 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
         "CREATE UNIQUE INDEX IF NOT EXISTS agents_create_op ON agents(create_op);
          CREATE INDEX IF NOT EXISTS timeline_items_rev ON timeline_items(agent_id, rev);",
     )?;
-    // V12: timeline search, provider profiles, external session offsets.
     crate::search::init_schema(c)?;
     crate::profiles::init_schema(c)?;
     crate::external_sessions::init_schema(c)?;
     crate::seed::init_schema(c)?;
     paseo_provider::procs::init_schema(c)?;
-    // The `npx_bins` table outlived its only reader; kept so existing and fresh
-    // databases share one schema history.
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS npx_bins (spec TEXT PRIMARY KEY, json TEXT NOT NULL);",
     )?;
@@ -111,7 +100,6 @@ fn agent_commands(c: &Connection) -> anyhow::Result<()> {
     crate::commands::init_schema(c)
 }
 
-/// A rewind's record: what undo needs to put the conversation back.
 fn rewind_undo(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "ALTER TABLE timeline_retirements ADD COLUMN prior_session_id TEXT;
@@ -124,8 +112,6 @@ fn rewind_undo(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Rewind retirements: a row a rewind retired keeps its place and carries the
-/// retirement's id in `retired_by`; the conversation reads only active rows.
 fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "ALTER TABLE timeline_items ADD COLUMN retired_by INTEGER;
@@ -141,21 +127,16 @@ fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Provider-opaque metadata an adapter reported for resuming its session (`paseo_resume_metadata`).
 fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN resume_metadata TEXT;")?;
     Ok(())
 }
 
-// Provider descriptors come from the live roster or transcript. Only the
-// user's archive decisions belong to Paseo, with the parent row's lifetime.
 fn subagent_archives(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN subagent_archives TEXT NOT NULL DEFAULT '{}';")?;
     Ok(())
 }
 
-/// Covers `LIST_AGENTS`. An agent's row also holds its config options (15 KB and more), so reading
-/// a few hundred agents out of the table takes most of a second when they are not in memory.
 fn agent_list_index(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE INDEX agents_list ON agents(created_at, workspace_id, archived, json);",
@@ -171,14 +152,11 @@ fn agent_accounts(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent's tool policy (`agent.create`'s `tool_policy`), as JSON; `NULL` without one.
 fn agent_tool_policy(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN tool_policy TEXT;")?;
     Ok(())
 }
 
-/// The tool policy stored with agent `id` ([`agent_tool_policy`]); `None` for an agent without
-/// one or no such agent.
 pub async fn agent_tool_policy_of(ctx: &Ctx, id: &str) -> ApiResult<Option<ToolPolicy>> {
     let id = id.to_string();
     let json: Option<Option<String>> = ctx
@@ -198,7 +176,6 @@ pub async fn agent_tool_policy_of(ctx: &Ctx, id: &str) -> ApiResult<Option<ToolP
         .transpose()
 }
 
-/// The account an agent acts for ([`agent_accounts`]).
 pub async fn agent_account(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
     let id = id.to_string();
     let account: Option<Option<String>> = ctx
@@ -216,7 +193,6 @@ pub async fn agent_account(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
     Ok(account.flatten())
 }
 
-/// The agents `account_id` started ([`agent_accounts`]).
 pub async fn agents_of_account(
     ctx: &Ctx,
     account_id: &str,
@@ -232,8 +208,6 @@ pub async fn agents_of_account(
         .map_err(internal)
 }
 
-/// Backfill `last_turn_at` from each agent's newest turn row that a rewind did not retire, so
-/// Recent has history to read before the agent runs another turn. Agents with none stay null.
 fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "UPDATE agents SET json = json_set(json, '$.last_turn_at', (
@@ -248,9 +222,6 @@ fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Save an agent's prompt queue, with the receipt of the `op` that queued
-/// a prompt in the same transaction.
-/// Write an agent's saved prompt queue (JSON).
 pub(crate) fn set_queue(c: &Connection, id: &str, queue: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         c.execute(
@@ -262,7 +233,6 @@ pub(crate) fn set_queue(c: &Connection, id: &str, queue: &str) -> anyhow::Result
     Ok(())
 }
 
-/// Whether the timeline shows the user message of prompt `prompt`.
 pub(crate) async fn user_message_shown(ctx: &Ctx, agent_id: &str, prompt: &str) -> ApiResult<bool> {
     let (agent_id, prompt) = (agent_id.to_string(), prompt.to_string());
     ctx.db
@@ -313,7 +283,6 @@ fn enum_str<T: serde::Serialize>(v: T) -> String {
         .unwrap_or_default()
 }
 
-/// Upsert an agent row (inside a [`paseo_core::ChangeTx`] or a plain connection).
 pub fn save_agent(c: &Connection, a: &Agent, auto_title: bool) -> anyhow::Result<()> {
     let json = serde_json::to_string(a)?;
     c.execute(
@@ -325,7 +294,6 @@ pub fn save_agent(c: &Connection, a: &Agent, auto_title: bool) -> anyhow::Result
     Ok(())
 }
 
-/// Record `agent.create`'s idempotency key on a new agent's row.
 pub fn set_create_op(c: &Connection, id: &str, op: &str) -> anyhow::Result<()> {
     c.execute(
         "UPDATE agents SET create_op=?2 WHERE id=?1",
@@ -334,7 +302,6 @@ pub fn set_create_op(c: &Connection, id: &str, op: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agent an earlier `agent.create` with this `op` made.
 pub async fn agent_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Agent>> {
     let op = op.to_string();
     let row: Option<String> = ctx
@@ -353,11 +320,8 @@ pub async fn agent_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Agent>> {
         .transpose()
 }
 
-/// How long a prompt `op` is remembered: long enough for any reconnect retry.
 const PROMPT_OP_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
 
-/// The receipt an earlier `agent.prompt` with this `op` saved
-/// ([`super::runtime::PromptReceipt`]).
 pub async fn prompt_op(ctx: &Ctx, agent_id: &str, op: &str) -> ApiResult<Option<Value>> {
     let (agent_id, op) = (agent_id.to_string(), op.to_string());
     let row: Option<String> = ctx
@@ -376,8 +340,6 @@ pub async fn prompt_op(ctx: &Ctx, agent_id: &str, op: &str) -> ApiResult<Option<
         .transpose()
 }
 
-/// Record `agent.prompt`'s `op` and its receipt; drops ones past the TTL.
-/// Callers write it in the transaction that admits the prompt.
 pub(crate) fn write_prompt_op(
     c: &Connection,
     agent_id: &str,
@@ -396,14 +358,12 @@ pub(crate) fn write_prompt_op(
     Ok(())
 }
 
-/// Session config options by option id or category: `thought_level` → `high`.
 pub type Options = BTreeMap<String, String>;
 
 pub struct Loaded {
     pub agent: Agent,
     pub auto_title: bool,
     pub options: Options,
-    /// The adapter's last `configOptions` (`null` before any session).
     pub config_options: Value,
     pub prompt_queue: String,
     pub system_prompt: Option<String>,
@@ -466,8 +426,6 @@ pub async fn save_config_options(ctx: &Ctx, id: &str, opts: &Value) -> ApiResult
         .map_err(internal)
 }
 
-/// What an adapter reported for resuming one of its sessions. The record names the provider
-/// and session it belongs to, so a later session never resumes with another's metadata.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResumeMetadata {
     pub provider: String,
@@ -492,8 +450,6 @@ pub async fn save_resume_metadata(ctx: &Ctx, id: &str, meta: &ResumeMetadata) ->
         .map_err(internal)
 }
 
-/// Provider switches retain the outgoing session on the system item, including
-/// switches made before native archive synchronization was available.
 pub(crate) async fn previous_sessions(ctx: &Ctx, id: &str) -> ApiResult<Vec<(String, String)>> {
     let id = id.to_owned();
     ctx.db
@@ -513,7 +469,6 @@ pub(crate) async fn previous_sessions(ctx: &Ctx, id: &str) -> ApiResult<Vec<(Str
         .map_err(internal)
 }
 
-/// The metadata to resume `session_id` of `provider` with, if the adapter reported any for it.
 pub async fn resume_metadata_for(
     ctx: &Ctx,
     id: &str,
@@ -557,7 +512,6 @@ pub async fn save_options(ctx: &Ctx, id: &str, options: &Options) -> ApiResult<(
         .map_err(internal)
 }
 
-/// Read cold session options in the same query as the directory, without loading runtimes.
 pub async fn directory(ctx: &Ctx) -> ApiResult<Vec<(Agent, Value)>> {
     ctx.db
         .call(|c| {
@@ -597,7 +551,6 @@ pub async fn list_agents(
         .collect()
 }
 
-/// Agents left mid-turn or with queued prompts from a previous daemon run.
 pub async fn recovery_candidates(ctx: &Ctx) -> ApiResult<Vec<(Agent, bool)>> {
     let rows: Vec<(String, bool)> = ctx
         .db
@@ -620,7 +573,6 @@ pub async fn recovery_candidates(ctx: &Ctx) -> ApiResult<Vec<(Agent, bool)>> {
         .collect()
 }
 
-/// Agents with a permission request still open in their timeline.
 pub async fn open_permission_agents(ctx: &Ctx) -> ApiResult<Vec<String>> {
     let kind = enum_str(TimelineKind::Permission);
     ctx.db
@@ -646,7 +598,6 @@ pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Saves items with the `rev` they carry (0 without one).
 pub fn save_items(c: &Connection, rows: &[TimelineItem]) -> anyhow::Result<()> {
     for i in rows {
         c.execute(
@@ -658,7 +609,6 @@ pub fn save_items(c: &Connection, rows: &[TimelineItem]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Live (unarchived) agents whose `parent` is `parent_ref` (`<host>/<agent id>`).
 pub async fn children(ctx: &Ctx, parent_ref: &str) -> ApiResult<Vec<Agent>> {
     let parent_ref = parent_ref.to_string();
     let rows: Vec<String> = ctx
@@ -677,7 +627,6 @@ pub async fn children(ctx: &Ctx, parent_ref: &str) -> ApiResult<Vec<Agent>> {
         .collect()
 }
 
-/// `(id, workspace_id, parent)` of every agent, for the scope rule.
 pub async fn lineage(ctx: &Ctx) -> ApiResult<Vec<(String, String, Option<String>)>> {
     ctx.db
         .call(|c| {
@@ -713,30 +662,24 @@ pub(crate) struct TimelinePage {
     pub has_more: bool,
 }
 
-/// Which items [`items`] returns, oldest first in every case.
 #[derive(Debug, Clone, Copy)]
 pub enum Page {
-    /// Items with `index > after` (all with `None`), up to `limit`.
     After(Option<u64>, Option<u64>),
-    /// The last `limit` items with `index < before`. Only page requests need `has_more`.
     Before {
         before: Option<u64>,
         limit: u64,
         probe: bool,
     },
-    /// Items whose `rev` is larger.
     SinceRev(u64),
 }
 
 const COLS: &str =
     "SELECT id, agent_id, idx, kind, data, done, created_at, rev FROM timeline_items";
 
-/// A page bound as SQLite's signed integer: past `i64::MAX` is past every row.
 fn sql_int(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-/// Items with their `rev` set.
 pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<TimelineItem>> {
     Ok(read_page(ctx, agent_id, page).await?.items)
 }
@@ -766,7 +709,6 @@ pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Timel
                     let mut rows = s.query(params![agent_id, before, sql_int(n)])?;
                     let mut v = Vec::new();
                     while let Some(row) = rows.next()? {
-                        // Keep the probe in this snapshot but leave its JSON for the next page.
                         if v.len() as u64 == limit {
                             has_more = true;
                             break;
@@ -806,7 +748,6 @@ pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Timel
     Ok(TimelinePage { items, has_more })
 }
 
-/// One item of an agent's timeline by id, with its `rev`.
 pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<TimelineItem>> {
     let (agent_id, item_id) = (agent_id.to_string(), item_id.to_string());
     let row = ctx
@@ -835,30 +776,23 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
     .transpose()
 }
 
-/// What a rewind retired: the item ids that left the conversation, oldest first,
-/// and when the oldest was made.
 #[derive(Debug, Clone, Default)]
 pub struct Retired {
-    /// The `timeline_retirements` row.
     pub id: i64,
     pub items: Vec<String>,
     pub first_created_at: Option<i64>,
 }
 
-/// A rewind's record: what undo puts back.
 #[derive(Debug, Clone)]
 pub struct RewindRecord {
     pub id: i64,
     pub items: Vec<String>,
-    /// The provider session the rewind started from (still on disk, untouched).
     pub prior_session: Option<String>,
     pub marker_id: String,
     pub marker_rev: u64,
     pub children: Vec<String>,
 }
 
-/// Record the provider session a rewind started from, whether the provider forked natively,
-/// and the marker row the rewind left.
 pub async fn note_rewind(
     ctx: &Ctx,
     retirement: i64,
@@ -894,7 +828,6 @@ pub async fn note_children(ctx: &Ctx, retirement: i64, children: &[String]) -> A
         .map_err(internal)
 }
 
-/// The agent's latest rewind, while it can still be undone (`None` once undone).
 pub async fn latest_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<RewindRecord>> {
     let agent_id = agent_id.to_string();
     let row = ctx
@@ -937,7 +870,6 @@ pub async fn latest_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<Rewind
     }))
 }
 
-/// Whether a row newer than `rev` is still in the conversation.
 pub async fn active_after(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult<bool> {
     let (id, rev) = (agent_id.to_string(), sql_int(rev));
     ctx.db
@@ -952,8 +884,6 @@ pub async fn active_after(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult<bool
         .map_err(internal)
 }
 
-/// Undo a rewind in the store: its retired rows are active again, its marker row is retired,
-/// and the retirements are announced (the rows' upserts follow from the runtime).
 pub async fn undo_retirement(ctx: &Ctx, agent_id: &str, rw: &RewindRecord) -> ApiResult<()> {
     let (agent_id, rid, marker) = (agent_id.to_string(), rw.id, rw.marker_id.clone());
     let now = paseo_core::ids::now_ms();
@@ -982,7 +912,6 @@ pub async fn undo_retirement(ctx: &Ctx, agent_id: &str, rw: &RewindRecord) -> Ap
         .map_err(internal)
 }
 
-/// Whether an active row of `agent_id` sits at or before `rev`.
 pub async fn kept_at_or_before(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult<bool> {
     let (id, rev) = (agent_id.to_string(), sql_int(rev));
     ctx.db
@@ -997,10 +926,6 @@ pub async fn kept_at_or_before(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult
         .map_err(internal)
 }
 
-/// Retire the active rows of `agent_id` above `after_rev`. They leave the
-/// timeline and stay stored under a `timeline_retirements` row; each one is
-/// announced as a `remove` on `agent.timeline`. Refused (`bad_request`) when no
-/// active row sits at or before `after_rev`.
 pub async fn retire_after(ctx: &Ctx, agent_id: &str, after_rev: u64) -> ApiResult<Retired> {
     let (id, after) = (agent_id.to_string(), sql_int(after_rev));
     if !kept_at_or_before(ctx, agent_id, after_rev).await? {
@@ -1045,7 +970,6 @@ pub async fn retire_after(ctx: &Ctx, agent_id: &str, after_rev: u64) -> ApiResul
         .map_err(internal)
 }
 
-/// `(next index, last rev)` of an agent's timeline.
 pub async fn positions(ctx: &Ctx, agent_id: &str) -> ApiResult<(u64, u64)> {
     let agent_id = agent_id.to_string();
     let (n, rev): (i64, i64) = ctx
@@ -1062,16 +986,12 @@ pub async fn positions(ctx: &Ctx, agent_id: &str) -> ApiResult<(u64, u64)> {
     Ok((n as u64, rev as u64))
 }
 
-/// Items still marked streaming (after a crash), closed as they are. The
-/// caller writes them.
 pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<TimelineItem>> {
     Ok(items(ctx, agent_id, Page::After(None, None))
         .await?
         .into_iter()
         .filter(|i| !i.done)
         .map(|mut item| {
-            // The request belonged to the old provider connection. Keep its
-            // history, but record that it can no longer receive an answer.
             if item.kind == TimelineKind::Permission && item.data["answer"].is_null() {
                 item.data["answer"] = serde_json::json!("cancelled");
             }
@@ -1136,10 +1056,8 @@ mod tests {
             let v: Value = serde_json::from_str(&json)?;
             Ok(v.get("last_turn_at").and_then(Value::as_i64))
         };
-        // Newest turn row, not the newest item: an assistant message after the turn is not a turn.
         assert_eq!(stamp("ran")?, Some(250));
         assert_eq!(stamp("idle")?, None);
-        // An existing stamp is kept.
         assert_eq!(stamp("stamped")?, Some(5));
         Ok(())
     }

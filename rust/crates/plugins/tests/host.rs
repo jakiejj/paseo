@@ -1,5 +1,3 @@
-//! External plugin host against the real `paseo-fake-plugin` process.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -46,7 +44,6 @@ fn fetch_params() -> Value {
     json!({"source": "fake-usage", "scope": scope(), "input": {"key": "a"}})
 }
 
-/// Wait until `needle` appears `times` times in the file.
 async fn wait_for_n(path: &Path, needle: &str, times: usize) -> anyhow::Result<String> {
     for _ in 0..100 {
         let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -86,7 +83,6 @@ async fn starts_lazily_answers_and_logs_stderr() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(accounts[0]["key"], "a");
-    // A plugin error is a call error, not a failure of the plugin.
     let err = ext.call("nope", json!({})).await;
     assert!(
         matches!(err, Err(CallError::Rpc { code: -32601, .. })),
@@ -117,7 +113,6 @@ async fn call_timeout_fails_then_restarts_after_backoff() -> anyhow::Result<()> 
     let err = ext.call("usage.fetch", fetch_params()).await;
     assert!(matches!(err, Err(CallError::Timeout(_))), "{err:?}");
     assert!(matches!(ext.status(), Status::Failed(ref r) if r.contains("timed out")));
-    // Within the backoff the plugin is not restarted.
     let err = ext
         .call(
             "usage.discover",
@@ -129,7 +124,6 @@ async fn call_timeout_fails_then_restarts_after_backoff() -> anyhow::Result<()> 
         "{err:?}"
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
-    // After it, a new process answers.
     let accounts = ext
         .call(
             "usage.discover",
@@ -157,7 +151,6 @@ async fn crash_fails_pending_calls_and_restarts() -> anyhow::Result<()> {
     std::fs::write(&crash, "")?;
     let err = ext.call("usage.fetch", fetch_params()).await;
     assert!(matches!(err, Err(CallError::Exited(_))), "{err:?}");
-    // The reader records the exit right after failing the call.
     for _ in 0..50 {
         if matches!(ext.status(), Status::Failed(_)) {
             break;

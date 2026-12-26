@@ -1,7 +1,3 @@
-//! GitHub pull requests for change-request watches, read through
-//! `gh api graphql` (TS `github-change-requests.ts`). GitHub Enterprise hosts
-//! go through `--hostname`, so gh uses that host's login.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -16,9 +12,7 @@ use super::source::{
 use crate::gh::{self, GhRunner};
 
 const PAGE_SIZE: usize = 100;
-/// GitHub charges GraphQL points for requested nested connections, even on quiet PRs.
 const REVIEW_THREAD_PAGE_SIZE: usize = 20;
-/// Pages followed per connection before a read gives up.
 const MAX_PAGES: usize = 50;
 const CHECK_FIELDS: &str = "__typename \
     ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt \
@@ -26,20 +20,14 @@ const CHECK_FIELDS: &str = "__typename \
     ... on StatusContext { id context state targetUrl createdAt }";
 const REVIEW_FIELDS: &str = "id url submittedAt lastEditedAt";
 const INLINE_FIELDS: &str = "id url publishedAt lastEditedAt";
-/// Merge queue checks run on a queue branch, so their failures never reach the
-/// head commit's rollup. A removal is the only signal; a poll never sees more
-/// than a few new ones.
 const MERGE_QUEUE_REMOVALS: &str = "timelineItems(last: 10, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { \
     nodes { ... on RemovedFromMergeQueueEvent { id reason } } }";
 
 pub struct GitHubSource {
     gh: Arc<dyn GhRunner>,
-    /// Hosts whose GraphQL schema has no merge queue (older GitHub Enterprise).
     no_merge_queue: Mutex<HashSet<String>>,
 }
 
-/// `https://<host>/<owner>/<repo>/pull/<n>`, lowercased, without a query,
-/// fragment or trailing slash.
 pub fn resolve(input: &str) -> Option<String> {
     let input = input.trim();
     let host = url_host(input)?;
@@ -128,8 +116,6 @@ fn check_state(status: Option<&str>) -> CheckState {
     match status {
         Some("SUCCESS") => CheckState::Passed,
         Some("EXPECTED" | "PENDING") => CheckState::Pending,
-        // GitHub counts a cancelled run as failing, and GitHub Actions reports a
-        // job that exceeded its timeout as cancelled.
         Some(
             "FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "CANCELLED",
         ) => CheckState::Failed,
@@ -143,8 +129,6 @@ fn http_url(v: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A check and how recent its run is: the newest run of a name is the one
-/// GitHub requires to pass.
 fn check(node: &Value) -> Option<(i64, CheckItem)> {
     let timestamp = |v: &Value| {
         v.as_str()
@@ -207,7 +191,6 @@ fn nodes(connection: &Value) -> &[Value] {
     connection["nodes"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// The next cursor of a connection with more pages.
 fn next_cursor(connection: &Value) -> ApiResult<Option<String>> {
     if connection["pageInfo"]["hasNextPage"] != true {
         return Ok(None);
@@ -226,7 +209,6 @@ impl GitHubSource {
         }
     }
 
-    /// `query { <selection> }` on `host`; the `data` object.
     async fn query(&self, host: &str, selection: &str) -> ApiResult<Value> {
         let args: Vec<String> = [
             "api",
@@ -277,7 +259,6 @@ impl GitHubSource {
         Ok(pr)
     }
 
-    /// The nodes of a pull request connection's later pages.
     async fn rest(
         &self,
         id: &Identity<'_>,
@@ -367,8 +348,6 @@ impl ChangeRequestSource for GitHubSource {
             .iter()
             .filter_map(|n| {
                 let reason = n["reason"].as_str();
-                // The queue also records a removal when it merges the PR; the
-                // state change reports that.
                 if reason == Some("merged") {
                     return None;
                 }
@@ -413,8 +392,6 @@ impl ChangeRequestSource for GitHubSource {
                     |_| true,
                 )
                 .await?;
-            // GitHub's rollup state also counts runs that a newer run of the same
-            // check replaced.
             let mut latest: HashMap<String, (usize, i64)> = HashMap::new();
             for (recency, item) in contexts.iter().filter_map(check) {
                 match latest.get_mut(&item.name) {
@@ -431,11 +408,6 @@ impl ChangeRequestSource for GitHubSource {
             }
         }
 
-        // Pages run from the most recently updated comment back. Stop once a
-        // page reaches comments older than one whose stored revision still
-        // matches GitHub's `updatedAt`, after reading every comment that
-        // shares that time: a non-edit `updatedAt` bump never cuts off older
-        // edits ahead of it.
         let mut committed: Option<String> = None;
         let comments = self
             .rest(
@@ -610,7 +582,6 @@ mod tests {
         );
     }
 
-    /// Answers each `gh api graphql` with the next scripted body; records queries.
     #[derive(Default)]
     pub(crate) struct Scripted {
         pub answers: Mutex<Vec<Value>>,
@@ -679,7 +650,6 @@ mod tests {
             snap.status.review_decision.as_deref(),
             Some("REVIEW_REQUIRED")
         );
-        // The newer run of `build` replaces the failed one; an unsafe URL is dropped.
         assert_eq!(
             snap.status.checks,
             [
@@ -730,8 +700,6 @@ mod tests {
         Ok(())
     }
 
-    /// TS 229e1bd7f: comments carry their edit time; paging stops at the
-    /// newest comment whose revision the watch already has.
     #[tokio::test]
     async fn edited_comments_carry_their_revision_and_paging_stops_at_known_ones()
     -> anyhow::Result<()> {
@@ -756,8 +724,6 @@ mod tests {
         let mut known = Revisions::new();
         known.insert("old".into(), "2026-11-27T09:00:00Z".into());
         let snap = s.read("https://github.com/o/r/pull/4", &known).await?;
-        // `old` is known at its revision; the page before it holds only older
-        // comments, so the third page is never asked for.
         assert_eq!(lock(&gh.queries).len(), 2);
         assert!(lock(&gh.queries)[1][5].contains("before: \"C1\""));
         let revs: Vec<(&str, Option<&str>)> = snap

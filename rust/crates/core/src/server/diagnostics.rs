@@ -67,7 +67,6 @@ impl CallDiagnostics {
     }
 }
 
-/// Held only during execution. Dropping the call future on cancellation releases its count.
 pub(super) struct Call<'a> {
     diagnostics: &'a CallDiagnostics,
     id: Option<u64>,

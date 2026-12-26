@@ -1,12 +1,3 @@
-//! ACP `session/update` -> our timeline items (D3). Pure state: callers apply
-//! the returned effects (emit a delta, write a row).
-//!
-//! Streaming text is one item upserted in place. It is emitted at most every
-//! [`EMIT_EVERY`] and written to SQLite when done or every [`PERSIST_EVERY`].
-//! Only written versions go to the change log; the ones in between are
-//! live-only (see `runtime::AgentRt::apply`), so the log grows with the number
-//! of checkpoints, not with every 60ms of text. A crash loses at most a second.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +10,6 @@ use paseo_protocol::types::{TimelineItem, TimelineKind};
 use paseo_provider::limit;
 use serde_json::{Map, Value, json};
 
-/// The 60ms assistant-text window of spec 2.2 (`docs/agent-stream-performance.md`).
 pub const EMIT_EVERY: Duration = Duration::from_millis(60);
 pub const PERSIST_EVERY: Duration = Duration::from_secs(1);
 
@@ -40,7 +30,6 @@ impl Effect {
     }
 }
 
-/// The binary block (an image) of a tool result, by its MIME field.
 fn is_binary(block: &Map<String, Value>) -> bool {
     ["mimeType", "mime_type", "media_type"]
         .iter()
@@ -48,7 +37,6 @@ fn is_binary(block: &Map<String, Value>) -> bool {
         && block.get("data").is_some_and(Value::is_string)
 }
 
-/// Part of an image is useless to every reader, so it goes whole when its item is cut.
 fn drop_binaries(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(drop_binaries),
@@ -60,9 +48,6 @@ fn drop_binaries(value: &mut Value) {
     }
 }
 
-/// `item` small enough to send and store, as TS bounds what enters its timeline
-/// (`limitAgentTimelineItemContent`). A tool call has two parts, each with TS's budget for a tool
-/// call: the `detail` clients show, and the adapter's own fields it was read from.
 pub fn bounded(mut item: TimelineItem) -> TimelineItem {
     if item.kind == TimelineKind::ToolCall {
         if limit::limit_to(&item.data, limit::TOOL_CALL_BUDGET).is_none() {
@@ -79,7 +64,6 @@ pub fn bounded(mut item: TimelineItem) -> TimelineItem {
         item.kind,
         TimelineKind::AssistantMessage | TimelineKind::Thought
     ) {
-        // Room for the item's other fields, which are short.
         let budget = limit::ITEM_BUDGET - 1024;
         let text = item.data["text"].as_str();
         if let Some(cut) = text.and_then(|text| limit::limit_streamed(text, budget)) {
@@ -96,7 +80,6 @@ struct Open {
     item: TimelineItem,
     last_emit: Instant,
     last_persist: Instant,
-    /// Text appended since the last emit.
     dirty: bool,
 }
 
@@ -105,30 +88,14 @@ pub struct Timeline {
     agent_id: String,
     next_index: u64,
     open: Option<Open>,
-    /// Tool calls of the current turn, by ACP `toolCallId`.
     tools: HashMap<String, TimelineItem>,
-    /// The current turn's plan item; ACP resends the whole plan each time.
     plan: Option<TimelineItem>,
-    /// The adapter's own name of each tool call in `tools` (its non-standard
-    /// `name` field), for the plugin.
     names: HashMap<String, String>,
-    /// The provider's plugin: maps tool calls, decides which keep a turn open.
     plugin: Option<Arc<dyn ProviderPlugin>>,
-    /// The session's MCP server names, for the plugin.
     mcp_servers: Vec<String>,
-    /// Tool calls a subagent made (see [`subagent_update`]). Kept across
-    /// turns: a background subagent outlives the turn that launched it.
     subagent_tools: HashSet<String>,
-    /// Tool calls the provider reports as outliving their turn (`outlivesTurn`): a running
-    /// shell the turn started. `end_turn` leaves them open, so their completion updates the
-    /// same row. Forgotten once the call completes or fails.
     outliving_tools: HashSet<String>,
-    /// Tool calls the plugin keeps out of the timeline
-    /// (`ProviderPlugin::include_tool_call`). Kept across turns, so a late
-    /// update of one cannot add a row.
     excluded_tools: HashSet<String>,
-    /// The merged data of excluded calls still running, for the permission
-    /// requests they back ([`Self::tool_data`]).
     excluded_data: HashMap<String, Value>,
 }
 
@@ -159,18 +126,14 @@ impl Timeline {
         }
     }
 
-    /// The names of the MCP servers the session was opened with.
     pub fn set_mcp_servers(&mut self, names: Vec<String>) {
         self.mcp_servers = names;
     }
 
-    /// The agent moved to another provider (`agent.provider.switch`).
     pub fn set_plugin(&mut self, plugin: Option<Arc<dyn ProviderPlugin>>) {
         self.plugin = plugin;
     }
 
-    /// An open tool call the plugin says keeps the turn running (see
-    /// `ProviderPlugin::keeps_turn_open`). Always false without a plugin.
     pub fn keeps_turn_open(&self) -> bool {
         let Some(plugin) = &self.plugin else {
             return false;
@@ -184,8 +147,6 @@ impl Timeline {
         })
     }
 
-    /// The error the plugin finds in the message the turn is ending on (see
-    /// `ProviderPlugin::turn_error`). A tool call after the message means it was not the last word.
     pub fn turn_error(&self) -> Option<String> {
         let last = &self.open.as_ref()?.item;
         if last.kind != TimelineKind::AssistantMessage {
@@ -211,7 +172,6 @@ impl Timeline {
         item
     }
 
-    /// Append a complete daemon-owned item (user message, system, error, turn end, permission).
     pub fn push(&mut self, kind: TimelineKind, data: Value, done: bool) -> Vec<Effect> {
         let mut out = self.close_open();
         let item = self.new_item(kind, data, done);
@@ -219,7 +179,6 @@ impl Timeline {
         out
     }
 
-    /// Items not yet written in full (for snapshots).
     pub fn open_item(&self) -> Option<&TimelineItem> {
         self.open.as_ref().map(|o| &o.item)
     }
@@ -228,7 +187,6 @@ impl Timeline {
         self.open.as_ref().is_some_and(|o| o.dirty)
     }
 
-    /// Emit held-back text (called from the coalescing timer).
     pub fn flush(&mut self, now: Instant) -> Vec<Effect> {
         let Some(o) = self.open.as_mut() else {
             return vec![];
@@ -249,8 +207,6 @@ impl Timeline {
         }]
     }
 
-    /// Finish the streaming text item, if any: text that arrived outside a
-    /// turn, or text the next prompt or steer must not be appended to.
     pub fn finish_open(&mut self) -> Vec<Effect> {
         self.close_open()
     }
@@ -265,7 +221,6 @@ impl Timeline {
         }
     }
 
-    /// Turn ended: close streaming text and any tool call left open.
     pub fn end_turn(&mut self) -> Vec<Effect> {
         let mut out = self.close_open();
         self.names.clear();
@@ -283,7 +238,6 @@ impl Timeline {
         for mut t in tools {
             t.done = true;
             if t.kind == TimelineKind::System {
-                // A compaction the adapter never reported the end of.
                 t.data = text("Context compaction did not finish");
             }
             out.push(Effect::both(t));
@@ -297,7 +251,6 @@ impl Timeline {
         out
     }
 
-    /// The data of an open tool call item (`{title, kind, input?, content?, ...}`).
     pub fn tool_data(&self, tool_call_id: &str) -> Option<&Value> {
         self.tools
             .get(tool_call_id)
@@ -305,8 +258,6 @@ impl Timeline {
             .or_else(|| self.excluded_data.get(tool_call_id))
     }
 
-    /// The tool name of call `tool_call_id`: the one the timeline shows (`tool_name`), else the
-    /// adapter's own `name`.
     pub fn tool_name(&self, tool_call_id: &str) -> Option<&str> {
         self.tool_data(tool_call_id)
             .and_then(|d| d["tool_name"].as_str())
@@ -314,7 +265,6 @@ impl Timeline {
             .filter(|n| !n.is_empty())
     }
 
-    /// Names of the MCP servers the session was opened with.
     pub fn mcp_servers(&self) -> &[String] {
         &self.mcp_servers
     }
@@ -331,7 +281,6 @@ impl Timeline {
         }
     }
 
-    /// Apply one ACP `update` object (the `update` field of `session/update`).
     pub fn apply(&mut self, update: &Value, now: Instant) -> Vec<Effect> {
         let kind = update
             .get("sessionUpdate")
@@ -343,16 +292,12 @@ impl Timeline {
         match kind {
             "agent_message_chunk" => self.chunk(TimelineKind::AssistantMessage, update, now),
             "agent_thought_chunk" => self.chunk(TimelineKind::Thought, update, now),
-            // A prompt the provider sent itself (a reminder, a synthetic follow-up) and marks
-            // hidden stays out of the timeline, live and in `session/load` replay alike. It
-            // still ends the open message, so the text around it does not merge.
             "user_message_chunk" if update["_meta"]["hideFromScrollback"] == true => {
                 self.close_open()
             }
             "user_message_chunk" => self.chunk(TimelineKind::UserMessage, update, now),
             "tool_call" | "tool_call_update" => self.tool(update),
             "plan" => self.plan(update),
-            // An adapter can report an error without ending the running turn.
             "paseo_error" => self.push(
                 TimelineKind::Error,
                 json!({"message": update["message"]}),
@@ -362,14 +307,6 @@ impl Timeline {
         }
     }
 
-    /// Whether `update` is a subagent's, which stays out of this timeline.
-    /// claude-agent-acp sends a subagent's messages and tool calls to the
-    /// root session when the client has no subagent sessions, each stamped
-    /// with the Agent call it runs under (`_meta.claudeCode.parentToolUseId`).
-    /// Shown here they would split the parent's reply; the subagent's own
-    /// timeline (`agent.subagent.timeline`) shows them. A later update of a
-    /// subagent's tool call can lose the stamp, so its id is remembered.
-    /// Plans pass: the Task tools share one checklist between all agents.
     fn subagent_update(&mut self, kind: &str, update: &Value) -> bool {
         let stamped = update["_meta"]["claudeCode"]["parentToolUseId"]
             .as_str()
@@ -484,19 +421,12 @@ impl Timeline {
         if let Some(name) = acp_tool_name(u) {
             self.names.insert(id.clone(), name.to_string());
         }
-        // Recomputed from the merged data on every update, so a call
-        // announced before its input arrived gets its detail when it does.
         self.set_detail(&id, &mut item);
         out.push(Effect::both(item.clone()));
         self.tools.insert(id, item);
         out
     }
 
-    /// Whether tool call `id` stays out of the timeline
-    /// (`ProviderPlugin::include_tool_call`), merging `u` into its kept data
-    /// when it does. The plugin is asked once, on the call's first update;
-    /// the call's data stays readable through [`Self::tool_data`] for
-    /// permission requests until it ends.
     fn excluded(&mut self, id: &str, u: &Value) -> bool {
         if let Some(data) = self.excluded_data.get_mut(id) {
             if merge_tool_update(data, u) {
@@ -527,8 +457,6 @@ impl Timeline {
         true
     }
 
-    /// Recompute the `detail` of tool call `id` from its merged data, as the
-    /// plugin maps it when it does.
     fn set_detail(&self, id: &str, item: &mut TimelineItem) {
         let mut detail = tool_detail(&item.data);
         let mut mcp = None;
@@ -557,15 +485,10 @@ impl Timeline {
         item.data["detail"] = detail;
     }
 
-    /// The adapter's own tool name (`name`) read against the session's MCP servers (TS
-    /// `parseMcpToolName`, which the ACP connection runs on every call).
     fn read_mcp_name(&self, name: Option<&str>) -> Option<McpToolIdentity> {
         parse_mcp_tool_name(name?, &self.mcp_servers)
     }
 
-    /// The MCP server and tool a `session/request_permission` is for (`toolCall`): its own
-    /// `mcp`, the call's when the timeline already knows it, else what the plugin or the
-    /// adapter's name says about the request's tool call merged over the known one.
     pub fn permission_mcp(&self, tool: &Value) -> Option<Value> {
         if let Some(mcp) = mcp_identity(&tool["mcp"]) {
             return Some(json!(mcp));
@@ -596,10 +519,6 @@ impl Timeline {
             .map(|m| json!(m))
     }
 
-    /// The user answered the questions of tool call `id`: `answers` holds
-    /// one entry per question, in order (`None` when left blank). Kept on
-    /// the call (`data.answers`) so its history shows what was chosen.
-    /// `None` when the turn has no such call.
     pub fn record_answers(&mut self, id: &str, answers: Vec<Option<String>>) -> Option<Effect> {
         let mut item = self.tools.remove(id)?;
         item.data["answers"] = json!(answers);
@@ -608,8 +527,6 @@ impl Timeline {
         Some(Effect::both(item))
     }
 
-    /// A context compaction, reported as a tool call: one `system` item,
-    /// "Compacting context..." until the call ends.
     fn compaction(&mut self, id: String, u: &Value) -> Vec<Effect> {
         let mut out = vec![];
         let (mut item, fresh) = match self.tools.remove(&id) {
@@ -623,7 +540,6 @@ impl Timeline {
         };
         let end = match u.get("status").and_then(Value::as_str) {
             Some("completed") => Some(text("Context compacted")),
-            // claude-agent-acp's content is "Compaction failed: <error>".
             Some("failed") => Some(text(
                 tool_text(u.get("content")).unwrap_or_else(|| "Context compaction failed".into()),
             )),
@@ -636,7 +552,6 @@ impl Timeline {
                 out.push(Effect::both(item.clone()));
             }
             None if fresh => out.push(Effect::both(item.clone())),
-            // Heartbeats and repeated terminal reports change nothing.
             _ => {}
         }
         self.tools.insert(id, item);
@@ -662,8 +577,6 @@ impl Timeline {
     }
 }
 
-/// Text of an ACP content block. Non-text blocks become a short marker so the
-/// timeline still shows something happened.
 pub fn content_text(c: &Value) -> String {
     match c.get("type").and_then(Value::as_str) {
         Some("text") => c
@@ -688,22 +601,10 @@ pub fn content_text(c: &Value) -> String {
     }
 }
 
-// ------------------------------------------------------- tool call details
-//
-// A port of the TS ACP provider's `mapToolDetail` / `readErrorMessage`
-// (packages/server/.../providers/acp-agent.ts), plus what its Claude
-// provider shows for ExitPlanMode (the plan) and AskUserQuestion (the
-// questions and their options).
-
-/// The synthetic tool call claude-agent-acp 0.113 and codex-acp 2.12 report a
-/// context compaction as, to a client that does not advertise ACP's
-/// `compaction_update` (`clientCapabilities.session.compaction`; we don't).
-/// claude-agent-acp also names the tool `compact`.
 fn is_compaction(u: &Value) -> bool {
     u["_meta"]["claudeCode"]["toolName"] == "compact" || u["title"] == "Compact conversation"
 }
 
-/// The first of `keys` holding a non-blank string.
 fn read_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| {
         v.get(*k)
@@ -712,13 +613,11 @@ fn read_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// The first of `keys` holding a number.
 fn read_num(v: &Value, keys: &[&str]) -> Option<Value> {
     keys.iter()
         .find_map(|k| v.get(*k).filter(|n| n.is_number()).cloned())
 }
 
-/// `command` plus its string `args`; an argv array is joined.
 fn shell_command(input: &Value) -> Option<String> {
     let words = |v: &Value| -> Vec<String> {
         v.as_array()
@@ -731,7 +630,6 @@ fn shell_command(input: &Value) -> Option<String> {
     let mut parts = match input.get("command") {
         Some(Value::String(c)) if !c.trim().is_empty() => vec![c.clone()],
         Some(argv @ Value::Array(_)) => match words(argv).as_slice() {
-            // `bash -lc "<script>"` shows as the script.
             [_, flag, script] if flag == "-c" || flag == "-lc" => vec![script.clone()],
             w => w.to_vec(),
         },
@@ -744,7 +642,6 @@ fn shell_command(input: &Value) -> Option<String> {
     Some(parts.join(" "))
 }
 
-/// The text of a tool call's `content` blocks, joined.
 fn tool_text(content: Option<&Value>) -> Option<String> {
     let parts: Vec<String> = content
         .and_then(Value::as_array)
@@ -774,7 +671,6 @@ fn tool_text(content: Option<&Value>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-/// A raw value as display text: strings as they are, the rest as JSON.
 fn stringify(v: Option<&Value>) -> Option<String> {
     match v? {
         Value::Null => None,
@@ -783,7 +679,6 @@ fn stringify(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// `readErrorMessage`: a failed call's raw output as one message.
 pub fn error_message(output: Option<&Value>) -> String {
     match output {
         Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
@@ -794,8 +689,6 @@ pub fn error_message(output: Option<&Value>) -> String {
     }
 }
 
-/// AskUserQuestion's `questions`: `[{question, header?, multi_select,
-/// options: [{label, description?}]}]`.
 fn questions(input: &Value) -> Option<Vec<Value>> {
     let list: Vec<Value> = input
         .get("questions")?
@@ -830,8 +723,6 @@ fn questions(input: &Value) -> Option<Vec<Value>> {
     (!list.is_empty()).then_some(list)
 }
 
-/// The questions as text: each question, then one `- label: description`
-/// line per option, or `→ answer` once it has one.
 pub(crate) fn questions_text(list: &[Value]) -> String {
     let mut blocks = vec![];
     for q in list {
@@ -853,7 +744,6 @@ pub(crate) fn questions_text(list: &[Value]) -> String {
     blocks.join("\n\n")
 }
 
-/// `{type: plain_text, label, icon, text?}`.
 fn plain_text(label: &str, icon: &str, text: Option<String>) -> Value {
     let mut d = json!({"type": "plain_text", "label": label, "icon": icon});
     if let Some(t) = text {
@@ -862,8 +752,6 @@ fn plain_text(label: &str, icon: &str, text: Option<String>) -> Value {
     d
 }
 
-/// The OpenAI Responses `web_search_call.action` some ACP agents (Grok) report as
-/// `rawOutput.action`: `{type: "search", query, sources}` or `{type: "open_page", url}`.
 fn web_search_action(output: &Value) -> Option<&Value> {
     let action = output.get("action").filter(|a| a.is_object())?;
     matches!(
@@ -873,9 +761,6 @@ fn web_search_action(output: &Value) -> Option<&Value> {
     .then_some(action)
 }
 
-/// A web search's results (`{title, url}`), deduplicated by URL and limited to http(s): the
-/// action's sources, `rawOutput.sources` / `rawOutput.results`, `resource_link` content and
-/// the page an `open_page` action opened. A result without a title is titled by its URL.
 fn web_search_results(
     output: &Value,
     action: Option<&Value>,
@@ -920,7 +805,6 @@ fn web_search_results(
     results
 }
 
-/// Drop `null` fields so optional ones are omitted.
 fn compact(mut v: Value) -> Value {
     if let Value::Object(m) = &mut v {
         m.retain(|_, x| !x.is_null());
@@ -928,10 +812,6 @@ fn compact(mut v: Value) -> Value {
     v
 }
 
-/// The typed detail of a tool call item's data (`{title, kind, input?,
-/// output?, content?, locations?, tool_name?}`), in the shape of the app's
-/// `ToolCallDetail` with snake_case keys: `shell`, `read`, `edit`, `write`,
-/// `search`, `fetch`, `plan`, `plain_text` or `unknown`.
 pub fn tool_detail(data: &Value) -> Value {
     let null = Value::Null;
     let input = data.get("input").unwrap_or(&null);
@@ -978,8 +858,6 @@ pub fn tool_detail(data: &Value) -> Value {
         d["questions"] = Value::Array(list);
         return d;
     }
-    // A call that launched a typed subagent is the subagent's card, as TS's: a launch marker
-    // labeled with its type and task. The child's activity lives in the subagents track.
     if let Some(agent_type) = read_str(input, &["subagent_type"]) {
         return compact(json!({
             "type": "sub_agent",
@@ -1003,7 +881,6 @@ pub fn tool_detail(data: &Value) -> Value {
             "limit": read_num(input, &["limit"]),
         })),
         "edit" | "delete" | "move" => {
-            // A diff without old text, or a Claude Write input, makes a file.
             let new_file = match diff {
                 Some(d) => d["oldText"].is_null() && kind == "edit",
                 None => {
@@ -1043,13 +920,9 @@ pub fn tool_detail(data: &Value) -> Value {
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect());
             let action = web_search_action(output);
             let results = web_search_results(output, action, content);
-            // The native Claude and Codex clients name the search tool (`rawOutput.toolName`);
-            // Claude's also sends the model's notes on its results (`rawOutput.annotations`).
             let named = output["toolName"]
                 .as_str()
                 .filter(|n| matches!(*n, "search" | "grep" | "glob" | "web_search"));
-            // A named web search keeps an empty query, as TS's does (Codex opening a page by
-            // reference).
             let query = read_str(input, &["query", "pattern"])
                 .or_else(|| action.and_then(|a| read_str(a, &["query"])))
                 .or_else(|| action.and_then(|a| read_str(a, &["url"])))
@@ -1109,7 +982,6 @@ pub fn tool_detail(data: &Value) -> Value {
     }
 }
 
-// Older ACP adapters put the name in Zed's metadata field.
 fn acp_tool_name(update: &Value) -> Option<&str> {
     [&update["name"], &update["_meta"]["tool_name"]]
         .into_iter()
@@ -1118,9 +990,6 @@ fn acp_tool_name(update: &Value) -> Option<&str> {
 
 static NULL: Value = Value::Null;
 
-/// Merge one ACP `tool_call` or `tool_call_update` into a tool call's data
-/// (`{title, kind, status, input?, output?, ...}`). True once the call is
-/// done (`completed` or `failed`).
 fn merge_tool_update(data: &mut Value, u: &Value) -> bool {
     let Value::Object(data) = data else {
         return false;
@@ -1138,7 +1007,6 @@ fn merge_tool_update(data: &mut Value, u: &Value) -> bool {
             data.insert(to.into(), v.clone());
         }
     }
-    // A transport that knows the MCP server and tool names them (non-standard, like `name`).
     if let Some(mcp) = mcp_identity(&u["mcp"]) {
         data.insert("mcp".into(), json!(mcp));
     }
@@ -1165,7 +1033,6 @@ fn merge_tool_update(data: &mut Value, u: &Value) -> bool {
     matches!(status.as_str(), "completed" | "failed")
 }
 
-/// `locations[].path` of a tool call item's data.
 fn locations(data: &Value) -> Vec<String> {
     data["locations"]
         .as_array()
@@ -1175,7 +1042,6 @@ fn locations(data: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A tool call item's data as a plugin sees it.
 fn call_view<'a>(
     id: &'a str,
     name: Option<&'a String>,
@@ -1201,7 +1067,6 @@ fn call_view<'a>(
     }
 }
 
-/// An `{server, tool}` MCP identity, both named.
 fn mcp_identity(v: &Value) -> Option<McpToolIdentity> {
     let server = v["server"].as_str().filter(|s| !s.is_empty())?;
     let tool = v["tool"].as_str().filter(|t| !t.is_empty())?;
@@ -1211,7 +1076,6 @@ fn mcp_identity(v: &Value) -> Option<McpToolIdentity> {
     })
 }
 
-/// Plain `{text}` payload helper.
 pub fn text(t: impl Into<String>) -> Value {
     let mut m = Map::new();
     m.insert("text".into(), Value::String(t.into()));
@@ -1226,7 +1090,6 @@ mod tests {
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": t}})
     }
 
-    /// Keeps calls whose id starts with `relayed:` out of the timeline.
     #[derive(Debug)]
     struct ExcludesRelayed;
 
@@ -1297,7 +1160,6 @@ mod tests {
                           "title": "Run ls", "kind": "execute", "status": "pending",
                           "rawInput": {"CommandLine": "ls"}});
         assert!(tl.apply(&call, now).is_empty());
-        // The streaming message stays open across the excluded call.
         assert_eq!(tl.open_item().map(|i| i.id.clone()), Some(message.clone()));
         let data = tl.tool_data("relayed:1").cloned().unwrap_or_default();
         assert_eq!(data["title"], "Run ls");
@@ -1306,7 +1168,6 @@ mod tests {
         let out = tl.apply(&chunk("agent_message_chunk", "notes"), later);
         assert_eq!(out[0].item.id, message);
         assert_eq!(out[0].item.data["text"], "Compare notes");
-        // Done: its data goes, and later updates still add nothing.
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "relayed:1",
                           "status": "completed"});
         assert!(tl.apply(&done, later).is_empty());
@@ -1317,14 +1178,11 @@ mod tests {
                 .all(|e| e.item.kind != TimelineKind::ToolCall)
         );
         assert!(tl.apply(&done, later).is_empty());
-        // The parent's own calls still show.
         let own =
             json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
         assert_eq!(tl.apply(&own, later).len(), 1);
     }
 
-    /// TS `acp.test.ts`: an adapter's own `name` spelled for a configured server names the MCP
-    /// server and tool; an unconfigured one stays unread.
     #[test]
     fn tool_calls_name_their_mcp_server_and_tool() {
         let mut tl = Timeline::new("agt", 0);
@@ -1349,14 +1207,12 @@ mod tests {
             tl.apply(&legacy, now)[0].item.data["mcp"]["server"],
             "test_mcp"
         );
-        // Later updates without the name keep it.
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "a",
                           "status": "completed"});
         let out = tl.apply(&done, now);
         assert_eq!(out[0].item.data["mcp"]["tool"], "echo_ping");
         let out = tl.apply(&call("b", "mcp__other__echo_ping"), now);
         assert!(out[0].item.data.get("mcp").is_none());
-        // A transport that knows the server names it.
         let named = json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "x.y",
                            "kind": "other", "status": "pending",
                            "mcp": {"server": "x", "tool": "y"}});
@@ -1364,8 +1220,6 @@ mod tests {
         assert_eq!(out[0].item.data["mcp"], json!({"server": "x", "tool": "y"}));
     }
 
-    /// TS `acp-agent.test.ts`: an approval for an MCP tool names its server and tool, from the
-    /// request's own tool call or from the call the timeline already holds.
     #[test]
     fn permission_requests_name_their_mcp_server_and_tool() {
         let mut tl = Timeline::new("agt", 0);
@@ -1383,7 +1237,6 @@ mod tests {
         assert_eq!(tl.permission_mcp(&builtin), None);
     }
 
-    /// The final state of each item `updates` produce, in timeline order.
     fn replay(updates: &[Value]) -> Vec<TimelineItem> {
         let mut tl = Timeline::new("agt", 0);
         let now = Instant::now();
@@ -1412,7 +1265,6 @@ mod tests {
             .collect()
     }
 
-    /// TS: "hides provider-marked prompts while preserving adjacent user messages".
     #[test]
     fn hides_provider_marked_prompts_and_keeps_adjacent_user_messages() {
         let mut shown = chunk("user_message_chunk", "Last");
@@ -1434,8 +1286,6 @@ mod tests {
         assert!(items.iter().all(|i| i.done));
     }
 
-    /// TS: "omits hidden provider prompts during loadSession replay". Replay goes through
-    /// the same `apply`.
     #[test]
     fn omits_hidden_prompts_from_replay() {
         let items = replay(&[
@@ -1452,7 +1302,6 @@ mod tests {
         );
     }
 
-    /// TS: "separates ID-less assistant replies around hidden prompts".
     #[test]
     fn hidden_prompt_separates_the_replies_around_it() {
         let items = replay(&[
@@ -1470,10 +1319,6 @@ mod tests {
         assert_ne!(items[0].id, items[1].id);
     }
 
-    /// TS: "reads the newest assistant message across notifications for same message IDs" and
-    /// "keeps an assistant message whole across a plugin row between chunks" (#13453). The
-    /// status and notice updates a provider sends mid-stream add no row here, so the reply
-    /// stays one item.
     #[test]
     fn notices_between_chunks_keep_one_assistant_item() {
         let items = replay(&[
@@ -1495,7 +1340,6 @@ mod tests {
         );
     }
 
-    /// TS: "does not join assistant chunks across a reasoning row".
     #[test]
     fn reasoning_between_chunks_splits_the_reply() {
         let items = replay(&[
@@ -1520,14 +1364,12 @@ mod tests {
         let e = tl.apply(&chunk("agent_message_chunk", "Hel"), t0);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].item.data["text"], "Hel");
-        // Within the window: held back, nothing emitted.
         let e = tl.apply(
             &chunk("agent_message_chunk", "l"),
             t0 + Duration::from_millis(10),
         );
         assert!(e.is_empty());
         assert!(tl.has_dirty());
-        // Still inside the 60ms window at 55ms.
         let e = tl.apply(
             &chunk("agent_message_chunk", "o"),
             t0 + Duration::from_millis(55),
@@ -1537,13 +1379,11 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].item.data["text"], "Hello");
         assert!(e[0].emit && !e[0].persist);
-        // A chunk after a second is persisted as a checkpoint.
         let e = tl.apply(
             &chunk("agent_message_chunk", "!"),
             t0 + Duration::from_millis(1100),
         );
         assert!(e[0].persist && !e[0].item.done);
-        // A different kind closes the message.
         let e = tl.apply(
             &chunk("agent_thought_chunk", "hmm"),
             t0 + Duration::from_millis(1200),
@@ -1555,8 +1395,6 @@ mod tests {
         assert_eq!(e[1].item.index, 1);
     }
 
-    /// A shell the provider reports as outliving its turn keeps its row: the turn ends while
-    /// the command runs, and the command's completion updates that row, not a new one.
     #[test]
     fn shell_outliving_its_turn_updates_its_own_row() {
         let mut tl = Timeline::new("agt_1", 5);
@@ -1582,7 +1420,6 @@ mod tests {
         );
     }
 
-    /// A shell that was not reported as outliving its turn closes at turn end, as before.
     #[test]
     fn running_tool_closes_at_turn_end_unless_it_outlives_the_turn() {
         let mut tl = Timeline::new("agt_1", 5);
@@ -1626,8 +1463,6 @@ mod tests {
         assert!(e[0].item.done);
     }
 
-    /// claude-agent-acp's synthetic compaction tool call (we don't advertise
-    /// `compaction_update`) becomes one `system` item.
     #[test]
     fn claude_compaction_is_one_system_item() {
         let mut tl = Timeline::new("a", 0);
@@ -1644,7 +1479,6 @@ mod tests {
         assert_eq!(e[1].item.data, json!({"text": "Compacting context..."}));
         assert!(!e[1].item.done);
         let id = e[1].item.id.clone();
-        // The heartbeat changes nothing.
         let e = tl.apply(
             &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress", "_meta": meta}),
             now,
@@ -1657,13 +1491,10 @@ mod tests {
         assert_eq!(e[0].item.id, id);
         assert_eq!(e[0].item.data, json!({"text": "Context compacted"}));
         assert!(e[0].item.done);
-        // A duplicate terminal report is dropped.
         assert!(tl.apply(&done, now).is_empty());
         assert!(tl.end_turn().is_empty());
     }
 
-    /// codex-acp's (no tool name), first seen already ended as on a replay,
-    /// and a failure.
     #[test]
     fn codex_and_failed_compactions() {
         let mut tl = Timeline::new("a", 0);
@@ -1692,7 +1523,6 @@ mod tests {
             json!({"text": "Compaction failed: too short"})
         );
         assert!(e[0].item.done);
-        // One left open when the turn ends is closed as unfinished.
         tl.apply(
             &json!({"sessionUpdate": "tool_call", "toolCallId": "x3", "title": "Compact conversation",
                     "kind": "think", "status": "in_progress"}),
@@ -1705,7 +1535,6 @@ mod tests {
             json!({"text": "Context compaction did not finish"})
         );
         assert!(e[0].item.done);
-        // Other tool calls are untouched.
         let e = tl.apply(
             &json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read a.rs", "kind": "read", "status": "pending"}),
             now,
@@ -1713,7 +1542,6 @@ mod tests {
         assert_eq!(e[0].item.kind, TimelineKind::ToolCall);
     }
 
-    /// The tool call item's data after `updates`.
     fn tool_after(updates: &[Value]) -> Value {
         let mut tl = Timeline::new("a", 0);
         let mut last = Value::Null;
@@ -1732,9 +1560,6 @@ mod tests {
     fn detail_of(updates: &[Value]) -> Value {
         tool_after(updates)["detail"].clone()
     }
-
-    // Shapes from claude-agent-acp 0.113.0, Codex and Gemini, as recorded
-    // against the TS ACP provider (`mapToolDetail`).
 
     #[test]
     fn question_tool_shows_its_questions_and_options() {
@@ -1782,7 +1607,6 @@ mod tests {
         assert_eq!(d["text"], "Which path?\n→ Wide\n\nTests?\n- Yes");
         assert_eq!(d["questions"][0]["answer"], "Wide");
         assert!(d["questions"][1].get("answer").is_none());
-        // The call's own completion keeps the answer.
         let done = json!({"toolCallId": "toolu_q", "sessionUpdate": "tool_call_update",
             "status": "completed", "rawOutput": "Your questions have been answered"});
         let item = tl.apply(&done, Instant::now()).pop().expect("update").item;
@@ -1863,7 +1687,6 @@ mod tests {
 
     #[test]
     fn edits_writes_and_deletes() {
-        // Gemini/Zed: the edit is only in the input.
         let generic = detail_of(&[
             json!({"toolCallId": "c2", "title": "Edit file", "kind": "edit",
             "status": "pending", "rawInput": {"path": "/p/x.ts", "oldText": "a", "newText": "b"}}),
@@ -1931,7 +1754,6 @@ mod tests {
         );
     }
 
-    /// TS "ACP search tool details": a search tool call's start and completion.
     fn completed_search(start: Value, end: Value) -> Value {
         let mut first = json!({"sessionUpdate": "tool_call", "toolCallId": "ws-1",
             "kind": "search", "status": "in_progress", "title": "Web search:"});
@@ -1945,7 +1767,6 @@ mod tests {
         detail_of(&[first, last])
     }
 
-    /// TS: "reads a Grok web search query and its sources".
     #[test]
     fn web_search_reads_the_action_query_and_sources() {
         let d = completed_search(
@@ -1969,7 +1790,6 @@ mod tests {
         );
     }
 
-    /// TS: "shows the page a Grok open_page action opened".
     #[test]
     fn web_search_shows_the_opened_page() {
         let d = completed_search(
@@ -1987,7 +1807,6 @@ mod tests {
         );
     }
 
-    /// TS: "lists web resource_link content blocks as results".
     #[test]
     fn web_resource_links_are_results() {
         let d = completed_search(
@@ -2009,8 +1828,6 @@ mod tests {
         );
     }
 
-    /// TS claude/agent.test.ts: "maps a WebSearch result from the structured Output on
-    /// the SDK user message", as the native Claude client forwards it.
     #[test]
     fn claude_web_search_keeps_results_annotations_and_tool_name() {
         let d = completed_search(
@@ -2038,7 +1855,6 @@ mod tests {
         );
     }
 
-    /// TS: "keeps a file search as a plain search".
     #[test]
     fn file_search_stays_a_plain_search() {
         let d = completed_search(

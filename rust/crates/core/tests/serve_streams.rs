@@ -1,7 +1,3 @@
-//! `serve_streams`: a connection the relay hands over is a byte stream, not a
-//! socket of this machine. It authenticates the way a TCP connection does and
-//! never counts as loopback or local.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +16,6 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 type Handoff = mpsc::Sender<(BoxedStream, String)>;
 type Ws = tokio_tungstenite::WebSocketStream<DuplexStream>;
 
-/// A context with the client methods and a `/peer` route that reports what
-/// the server knows about the connection's peer.
 async fn start() -> anyhow::Result<(Ctx, Handoff)> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
     let mut reg = ctx.new_registry();
@@ -39,7 +33,6 @@ async fn peer(ConnectInfo(p): ConnectInfo<Peer>) -> String {
     format!("{} {} {}", p.addr, p.is_loopback(), p.local)
 }
 
-/// Hand the server one end of a fresh pipe and keep the other.
 async fn connect(handoff: &Handoff, label: &str) -> anyhow::Result<DuplexStream> {
     let (client, server) = tokio::io::duplex(64 * 1024);
     let server: BoxedStream = Box::new(server);
@@ -50,7 +43,6 @@ async fn connect(handoff: &Handoff, label: &str) -> anyhow::Result<DuplexStream>
     Ok(client)
 }
 
-/// A WebSocket upgrade over a relay stream, with `token` as the bearer token.
 async fn upgrade(
     handoff: &Handoff,
     label: &str,
@@ -88,7 +80,6 @@ async fn hello(ws: &mut Ws) -> anyhow::Result<ServerMsg> {
     Ok(serde_json::from_str(&t)?)
 }
 
-/// The code and reason of the first close frame.
 async fn close_of<S>(
     ws: &mut tokio_tungstenite::WebSocketStream<S>,
 ) -> anyhow::Result<(u16, String)>

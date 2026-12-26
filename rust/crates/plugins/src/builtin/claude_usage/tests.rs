@@ -1,6 +1,3 @@
-//! Translated from `plugins/claude-usage-source/server/{usage,stores,keychain}.test.ts` (Claude
-//! Code stores only; the Pi and OMP cases wait for those stores).
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,8 +14,6 @@ use serde_json::{Value, json};
 
 use super::keychain::{SecurityRunner, keychain_account, read_keychain_credentials};
 use super::*;
-
-// ---------------------------------------------------------------- fixtures
 
 struct Reply {
     status: u16,
@@ -59,7 +54,6 @@ impl Call {
 
 type Handler = Arc<dyn Fn(&Call) -> Reply + Send + Sync>;
 
-/// A local stand-in for `api.anthropic.com`.
 struct Api {
     base: String,
     handler: Arc<Mutex<Handler>>,
@@ -104,7 +98,6 @@ impl Api {
         }
     }
 
-    /// Serves `body` from the usage endpoint and nothing else.
     async fn usage(body: Value) -> Api {
         Api::start(move |call| match call.path.as_str() {
             "/api/oauth/usage" => reply(200, body.clone()),
@@ -338,7 +331,6 @@ fn ids(windows: &[UsageWindow]) -> Vec<&str> {
     windows.iter().map(|w| w.id.as_str()).collect()
 }
 
-/// Fetch through the credential file in a fresh home.
 async fn fetch_body(body: Value) -> AvailableReport {
     let dir = tmp();
     write_creds(dir.path(), "at_valid");
@@ -360,8 +352,6 @@ fn account_for<'a>(accounts: &'a [UsageAccount], route: &Value) -> &'a UsageAcco
         .find(|a| a.input["route"] == *route)
         .expect("Expected discovered login")
 }
-
-// ---------------------------------------------------------------- metadata
 
 #[test]
 fn claude_source_meta_matches_the_ts_registration() {
@@ -417,8 +407,6 @@ fn claude_iso_and_wait_formatting_match_js() {
         Some(59_000.0)
     );
 }
-
-// ---------------------------------------------------------------- keychain.test.ts
 
 #[test]
 fn claude_keychain_account_uses_a_supported_username_verbatim() {
@@ -633,8 +621,6 @@ async fn claude_keychain_token_401_is_unavailable_without_refresh() {
     assert_eq!(calls[0][5], SERVICE);
 }
 
-// ---------------------------------------------------------------- stores.test.ts (Claude cases)
-
 fn pi_profile(call: &Call) -> Reply {
     assert!(call.header("authorization").starts_with("Bearer fixture-"));
     profile("pi-account", "pi-org", None)
@@ -748,8 +734,6 @@ async fn claude_discovery_honors_claude_config_dir() {
     );
 }
 
-// ---------------------------------------------------------------- usage.test.ts: fetch
-
 #[tokio::test]
 async fn claude_fetches_usage_coerces_numbers_and_sends_oauth_headers() {
     let dir = tmp();
@@ -844,7 +828,6 @@ async fn claude_reports_usd_extra_usage_with_and_without_windows() {
 
 #[tokio::test]
 async fn claude_extra_usage_edges() {
-    // Disabled, lower-case currency, spent past the limit.
     let mut body = claude_response();
     body["extra_usage"] = json!({
         "is_enabled": false, "monthly_limit": "1000", "used_credits": 1200, "currency": "usd",
@@ -856,7 +839,6 @@ async fn claude_extra_usage_edges() {
         (balance.used, balance.remaining, balance.limit, balance.tone),
         (Some(12.0), Some(0.0), Some(10.0), Some(Tone::Danger))
     );
-    // Only a limit: no remaining, default tone.
     let mut body = claude_response();
     body["extra_usage"] = json!({ "monthly_limit": 1000, "currency": "USD" });
     let report = fetch_body(body).await;
@@ -866,7 +848,6 @@ async fn claude_extra_usage_edges() {
         (None, None, Some(10.0), Some(Tone::Default))
     );
     assert!(report.details.is_empty());
-    // Neither amount: no balance.
     let mut body = claude_response();
     body["extra_usage"] = json!({ "currency": "USD", "is_enabled": true });
     let report = fetch_body(body).await;
@@ -960,8 +941,6 @@ async fn claude_bars_escalate_as_they_fill() {
         assert_eq!(windows[0].tone, Some(tone));
     }
 }
-
-// ---------------------------------------------------------------- scoped weekly limits
 
 fn fable_limit(overrides: Value) -> Value {
     let mut limit = json!({
@@ -1077,7 +1056,6 @@ async fn claude_skips_a_scoped_limit_with_no_resolvable_label() {
     }))
     .await;
     assert_eq!(ids(&windows), vec!["weekly"]);
-    // Whitespace-only names count as missing too.
     let windows = windows_for(json!({
         "limits": [fable_limit(json!({
             "scope": { "model": { "id": "  ", "display_name": " " } },
@@ -1107,8 +1085,6 @@ async fn claude_successful_response_without_windows_is_empty() {
     assert!(windows_for(json!({ "limits": [] })).await.is_empty());
     assert!(windows_for(json!({ "limits": null })).await.is_empty());
 }
-
-// ---------------------------------------------------------------- reconciliation matrix
 
 const RESETS: &str = "2026-06-04T00:00:00Z";
 
@@ -1185,7 +1161,6 @@ async fn claude_matrix_neither() {
 #[tokio::test]
 async fn claude_matrix_value_fallback_per_field() {
     let cases = [
-        // (percent, resets_at) on the scoped entry → expected (used, resets)
         (
             json!(30),
             json!("2026-06-09T00:00:00Z"),
@@ -1345,8 +1320,6 @@ async fn claude_matrix_unscoped_windows_come_first() {
         ]
     );
 }
-
-// ---------------------------------------------------------------- usage.test.ts: identity
 
 #[tokio::test]
 async fn claude_discovery_uses_the_token_profile_instead_of_stale_config() {
@@ -1615,7 +1588,6 @@ async fn claude_profile_http_failure_keeps_a_locator_keyed_login() {
 async fn claude_profile_network_failure_keeps_a_locator_keyed_login() {
     let dir = tmp();
     write_creds(dir.path(), "profile-failure-true");
-    // Nothing listens on port 1.
     let usage = ClaudeUsage::with("http://127.0.0.1:1".into(), None, Arc::new(system_now_ms));
     let scope = global(dir.path(), &[("CLAUDE_CONFIG_DIR", &s(dir.path()))]);
     let accounts = usage.discover(&scope).await.expect("discover");
@@ -1639,10 +1611,8 @@ async fn claude_account_key_mismatch_is_an_error() {
     assert_eq!(api.count("/api/oauth/usage"), 0);
 }
 
-// ------------------------------------------------- a rate-limited Claude login
-
 const MINUTE: i64 = 60_000;
-const LIMITED_AT: i64 = 1_791_147_600_000; // 2026-10-04T21:00:00Z
+const LIMITED_AT: i64 = 1_791_147_600_000;
 
 fn rate_limited(retry_after: Option<&str>) -> Reply {
     let mut r = reply(
@@ -1655,7 +1625,6 @@ fn rate_limited(retry_after: Option<&str>) -> Reply {
     r
 }
 
-/// A login and a fake Claude API whose answers the test sets per endpoint.
 struct LimitedLogin {
     _dir: tempfile::TempDir,
     dir: PathBuf,
@@ -1796,14 +1765,12 @@ async fn claude_waits_longer_after_each_429_and_decays_strikes_on_success() {
     }
     assert_eq!(login.paths(), [USAGE; 5]);
 
-    // One success takes strikes from 4 to 3, so an immediate 429 still waits 60m, not 5m.
     login.answer_usage(|| reply(200, claude_response()));
     assert!(matches!(login.fetch().await, UsageReport::Available(_)));
     login.answer_usage(|| rate_limited(Some("0")));
     assert_eq!(login.fetch().await, login.rate_limited_report(60 * MINUTE));
     login.clock.advance(60 * MINUTE);
 
-    // Four successes in a row take strikes back to 0: the next 429 waits 5m.
     login.answer_usage(|| reply(200, claude_response()));
     for _ in 0..4 {
         assert!(matches!(login.fetch().await, UsageReport::Available(_)));
@@ -1816,25 +1783,21 @@ async fn claude_waits_longer_after_each_429_and_decays_strikes_on_success() {
 async fn claude_adds_positive_jitter_to_429_waits_within_the_hour_cap() {
     let login = LimitedLogin::new("retry-after-jitter", 0.5).await;
     login.answer_usage(|| rate_limited(Some("0")));
-    // 5m + 0.5 * min(5m * 0.2, 2m) = 5m + 30s
     assert_eq!(
         login.fetch().await,
         login.rate_limited_report(5 * MINUTE + 30_000)
     );
     login.clock.advance(5 * MINUTE + 30_000);
-    // 15m + 0.5 * min(15m * 0.2, 2m) = 15m + 60s
     assert_eq!(
         login.fetch().await,
         login.rate_limited_report(15 * MINUTE + 60_000)
     );
     login.clock.advance(15 * MINUTE + 60_000);
-    // 30m + 0.5 * 2m = 30m + 60s
     assert_eq!(
         login.fetch().await,
         login.rate_limited_report(30 * MINUTE + 60_000)
     );
     login.clock.advance(30 * MINUTE + 60_000);
-    // 60m stays capped at 60m.
     assert_eq!(login.fetch().await, login.rate_limited_report(60 * MINUTE));
 }
 
@@ -1889,7 +1852,6 @@ async fn claude_waits_after_the_profile_api_answers_429() {
 async fn claude_answers_429_from_the_profile_check_with_the_same_wait() {
     let login = LimitedLogin::new("retry-after-verify", 0.0).await;
     let accounts = login.discover().await;
-    // The cached profile expires after a day, so fetching verifies the login again.
     login.clock.advance(24 * 60 * MINUTE);
     login.answer_profile(|| rate_limited(Some("0")));
     assert_eq!(
@@ -1938,37 +1900,32 @@ async fn claude_uses_local_account_ids_without_calling_the_profile_api() {
         _ => reply(200, claude_response()),
     })
     .await;
-    let clock = TestClock::at(1_796_630_400_000); // 2026-12-07T08:00:00Z
+    let clock = TestClock::at(1_796_630_400_000);
     let usage = source_with(&api, None, clock.clock());
     let scope = global(dir.path(), &[("CLAUDE_CONFIG_DIR", &s(dir.path()))]);
     let paths = || api.calls().into_iter().map(|c| c.path).collect::<Vec<_>>();
 
-    // Discovery reads the ids from the login, with no HTTP call.
     let accounts = usage.discover(&scope).await.expect("discover");
     assert_eq!(accounts[0].key, "acct-local-1.org-local-1");
     assert_eq!(accounts[0].input["accountKey"], "acct-local-1.org-local-1");
     assert_eq!(accounts[0].label, None);
     assert!(paths().is_empty());
 
-    // The first fetch verifies the login once, then reads usage.
     let first = usage.fetch(&scope, &accounts[0].input).await;
     assert!(matches!(first, UsageReport::Available(_)));
     assert_eq!(paths(), [PROFILE, USAGE]);
 
-    // Discovery now labels the account from that profile, still with no HTTP call.
     let rediscovered = usage.discover(&scope).await.expect("discover");
     assert_eq!(rediscovered[0].key, "acct-local-1.org-local-1");
     assert_eq!(rediscovered[0].label.as_deref(), Some("local@example.test"));
     assert_eq!(paths(), [PROFILE, USAGE]);
 
-    // Fetches over the next day only read usage.
     clock.advance(15 * MINUTE);
     usage.fetch(&scope, &accounts[0].input).await;
     clock.advance(20 * 60 * MINUTE);
     usage.fetch(&scope, &accounts[0].input).await;
     assert_eq!(paths(), [PROFILE, USAGE, USAGE, USAGE]);
 
-    // A switched login is caught from its ids, with no call.
     write("local-uuid-token-2", "acct-local-2", "org-local-2");
     assert_eq!(
         error(usage.fetch(&scope, &accounts[0].input).await),
@@ -2005,8 +1962,6 @@ async fn claude_rereads_a_refreshed_login_at_the_original_locator() {
     let report = usage.fetch(&scope, &accounts[0].input).await;
     assert!(matches!(report, UsageReport::Available(_)));
 }
-
-// ---------------------------------------------------------------- usage.test.ts: scopes
 
 #[tokio::test]
 async fn claude_session_discovery_reads_only_its_home_and_excludes_foreign_sessions() {
@@ -2055,7 +2010,6 @@ async fn claude_session_discovery_reads_only_its_home_and_excludes_foreign_sessi
             .expect("discover");
         assert!(accounts.is_empty(), "{extra:?}");
     }
-    // The official endpoint, with a trailing slash, is not foreign.
     let mut pairs = base.to_vec();
     pairs.push(("ANTHROPIC_BASE_URL", "https://API.anthropic.com/ "));
     assert_eq!(
@@ -2238,7 +2192,6 @@ async fn claude_suppresses_local_credentials_for_env_tokens_and_wrappers_but_kee
     .await;
     let usage = source(&api);
 
-    // Baseline: default binary and custom CLAUDE_CONFIG_DIR profile both work.
     let mut scope = session(
         "claude",
         &[("HOME", &home_s), ("CLAUDE_CONFIG_DIR", &custom_s)],
@@ -2256,7 +2209,6 @@ async fn claude_suppresses_local_credentials_for_env_tokens_and_wrappers_but_kee
         Some("work-account@example.test")
     );
 
-    // Session scope suppresses the disk login for env tokens and wrapper commands.
     type Override<'a> = (Vec<(&'a str, &'a str)>, Option<Launch>);
     let overrides: Vec<Override> = vec![
         (
@@ -2293,7 +2245,6 @@ async fn claude_suppresses_local_credentials_for_env_tokens_and_wrappers_but_kee
         );
     }
 
-    // Global scope also suppresses the disk login for a wrapper or env token.
     let mut scope = global(home.path(), &[]);
     scope.launch = launch(
         "/opt/homebrew/bin/teamcodex",
@@ -2319,7 +2270,6 @@ async fn claude_suppresses_local_credentials_for_env_tokens_and_wrappers_but_kee
         assert!(usage.discover(&scope).await.expect("discover").is_empty());
     }
 
-    // A plain `claude.exe` launch is the default binary, not a wrapper; its HOME wins.
     let mut scope = global(Path::new("/unused"), &[]);
     scope.launch = launch("C:\\Tools\\Claude.EXE", &[], &[("HOME", &home_s)]);
     let accounts = usage.discover(&scope).await.expect("discover");
@@ -2327,10 +2277,6 @@ async fn claude_suppresses_local_credentials_for_env_tokens_and_wrappers_but_kee
     assert_eq!(accounts[0].key, "default-account.org");
 }
 
-// ---------------------------------------------------------------- live
-
-/// Reads the real Claude Code login on this machine and prints the report.
-/// `cargo test -p paseo-plugins claude_live -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "reads the real Claude login and calls api.anthropic.com"]
 async fn claude_live_report() {

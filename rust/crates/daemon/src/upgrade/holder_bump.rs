@@ -1,36 +1,3 @@
-//! A holder protocol bump: the candidate speaks another agent session holder
-//! protocol than the holder that runs the agents, so it cannot attach to it.
-//! The upgrade replaces the holder along with the daemon:
-//!
-//! 1. Before the drain, [`detect`]: this daemon still attaches to the holder,
-//!    and the candidate runs holder mode (`holder-capable`) with another
-//!    protocol. Any other attach failure stays a preflight failure.
-//! 2. In the standby, before the trial, holding the daemon lock as the
-//!    cutover does, [`hand_over`]: stop the holder (`holder-stop`, waiting
-//!    up to `drain_secs` for turns, retried while an approval is open; then
-//!    SIGTERM, which interrupts what still runs), snapshot the agent store,
-//!    and start the holder from the candidate on the same store. Its startup
-//!    recovers the agents as after a restart.
-//! 3. On a pass the candidate's holder stays. On a fail or a stop,
-//!    [`hand_back`]: stop the candidate's holder the same way (its own
-//!    `holder-stop`), restore the agent store snapshot if this build no
-//!    longer reads the store, and start this build's holder.
-//! 4. A daemon that starts after a standby died mid-bump ([`recover`]) stops
-//!    a holder of another protocol and restores the store the same way; its
-//!    start then starts this build's holder.
-//!
-//! SIGTERM is the fallback because a holder of any protocol stops cleanly on
-//! it.
-//!
-//! A refresh replaces a holder the candidate could attach to but that runs
-//! another build, so holder code ships without a protocol bump. Preflight
-//! sets `holder_refresh` only while no agent is busy; [`hand_over`] then asks
-//! the holder to stop once, without waiting. A holder that refuses (a turn
-//! started meanwhile) keeps serving and the candidate attaches to it: a
-//! refresh never interrupts a turn. The same rule applies on handback when
-//! the candidate accepted work during its trial. After an interrupted
-//! refresh [`recover`] leaves the compatible holder running.
-
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,9 +8,7 @@ use tokio::time::Instant;
 use super::{HolderBump, HolderRefresh, dir};
 use crate::holder_owner::{OWNER_LOCK, check_store, claimed};
 
-/// How long a holder may take to exit after SIGTERM.
 const TERM_WAIT: Duration = Duration::from_secs(60);
-/// Between refused graceful stops (an open approval).
 const RETRY: Duration = Duration::from_secs(1);
 
 fn marker(home: &Path) -> PathBuf {
@@ -54,14 +19,10 @@ fn store(home: &Path) -> anyhow::Result<PathBuf> {
     Ok(crate::holder_fixture::marked_store(home, &marker(home))?.1)
 }
 
-/// `upgrade/<attempt>.agents.db`: the agent store as the old holder left it.
 fn snapshot_path(home: &Path, attempt: &str) -> PathBuf {
     dir(home).join(format!("{attempt}.agents.db"))
 }
 
-/// Before the drain, after the candidate's `holder-probe` failed: whether
-/// the candidate runs holder mode with another protocol than the holder
-/// this daemon attaches to.
 pub(super) async fn detect(
     home: &Path,
     candidate: &Path,
@@ -81,16 +42,12 @@ pub(super) async fn detect(
     }))
 }
 
-/// `holder-capable protocol <n> enabled <bool>` ([`super::holder_capable_line`]).
 fn parse_capable(line: &str) -> Option<(u32, bool)> {
     let rest = line.strip_prefix("holder-capable protocol ")?;
     let (protocol, enabled) = rest.split_once(" enabled ")?;
     Some((protocol.parse().ok()?, enabled.parse().ok()?))
 }
 
-/// The standby's step before the trial; see the module docs. Returns the
-/// note for the trial record. On an error this build's holder serves the
-/// store again, or the error says why it does not.
 pub(super) async fn hand_over(
     home: &Path,
     attempt: &str,
@@ -101,9 +58,6 @@ pub(super) async fn hand_over(
     this: &Path,
 ) -> anyhow::Result<HandOver> {
     let store = store(home)?;
-    // As for the cutover: no daemon starts on the home meanwhile. The lock
-    // records the address the standby holds: the holder takes the agents'
-    // MCP URL from it.
     let _daemon = crate::pidfile::acquire(home, listen)
         .context("hold the daemon lock while the holder is replaced")?;
     let how = match why {
@@ -112,8 +66,6 @@ pub(super) async fn hand_over(
                 .await
                 .context("stop the running agent holder")?
         }
-        // Only an idle holder: it refuses at once while a turn runs or an
-        // approval waits, and then keeps serving.
         Replacement::Refresh(r) => match crate::holder_owner::stop(home, 0).await {
             Ok(()) => "stopped idle".to_string(),
             Err(e) => {
@@ -163,38 +115,25 @@ pub(super) async fn hand_over(
     )))
 }
 
-/// Why the standby replaces the holder.
 pub(super) enum Replacement {
-    /// The candidate cannot attach: the holder is replaced, interrupting
-    /// turns that outlast the wait.
     Bump(HolderBump),
-    /// The candidate attaches but is another build: the holder is replaced
-    /// only while idle.
     Refresh(HolderRefresh),
 }
 
-/// What [`hand_over`] did, with the note for the trial record.
 pub(super) enum HandOver {
     Replaced(String),
-    /// A refresh found the holder busy; it keeps serving.
     Kept(String),
 }
 
-/// After a pass: the snapshot is not needed.
 pub(super) fn passed(home: &Path, attempt: &str) {
     let _ = std::fs::remove_file(snapshot_path(home, attempt));
 }
 
-/// What [`hand_back`] did.
 pub(super) struct Handback {
-    /// The snapshot replaced an agent store this build no longer reads.
     pub restored: bool,
-    /// Why this build's holder does not run; serving again fails closed.
     pub error: Option<String>,
 }
 
-/// After a fail or a stop; see the module docs. `cap` bounds the wait for
-/// the candidate holder's turns.
 pub(super) async fn hand_back(
     home: &Path,
     record: &super::UpgradeRecord,
@@ -204,8 +143,6 @@ pub(super) async fn hand_back(
     this: &Path,
 ) -> Handback {
     let mut restored = false;
-    // A candidate that has not exited yet may still hold it. The address
-    // as in [`hand_over`].
     let _daemon = crate::pidfile::acquire(home, listen)
         .inspect_err(|e| tracing::warn!("upgrade handback: {e:#}"))
         .ok();
@@ -217,8 +154,6 @@ pub(super) async fn hand_back(
         } else if let Err(e) = crate::holder_owner::stop(home, 0).await
             && claimed(home)?
         {
-            // A failed trial can leave work waiting for the standby to serve
-            // again. Verify the live owner before discarding its backup.
             crate::holder_probe(home)
                 .await
                 .context("probe the refreshed agent holder")?;
@@ -243,9 +178,6 @@ pub(super) async fn hand_back(
     }
 }
 
-/// After a standby died mid-bump, before this daemon starts its holder:
-/// stop a holder of another protocol and restore the agent store if this
-/// build no longer reads it. Returns whether it restored.
 pub(super) fn recover(home: &Path, attempt: &str) -> bool {
     let result = (|| {
         if std::fs::symlink_metadata(marker(home)).is_err() {
@@ -264,7 +196,6 @@ pub(super) fn recover(home: &Path, attempt: &str) -> bool {
             terminate(home, None)?;
         }
         if claimed(home)? {
-            // This build's holder: it reads the store.
             let _ = std::fs::remove_file(snapshot_path(home, attempt));
             return Ok(false);
         }
@@ -276,7 +207,6 @@ pub(super) fn recover(home: &Path, attempt: &str) -> bool {
     })
 }
 
-/// The protocol in the holder's endpoint record, when one is published.
 fn endpoint_protocol(home: &Path) -> Option<u32> {
     let record = home
         .join(paseo_agents::holder::DIRECTORY)
@@ -285,8 +215,6 @@ fn endpoint_protocol(home: &Path) -> Option<u32> {
     u32::try_from(v.get("protocol")?.as_u64()?).ok()
 }
 
-/// Stop the holder that owns the store: `graceful(wait_secs)` until it
-/// succeeds or `cap` passes, then SIGTERM. Returns how it stopped.
 async fn stop_holder<F, Fut>(home: &Path, cap: Duration, mut graceful: F) -> anyhow::Result<String>
 where
     F: FnMut(u64) -> Fut,
@@ -318,8 +246,6 @@ where
     ))
 }
 
-/// The candidate's `daemon holder-stop`: it speaks the protocol of the
-/// holder it started.
 async fn candidate_stop(home: &Path, candidate: &Path, wait: u64) -> anyhow::Result<()> {
     let wait_arg = format!("--wait={wait}s");
     let output = super::run_candidate_with(
@@ -338,8 +264,6 @@ async fn candidate_stop(home: &Path, candidate: &Path, wait: u64) -> anyhow::Res
     Ok(())
 }
 
-/// SIGTERM the holder that owns the store, and wait until it has released
-/// the store and removed its endpoint.
 pub(super) fn terminate(home: &Path, expected_pid: Option<u32>) -> anyhow::Result<()> {
     if !claimed(home)? {
         return Ok(());
@@ -368,7 +292,6 @@ pub(super) fn terminate(home: &Path, expected_pid: Option<u32>) -> anyhow::Resul
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    // Its last database connections close as the process exits.
     let gone = std::time::Instant::now() + Duration::from_secs(5);
     while rustix::process::test_kill_process(pid).is_ok() && std::time::Instant::now() < gone {
         std::thread::sleep(Duration::from_millis(25));
@@ -380,7 +303,6 @@ pub(super) fn terminate(home: &Path, expected_pid: Option<u32>) -> anyhow::Resul
     Ok(())
 }
 
-/// `VACUUM INTO` a private copy of the stopped holder's store.
 fn snapshot_store(store: &Path, dest: &Path) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(dest);
     let c = paseo_core::db::connect(store, rusqlite::OpenFlags::default())?;
@@ -389,9 +311,6 @@ fn snapshot_store(store: &Path, dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// With no holder running: keep the agent store when this build can own it,
-/// else set it aside as `upgrade/<attempt>.failed.agents.db` and put the
-/// snapshot back. Removes the snapshot. Returns whether it restored.
 fn restore(home: &Path, attempt: &str) -> anyhow::Result<bool> {
     let snapshot = snapshot_path(home, attempt);
     let store = store(home)?;

@@ -1,6 +1,3 @@
-//! Which Codex logins a scope can see. Port of `globalRoutes`, `sessionRoutes` and
-//! `shouldSuppressLocalCodexAuth`; the OpenCode, Pi and OMP routes are deferred past v1.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -12,7 +9,6 @@ use super::keyring::KeyringLogins;
 
 type Env = BTreeMap<String, String>;
 
-/// `env.NAME || ...`: unset and empty are the same.
 fn var<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
     env.get(name).map(String::as_str).filter(|v| !v.is_empty())
 }
@@ -21,8 +17,6 @@ fn has_non_empty(env: &Env, name: &str) -> bool {
     env.get(name).is_some_and(|v| !v.trim().is_empty())
 }
 
-/// Flags that point Codex at a profile, endpoint or credentials other than the local store
-/// (`CODEX_ISOLATING_FLAGS` in the TypeScript usage source).
 const CODEX_ISOLATING_FLAGS: &[&str] = &[
     "-c",
     "--config",
@@ -35,11 +29,6 @@ const CODEX_ISOLATING_FLAGS: &[&str] = &[
     "--startup-sign-out",
 ];
 
-/// Skip the local `auth.json` when Codex authenticates through `CODEX_API_KEY`,
-/// `CODEX_ACCESS_TOKEN`, a custom `OPENAI_BASE_URL`, or a wrapper command. A plain
-/// `OPENAI_API_KEY` does not count: Codex login never selects an account from it, so exporting it
-/// in a shell must not hide a ChatGPT login. Custom `CODEX_HOME` profiles on the default binary
-/// are unaffected.
 fn should_suppress_local_codex_auth(env: &Env, launch: Option<&Launch>) -> bool {
     paseo_plugin::usage::is_wrapper_launch(launch, "codex", CODEX_ISOLATING_FLAGS)
         || has_non_empty(env, "CODEX_API_KEY")
@@ -47,8 +36,6 @@ fn should_suppress_local_codex_auth(env: &Env, launch: Option<&Launch>) -> bool 
         || has_non_empty(env, "OPENAI_BASE_URL")
 }
 
-/// The scope's environment with its launch's on top: a provider's launch carries its whole
-/// environment, a configured-provider scope's own `env` only its locators.
 fn launch_env(scope: &UsageScope) -> Env {
     let mut env = scope.env.clone();
     if let Some(launch) = &scope.launch {
@@ -57,7 +44,6 @@ fn launch_env(scope: &UsageScope) -> Env {
     env
 }
 
-/// The login files a scope reads, and the home the Codex it launches would sign in from.
 #[derive(Default)]
 struct Routes {
     paths: Vec<String>,
@@ -73,7 +59,6 @@ fn global_routes(scope: &UsageScope, home: &str) -> Routes {
             .unwrap_or(home),
         None => home,
     };
-    // OpenCode (auth.json and opencode.db), Pi and OMP logins are deferred past v1.
     if should_suppress_local_codex_auth(&codex_env, launch) {
         return Routes::default();
     }
@@ -98,10 +83,8 @@ fn codex_home(env: &Env, user_home: &str) -> String {
 
 fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Routes {
     if provider != "codex" {
-        // OpenCode, Pi and OMP sessions on `openai/*` models are deferred past v1.
         return Routes::default();
     }
-    // A provider's launch carries its whole environment; the scope's is only locators.
     let launch = scope.launch.as_ref();
     let codex_env = launch_env(scope);
     let home = match launch {
@@ -120,18 +103,15 @@ fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Routes {
     }
 }
 
-/// How this scope starts Codex. A launch carries the provider's whole environment.
 fn keyring_launch(scope: &UsageScope) -> Launch {
     let mut launch = scope.launch.clone().unwrap_or_else(|| Launch {
         command: "codex".into(),
         args: Vec::new(),
         env: scope.env.clone(),
     });
-    // The native adapter's command already ends in the subcommand the keyring lookup adds.
     if let Some(at) = launch.args.iter().position(|arg| arg == "app-server") {
         launch.args.truncate(at);
     }
-    // Ask the Codex that agents run: without a configured command, `CODEX_PATH` selects it.
     if launch.command == "codex"
         && let Some(path) = var(&launch.env, "CODEX_PATH")
     {
@@ -140,8 +120,6 @@ fn keyring_launch(scope: &UsageScope) -> Launch {
     launch
 }
 
-/// `auth.json` is Codex's default store. Without it the login may be in the keyring, which only
-/// Codex reads.
 async fn keyring_account(
     scope: &UsageScope,
     codex_home: &str,

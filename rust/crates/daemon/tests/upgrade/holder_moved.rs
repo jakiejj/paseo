@@ -1,14 +1,3 @@
-//! A cutover by a daemon whose running executable was moved away, as the
-//! macOS deploy does: it runs a build from a staged app bundle with `--exe`
-//! naming the installed one, and a pass moves the bundle into place. The next
-//! upgrade's standby starts the holder from that stable path, not from the
-//! running executable's old path. Here the staged copy is deleted, which is
-//! what Linux reports for such a path (`<path> (deleted)`).
-//!
-//! `holder-status` then probes the running holder, which closes the probe's
-//! connection after its answer: on macOS the probe failed with `ENOTCONN`
-//! reading the peer's credentials after that.
-
 use std::path::Path;
 
 use anyhow::{Context, ensure};
@@ -42,7 +31,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let first = service.id().context("daemon pid")?;
     local(home).await?.shutdown().await;
     ensure!(owner(home) == Some(first));
-    // The pass that installed this build moved it away from where it runs.
     std::fs::remove_file(&staged)?;
 
     let client = local(home).await?;
@@ -81,7 +69,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "the holder runs {command:?}, not {exe}"
     );
 
-    // The status probe answers from the running holder.
     let status = cli(&installed, home, &["daemon", "holder-status"])
         .output()
         .await?;

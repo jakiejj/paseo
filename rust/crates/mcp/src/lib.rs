@@ -1,19 +1,3 @@
-//! MCP endpoint for agents (D2, D8): `POST /mcp` exposes every registry method
-//! marked `mcp` as a tool, authenticated with the caller's own token
-//! (agent or client). Method names: API.md.
-//!
-//! Streamable HTTP transport. Replies are JSON, except a `tools/call` that carries
-//! `_meta.progressToken` from a client that accepts `text/event-stream`: it gets an SSE stream with `notifications/progress` every
-//! 10 seconds until the result, so a slow tool such as `speak` outlasts the
-//! client's tool timeout (60 s in Claude Code and Pi, reset on progress). The server is stateless:
-//! it hands out an `Mcp-Session-Id` on `initialize` so clients that expect one
-//! are happy, but never requires it, so a daemon restart does not break agents.
-//! `GET /mcp` gets 405, which tells clients there is no SSE stream to open.
-//!
-//! Every tool takes an optional `host` argument (a host id from `host.list`).
-//! The call then runs on that cluster host through `ctx.call`, as the same
-//! caller, so an agent can delegate work to another machine (D11).
-
 mod access;
 mod oauth;
 mod store;
@@ -31,20 +15,12 @@ use paseo_core::{Ctx, Registry};
 use serde_json::{Map, Value, json};
 pub use store::MIGRATIONS;
 
-/// Newest first; an unknown requested version gets the newest.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const SESSION_HEADER: &str = "mcp-session-id";
-/// Sent by clients after `initialize` (MCP 2025-06-18); an unsupported value is a 400.
 const VERSION_HEADER: &str = "mcp-protocol-version";
-/// Most messages one JSON-RPC batch may carry; a longer batch is refused whole.
-/// Batching was dropped in MCP 2025-06-18; older clients still send small ones.
 pub const MAX_BATCH: usize = 10;
-/// Longest `agent_wait` one tool call may block. A longer (or missing)
-/// `timeout_ms` is cut to this; agents wait again on timeout.
 pub const MAX_WAIT_MS: u64 = 10 * 60 * 1000;
 
-/// How often a call that asked for progress hears the tool is still working: well inside
-/// the 60 s MCP clients wait on a silent call.
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 const PARSE_ERROR: i64 = -32700;
@@ -52,8 +28,6 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// Register the `/mcp` HTTP route. Only POST is routed; axum answers other
-/// methods (GET, DELETE) with 405.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     store::init(ctx).await?;
     access::register(reg);
@@ -105,7 +79,6 @@ async fn handle_post(
         }
         Value::Array(items) => {
             let init = items.iter().any(is_initialize);
-            // Concurrently, so a batch takes as long as its slowest call.
             let out: Vec<Value> = futures::future::join_all(
                 items.into_iter().map(|m| handle_message(&ctx, &caller, m)),
             )
@@ -127,13 +100,10 @@ async fn handle_post(
     };
     match reply {
         Some(v) => json_response(v, initialized),
-        // Only notifications or client responses: nothing to say.
         None => StatusCode::ACCEPTED.into_response(),
     }
 }
 
-/// Whether the client named `text/event-stream` in `Accept`. MCP clients must; a
-/// forwarder that sends `*/*` reads the reply as JSON.
 fn accepts_stream(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT)
@@ -142,7 +112,6 @@ fn accepts_stream(headers: &HeaderMap) -> bool {
         .any(|v| v.to_ascii_lowercase().contains("text/event-stream"))
 }
 
-/// The progress token of a `tools/call` request that asked for progress.
 fn progress_token(m: &Value) -> Option<Value> {
     if m.get("method").and_then(Value::as_str) != Some("tools/call") || m.get("id").is_none() {
         return None;
@@ -152,8 +121,6 @@ fn progress_token(m: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// Run one call as an SSE stream: `notifications/progress` every 10 seconds,
-/// then the reply. The call runs inside the stream, so a client that hangs up cancels it.
 fn progress_stream(ctx: Ctx, caller: Identity, msg: Value, token: Value) -> Response {
     let call = Box::pin(async move { handle_message(&ctx, &caller, msg).await });
     let start = tokio::time::Instant::now() + PROGRESS_INTERVAL;
@@ -196,8 +163,6 @@ fn json_response(v: Value, new_session: bool) -> Response {
     resp
 }
 
-/// Streamable HTTP: input the server cannot accept is a 400, with the
-/// JSON-RPC error as the body.
 fn bad_request(code: i64, message: &str) -> Response {
     let mut resp = json_response(rpc_error(Value::Null, code, message), false);
     *resp.status_mut() = StatusCode::BAD_REQUEST;
@@ -208,7 +173,6 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// Handle one JSON-RPC message. `None` for notifications and client responses.
 async fn handle_message(ctx: &Ctx, caller: &Identity, msg: Value) -> Option<Value> {
     let Value::Object(mut m) = msg else {
         return Some(rpc_error(
@@ -226,10 +190,8 @@ async fn handle_message(ctx: &Ctx, caller: &Identity, msg: Value) -> Option<Valu
                 "bad method",
             ));
         }
-        // A response to a server request; we never send any, so ignore it.
         None => return None,
     };
-    // Notifications (`notifications/initialized`, `notifications/cancelled`) need no reply.
     let id = m.remove("id")?;
     let params = m.remove("params").unwrap_or(Value::Null);
     let reply = match method.as_str() {
@@ -262,7 +224,6 @@ fn initialize(params: &Value) -> Value {
     })
 }
 
-/// MCP tool names may not contain dots in many clients.
 fn tool_name(method: &str) -> String {
     if method == "change_request.subscribe" {
         return "subscribe_change_request".into();
@@ -282,14 +243,12 @@ fn tool_name(method: &str) -> String {
     if method == "agent.origin" {
         return "message_origin".into();
     }
-    // The tool voice mode tells agents to answer with (TS `speak`).
     if method == "voice.speak" {
         return "speak".into();
     }
     method.replace('.', "_")
 }
 
-/// Tools the caller may actually call: an agent never sees client-only methods.
 fn list_tools(ctx: &Ctx, caller: &Identity) -> Vec<Value> {
     ctx.registry()
         .methods
@@ -329,11 +288,8 @@ fn list_tools(ctx: &Ctx, caller: &Identity) -> Vec<Value> {
         .collect()
 }
 
-/// The routing argument every tool accepts; see the module docs.
 const HOST_ARG: &str = "host";
 
-/// True when the method's own params already have a `host` field; that tool
-/// keeps its meaning of `host` and always runs locally.
 fn has_own_host(schema: &Value) -> bool {
     schema
         .get("properties")
@@ -341,7 +297,6 @@ fn has_own_host(schema: &Value) -> bool {
         .is_some()
 }
 
-/// [`input_schema`] plus the optional `host` routing argument.
 fn tool_schema(params_schema: &Value) -> Value {
     let mut s = input_schema(params_schema);
     if !has_own_host(&s)
@@ -361,8 +316,6 @@ fn tool_schema(params_schema: &Value) -> Value {
     s
 }
 
-/// MCP wants a plain object schema; schemars adds `$schema`/`title` noise and
-/// emits non-object roots for odd param types.
 fn input_schema(schema: &Value) -> Value {
     let mut s = match schema {
         Value::Object(m) => m.clone(),
@@ -391,7 +344,6 @@ async fn call_tool(ctx: &Ctx, caller: &Identity, params: Value) -> Result<Value,
         .get("name")
         .and_then(Value::as_str)
         .ok_or((INVALID_PARAMS, "missing tool name".to_string()))?;
-    // Map back through the registry so only `mcp` methods are reachable.
     let (method, own_host) = ctx
         .registry()
         .methods
@@ -453,11 +405,6 @@ async fn call_tool(ctx: &Ctx, caller: &Identity, params: Value) -> Result<Value,
     )
 }
 
-/// Decode the escapes `terminal_input` documents for models, which write `\r`
-/// as two characters: `\r`, `\n`, `\t`, `\\`, `\xHH` and `\uHHHH`. A
-/// backslash before anything else stays as typed. Only the MCP tool decodes:
-/// clients send keystrokes through `terminal.input` as raw bytes, where `\r`
-/// typed in a shell must stay `\r`.
 fn decode_terminal_escapes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -495,7 +442,6 @@ fn decode_terminal_escapes(s: &str) -> String {
     out
 }
 
-// Old MCP clients expect the unpaged RPC array from these names.
 fn legacy_list_name(method: &str) -> Option<&'static str> {
     match method {
         "agent.list" => Some("agent_list"),
@@ -654,9 +600,6 @@ fn compact_page(name: &str, result: &mut Value) {
     }
 }
 
-/// Clamp `timeout_ms` to [`MAX_WAIT_MS`], filling it in when missing so the
-/// cap holds whatever the daemon's default. A non-number is left for the
-/// method to reject.
 fn cap_wait(args: &mut Value) {
     if let Value::Object(m) = args {
         let t = match m.get("timeout_ms") {
@@ -771,7 +714,6 @@ mod tests {
         let s = json!({"type": "object", "properties": {"a": {"type": "string"}}});
         assert_eq!(tool_schema(&s)["properties"]["host"]["type"], "string");
         assert!(tool_schema(&Value::Null)["properties"]["host"].is_object());
-        // A method with its own `host` field keeps it as is.
         let own = json!({"type": "object", "properties": {"host": {"type": "integer"}}});
         assert_eq!(tool_schema(&own)["properties"]["host"]["type"], "integer");
     }
@@ -788,11 +730,9 @@ mod tests {
             (r"\x1b[A", "\u{1b}[A"),
             (r"C:\\dir", r"C:\dir"),
             (r"\\r", r"\r"),
-            // Plain text, and a backslash before anything else, stays as typed.
             ("hello world", "hello world"),
             (r"grep -E 'a\|b' \d \w", r"grep -E 'a\|b' \d \w"),
             (r"\xZZ \u12 \u{41} \", r"\xZZ \u12 \u{41} \"),
-            // A control character that already arrived decoded stays one.
             ("ls\r", "ls\r"),
         ];
         for (input, want) in cases {

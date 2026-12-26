@@ -1,14 +1,3 @@
-//! An attached daemon after transient holder socket loss: it reattaches to
-//! the same holder generation and process, only while it still holds the
-//! lease, and never launches an owner. Idempotent requests (reads, and a
-//! prompt or create with an `op`) are sent again after a lost reply and
-//! applied once, with the original caller; others report an unknown outcome.
-//! Status probes never move the lease. A foreign controller, a new holder
-//! generation and a missing endpoint fence the daemon for good.
-//!
-//! The holder drops chosen replies after applying them
-//! (`PASEO_HOLDER_FAULT_DROP_REPLY`, the `holder-fault` feature).
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -46,7 +35,6 @@ pub async fn reconnects() -> anyhow::Result<()> {
             );
         }
     }
-    // Whatever is left: a daemon, holders (maybe stopped), their adapters.
     if let Ok(Some(pid)) = paseo_daemon::pidfile::running(home) {
         let _ = signal(pid, "-KILL");
     }
@@ -146,8 +134,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     let ws = Client::connect(&ws_url, &token).await?;
     ensure!(reattached(home) == 0);
 
-    // Same-op lost replies: the holder applied the create, then the prompt;
-    // the daemon reattaches and sends each again, and the op applies once.
     let create = json!({
         "workspace_id": workspace, "provider": "codex",
         "prompt": "needs permission", "op": "create-lost",
@@ -164,7 +150,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     ensure!(listed.as_array().is_some_and(|a| a.len() == 1), "{listed}");
     let id = created.id.clone();
     let idv = json!({"id": id});
-    // A lost read reply is read again.
     let mut agent = get(&ws, &id).await?;
     ensure!(reattached(home) == 2, "the lost read reply reattached");
     tokio::time::timeout(TIMEOUT, async {
@@ -186,10 +171,8 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     assert_eq!(ws.call("agent.prompt", lost, None).await?, accepted);
     let queued = queue(&ws, &idv).await?;
     assert_eq!(texts(&queued), [LOST]);
-    // Sent again as the original caller.
     assert_eq!(queued[0]["sender"], CLIENT);
 
-    // Not idempotent: a prompt without an op is never sent twice.
     let (code, message) = fails(&ws, "agent.prompt", json!({"id": id, "text": NO_OP})).await?;
     assert_eq!(code, "unavailable");
     ensure!(
@@ -200,9 +183,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     ensure!(reattached(home) == 4, "the next request reattached");
     ws.shutdown().await;
 
-    // Authorization holds on the retried request: the agent's own token
-    // (the holder issued it at launch) is refused again, not sent with the
-    // daemon's authority.
     stop(home, first).await?;
     let (_, agent_token) = launch_token(home)?;
     let mut second = daemon(home, 2)?;
@@ -224,8 +204,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     let ws = Client::connect(&ws_url, &token).await?;
     assert_eq!(texts(&queue(&ws, &idv).await?), [LOST, NO_OP]);
 
-    // Not idempotent: a permission answer is never sent twice. The answer
-    // took, and the turn and queue run once each.
     let pending = ws.call("agent.permissions", idv.clone(), None).await?;
     let (code, message) = fails(
         &ws,
@@ -262,8 +240,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
         "provider turns {turns:?}"
     );
 
-    // Status versus reconnect: probes never take or move the lease, and an
-    // attached daemon goes on without reattaching.
     let (_, lease) = serving(home).await?;
     let before = reattached(home);
     for _ in 0..2 {
@@ -273,8 +249,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     assert_eq!(reattached(home), before);
     assert_eq!(serving(home).await?.1, lease);
 
-    // A stopped holder is unreachable: the daemon reports it and does not
-    // reattach until it answers again, then reattaches to the same process.
     signal(holder, "-STOP")?;
     let (code, _) = fails(&ws, "agent.get", idv.clone()).await?;
     assert_eq!(code, "unavailable");
@@ -289,8 +263,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     let (lock, resumed) = serving(home).await?;
     ensure!(lock == u64::from(holder) && resumed > lease);
 
-    // A foreign controller takes the lease: the daemon never takes it back,
-    // and stays fenced after the other one leaves.
     let foreign = paseo_agents::holder::Controller::connect_to_store(home, &store).await?;
     let (code, message) = fails(&ws, "agent.get", idv.clone()).await?;
     assert_eq!(code, "unavailable");
@@ -311,13 +283,11 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     ws.shutdown().await;
     stop(home, second).await?;
 
-    // A restarted daemon attaches again from the start.
     let mut third = daemon(home, 3)?;
     unix_client(home, &mut third).await?.shutdown().await;
     let ws = Client::connect(&ws_url, &token).await?;
     assert_eq!(get(&ws, &id).await?.id, id);
 
-    // A new holder generation behind the daemon's back is never adopted.
     signal(holder, "-TERM")?;
     until("the holder to stop", || !alive(holder)).await?;
     let mut replacement = command(home, &["daemon", "holder-run"])
@@ -338,8 +308,6 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     ws.shutdown().await;
     stop(home, third).await?;
 
-    // A holder that stopped leaves no endpoint: the daemon stays fenced and
-    // launches nothing.
     let mut fourth = daemon(home, 4)?;
     unix_client(home, &mut fourth).await?.shutdown().await;
     let ws = Client::connect(&ws_url, &token).await?;

@@ -1,8 +1,3 @@
-//! A small ACP (Agent Client Protocol) client: newline-delimited JSON-RPC 2.0
-//! over the adapter's stdio. Hand-rolled instead of the `agent-client-protocol`
-//! crate: we need five requests and two inbound messages, and owning the
-//! framing lets us keep notification order exactly as the agent sent it.
-
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
@@ -16,14 +11,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-/// ACP protocol version we speak.
 pub const PROTOCOL_VERSION: u64 = 1;
-/// ACP's `authRequired` error code.
 const AUTH_REQUIRED: i64 = -32000;
-/// [`RpcError::closed`]: the agent process is gone. Ours, not the agent's,
-/// and apart from [`AUTH_REQUIRED`].
 const PROCESS_EXITED: i64 = -32099;
-/// Stderr lines kept: enough for the 4000 characters TypeScript searches for a cause.
 const STDERR_TAIL: usize = 200;
 const IN_PROCESS_BUF: usize = 1 << 20;
 
@@ -61,7 +51,6 @@ impl RpcError {
             data: None,
         }
     }
-    /// The reply to a request the agent withdrew (`$/cancel_request`).
     pub fn request_cancelled() -> Self {
         Self {
             code: -32800,
@@ -82,17 +71,6 @@ impl RpcError {
         }
     }
 
-    /// Why the provider cannot run turns now, when the adapter said so with
-    /// a structured code: `auth`, `usage_limit` or `rate_limit`. A build
-    /// cannot fix these, so an upgrade trial does not blame the build for
-    /// them. Read from the error's code and `data`, never its text:
-    /// - ACP's `authRequired` code;
-    /// - `data.errorKind`, the Claude Agent SDK's assistant message error
-    ///   that claude-agent-acp passes on (`rate_limit`, `billing_error`,
-    ///   `authentication_failed` and the other account and credential kinds);
-    /// - `data.codexErrorInfo`, Codex's turn error (codex-acp and the native
-    ///   adapter): `usageLimitExceeded`, `unauthorized`, or a variant with
-    ///   `httpStatusCode` 401 or 429.
     pub fn unavailable(&self) -> Option<&'static str> {
         if self.code == AUTH_REQUIRED {
             return Some("auth");
@@ -131,50 +109,31 @@ impl RpcError {
     }
 }
 
-/// Receives what the agent sends us.
 #[async_trait]
 pub trait Handler: Send + Sync + 'static {
-    /// Called inline by the reader, so notifications are handled in order and
-    /// before the response that follows them (ACP sends a turn's updates before
-    /// the `session/prompt` result).
     async fn notification(&self, conn: &Arc<Conn>, method: &str, params: Value);
-    /// Agent-to-client request. Runs in its own task (it may wait on a person).
     async fn request(
         &self,
         conn: &Arc<Conn>,
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError>;
-    /// The process exited or its stdout closed.
     async fn closed(&self, conn: &Arc<Conn>);
-    /// The process exited, for one spawned with a grace period: once, before
-    /// [`Handler::closed`], and also while something else holds its stdout open.
     async fn process_exited(&self, _conn: &Arc<Conn>, _status: Option<std::process::ExitStatus>) {}
-    /// A JSON object that is neither a request, a response nor a notification: a
-    /// provider's own line protocol on the same stdio (Claude Code's stream-json).
-    /// Called inline by the reader, in order. Ignored unless the handler wants it.
     async fn message(&self, _conn: &Arc<Conn>, _msg: Value) {}
-    /// Called inline by the reader before a request's own task runs, so that the
-    /// handler can order it against the notifications around it.
     fn arriving(&self, _method: &str, _id: &Value) {}
-    /// The reply to a request sent with [`Conn::send_answered`]. Called inline by the reader, so
-    /// that the updates before the reply are handled and those after it are not.
     async fn answered(&self, _conn: &Arc<Conn>, _id: u64, _res: Result<Value, RpcError>) {}
 }
 
-/// What to run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
-    /// Removed from the environment the command inherits, before `env` applies.
     pub unset_env: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// How the daemon talks to the command.
     pub adapter: Adapter,
 }
 
-/// An ACP adapter, unless the caller says otherwise.
 impl From<paseo_plugin::ProviderLaunch> for Launch {
     fn from(launch: paseo_plugin::ProviderLaunch) -> Self {
         Self {
@@ -187,18 +146,12 @@ impl From<paseo_plugin::ProviderLaunch> for Launch {
     }
 }
 
-/// Starts a native adapter in-process: drives `launch` in `cwd` and returns
-/// the runtime's end of an ACP connection to it ([`Conn::in_process`]).
 pub type NativeSpawn = fn(&Launch, &Path, Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>>;
 
-/// The protocol a provider's command speaks.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum Adapter {
-    /// An ACP adapter on stdio.
     #[default]
     Acp,
-    /// The provider's own protocol, driven by a built-in native adapter that
-    /// presents it to the runtime as an ACP agent.
     Native(NativeSpawn),
 }
 
@@ -215,45 +168,25 @@ impl PartialEq for Adapter {
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
 
 tokio::task_local! {
-    /// Cancelled when the agent withdraws the request being handled.
     static WITHDRAWN: CancellationToken;
-    /// The JSON-RPC id of the agent request currently handled by this task.
     static REQUEST_ID: Value;
 }
 
-/// Inside [`Handler::request`]: cancelled when the agent withdraws that
-/// request with `$/cancel_request`. The handler should then reply soon,
-/// with [`RpcError::request_cancelled`] or a result.
 pub fn request_withdrawn() -> CancellationToken {
     WITHDRAWN.try_with(Clone::clone).unwrap_or_default()
 }
 
-/// The JSON-RPC id of the request currently handled by this task.
 pub fn request_id() -> Option<Value> {
     REQUEST_ID.try_with(Clone::clone).ok()
 }
 
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 
-/// One JSON-RPC connection: to an adapter process over its stdio, or one end
-/// of an in-process pair ([`Conn::in_process`]).
-///
-/// A native adapter (D4) is the agent end of an in-process pair: it
-/// implements [`Handler`] for the ACP requests the runtime sends
-/// (`initialize`, `session/new`, `session/load`, `session/prompt`,
-/// `session/cancel`, `session/set_config_option`, [`STEER_METHOD`],
-/// [`TASKS_METHOD`], [`TASK_STOP_METHOD`]) and sends `session/update` and
-/// `session/request_permission` back through the `Conn` it is handed, so the
-/// runtime drives it exactly like an adapter process.
 pub struct Conn {
-    /// The native Claude transport's client end: it reports its background work
-    /// and safety inputs to the runtime (`runtime::tasks::worker`).
     pub claude_native: bool,
     stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
-    /// Requests whose reply goes to [`Handler::answered`].
     answered: Mutex<HashSet<u64>>,
-    /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
     incoming: Mutex<HashMap<String, CancellationToken>>,
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
@@ -261,15 +194,12 @@ pub struct Conn {
     pid: Option<u32>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     closed: Mutex<bool>,
-    /// The process behind an in-process adapter: killed with this one.
     linked: Mutex<Option<Arc<Conn>>>,
     linked_pid: tokio::sync::watch::Sender<Option<u32>>,
-    /// Set for a process that gets time to clean up; it owns the child and stdin.
     supervised: Option<supervised::Supervised>,
 }
 
 impl Conn {
-    /// Spawn the adapter in `cwd` and start reading its stdout.
     pub fn spawn(
         launch: &Launch,
         cwd: &Path,
@@ -281,8 +211,6 @@ impl Conn {
         }
     }
 
-    /// Spawn `launch` in `cwd` and speak newline-delimited JSON-RPC on its
-    /// stdio, whatever the protocol on top.
     pub fn spawn_process(
         launch: &Launch,
         cwd: &Path,
@@ -291,9 +219,6 @@ impl Conn {
         Self::spawn_command(launch, cwd, handler, std::time::Duration::ZERO, false)
     }
 
-    /// [`Conn::spawn_process`] with exactly `launch.env` as the child's environment, for a
-    /// caller that has decided what a child inherits (`launch::child_env`). A process that
-    /// cleans up on SIGTERM gets `grace` before a kill becomes SIGKILL.
     pub fn spawn_exact(
         launch: &Launch,
         cwd: &Path,
@@ -310,16 +235,11 @@ impl Conn {
         grace: std::time::Duration,
         exact: bool,
     ) -> anyhow::Result<Arc<Conn>> {
-        // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
-        // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
         ensure_working_dir(cwd)?;
         let mut cmd = Command::new(&launch.command);
         if exact {
             cmd.env_clear();
         } else {
-            // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
-            // the adapter's: an agent that runs `paseo` must not inherit them.
-            // Only the provider's configured `env` reaches it.
             for (key, _) in std::env::vars_os() {
                 if key.to_string_lossy().starts_with("PASEO_") {
                     cmd.env_remove(key);
@@ -336,7 +256,6 @@ impl Conn {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Own process group, so killing it also takes down the adapter's children.
         #[cfg(unix)]
         cmd.process_group(0);
         let (supervised, lines) = (!grace.is_zero())
@@ -395,10 +314,6 @@ impl Conn {
         Ok(conn)
     }
 
-    /// An in-process connection: `(client end, agent end)`. `client` handles
-    /// what the agent end sends, `agent` what the client end sends. `linked`
-    /// is the process the agent end drives: killing the client end kills it,
-    /// and the client end reports its pid and stderr.
     pub fn in_process(
         client: Arc<dyn Handler>,
         agent: Arc<dyn Handler>,
@@ -407,8 +322,6 @@ impl Conn {
         Self::in_process_as(client, agent, linked, false)
     }
 
-    /// [`Conn::in_process`] for the native Claude transport, which sets
-    /// [`Conn::claude_native`] on the client end.
     pub fn in_process_as(
         client: Arc<dyn Handler>,
         agent: Arc<dyn Handler>,
@@ -422,8 +335,6 @@ impl Conn {
         )
     }
 
-    /// [`Conn::in_process`] with the client end left as a raw stream, for a test
-    /// that reads the agent's frames in the order it wrote them.
     #[cfg(feature = "test-support")]
     pub fn in_process_raw(agent: Arc<dyn Handler>) -> (tokio::io::DuplexStream, Arc<Conn>) {
         let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
@@ -466,8 +377,6 @@ impl Conn {
         conn
     }
 
-    /// Read messages until the other end closes, or until a line is too large to keep: that ends
-    /// this agent's stream and nothing else.
     fn read<R: AsyncRead + Send + Unpin + 'static>(
         self: Arc<Self>,
         reader: R,
@@ -502,7 +411,6 @@ impl Conn {
                 }
             }
             reader_conn.mark_closed();
-            // Give stderr a moment to drain so the error message has context.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let err = match failure {
                 Some(message) => RpcError::closed(&message),
@@ -532,7 +440,6 @@ impl Conn {
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(_) => {
-                // Some adapters log to stdout; skip anything that is not JSON.
                 tracing::debug!(target: "paseo_agents::acp", "acp: ignoring non-JSON line: {line}");
                 return;
             }
@@ -545,7 +452,6 @@ impl Conn {
         match (method, id) {
             (Some(method), Some(id)) => {
                 let mut params = msg.get("params").cloned().unwrap_or(Value::Null);
-                // `Value` sorts object keys; the form's field order is the agent's.
                 if method == "elicitation/create"
                     && params.is_object()
                     && let Some(order) = crate::elicitation::property_order(line)
@@ -619,7 +525,6 @@ impl Conn {
         }
     }
 
-    /// Write one JSON line as is, outside JSON-RPC framing.
     pub async fn send_raw(&self, msg: &Value) -> Result<(), RpcError> {
         self.write(msg).await
     }
@@ -648,8 +553,6 @@ impl Conn {
         self.send_request(method, params).await?.await
     }
 
-    /// Write a request and return the future of its response. The request is
-    /// on the wire when this returns, so later writes are ordered after it.
     pub async fn send_request(
         &self,
         method: &str,
@@ -659,8 +562,6 @@ impl Conn {
         Ok(reply)
     }
 
-    /// Write a request and return its id and response future. The id lets a
-    /// caller send `$/cancel_request` if the remote peer withdraws it.
     pub async fn send_request_with_id(
         &self,
         method: &str,
@@ -691,14 +592,10 @@ impl Conn {
         Ok((id, reply))
     }
 
-    /// Reserve the id of a request to send with [`Conn::send_answered`], for a caller that must
-    /// know it before the reply can arrive.
     pub fn reserve_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Write a request as `id` ([`Conn::reserve_id`]). Its reply, or the error of a closed
-    /// connection, goes to [`Handler::answered`]; an error returned here does not.
     pub async fn send_answered(
         &self,
         id: u64,
@@ -707,14 +604,12 @@ impl Conn {
     ) -> Result<(), RpcError> {
         paseo_core::lock(&self.answered).insert(id);
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        // Checked after the insert: the reader closes first and then answers what is there.
         let sent = if self.is_closed() {
             Err(RpcError::closed(&self.stderr_tail()))
         } else {
             self.write(&msg).await
         };
         match sent {
-            // The reader answered it already.
             Err(_) if !paseo_core::lock(&self.answered).remove(&id) => Ok(()),
             sent => sent,
         }
@@ -725,21 +620,17 @@ impl Conn {
             .await
     }
 
-    /// The adapter's pid, which is also its process group id.
     pub fn pid(&self) -> Option<u32> {
         self.pid
             .or_else(|| paseo_core::lock(&self.linked).as_ref()?.pid)
     }
 
-    /// Put `process` behind this in-process end, in place of the one before it:
-    /// killing this end kills it.
     pub fn link(&self, process: Option<Arc<Conn>>) {
         let pid = process.as_ref().and_then(|p| p.pid);
         *paseo_core::lock(&self.linked) = process;
         self.linked_pid.send_replace(pid);
     }
 
-    /// The pid of each process [`Conn::link`] puts behind this end.
     pub fn linked_pids(&self) -> tokio::sync::watch::Receiver<Option<u32>> {
         self.linked_pid.subscribe()
     }
@@ -754,14 +645,10 @@ impl Conn {
         *paseo_core::lock(&self.closed)
     }
 
-    /// The process ended, though its stdout may still be open.
     pub fn has_exited(&self) -> bool {
         self.process_exited.is_cancelled()
     }
 
-    /// Take no new requests. An in-process adapter calls this on the runtime's end when its
-    /// process ended, before it answers the turn: the next prompt then starts a new adapter
-    /// instead of reaching this one.
     pub fn mark_closed(&self) {
         *paseo_core::lock(&self.closed) = true;
     }
@@ -770,14 +657,11 @@ impl Conn {
         tail(&self.stderr)
     }
 
-    /// All of the stderr kept, for an adapter that looks for a cause in it.
     pub fn stderr_text(&self) -> String {
         let lines = paseo_core::lock(&self.stderr);
         lines.iter().map(|l| format!("{l}\n")).collect()
     }
 
-    /// The exit status, once stdout closed. None when the process was killed from
-    /// here, or did not exit within two seconds and was killed then.
     pub async fn exit_status(&self) -> Option<std::process::ExitStatus> {
         if let Some(supervised) = &self.supervised {
             return supervised.status();
@@ -795,8 +679,6 @@ impl Conn {
         status
     }
 
-    /// Wait for the child to exit, including when the stdout reader took it for reaping. An
-    /// in-process end waits for the process linked to it now.
     pub async fn wait_for_process_exit(&self) {
         let linked = paseo_core::lock(&self.linked).clone();
         if let Some(process) = linked {
@@ -805,8 +687,6 @@ impl Conn {
         self.process_exited.cancelled().await;
     }
 
-    /// Stop the adapter and everything it started. Signals first: a write
-    /// blocked on a full stdin pipe holds the stdin lock until the process dies.
     pub async fn kill(self: &Arc<Self>) {
         if let Some(supervised) = &self.supervised {
             self.mark_closed();
@@ -818,7 +698,6 @@ impl Conn {
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            // Signal the whole group, so the adapter's children go too.
             let _ = tokio::process::Command::new("kill")
                 .args(["-TERM", "--", &format!("-{pid}")])
                 .stdout(Stdio::null())
@@ -837,13 +716,10 @@ impl Conn {
             });
         }
         self.mark_closed();
-        // Shut the write side down: an in-process peer reads EOF only then.
         let writer = self.stdin.lock().await.take();
         if let Some(mut w) = writer {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), w.shutdown()).await;
         }
-        // A process with a grace period is not gone yet, and a daemon that is shutting down
-        // would leave what it started behind.
         if let Some(process) = linked
             && let Some(supervised) = &process.supervised
         {
@@ -851,7 +727,6 @@ impl Conn {
         }
     }
 
-    /// Reap the process after stdout closed.
     fn reap(&self) {
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
@@ -883,24 +758,12 @@ fn tail(stderr: &Mutex<VecDeque<String>>) -> String {
         .join("\n")
 }
 
-/// The ACP steering extension both Claude and Codex adapters implement
-/// (claude-agent-acp, codex-acp): a message injected into the running turn
-/// instead of queued as a separate `session/prompt`. Not in ACP v1 itself;
-/// ACP v2 (draft) makes every `session/prompt` an insertion instead.
 pub const STEER_METHOD: &str = "_session/steering";
 
-/// Whether an `initialize` result advertises [`STEER_METHOD`]
-/// (`_meta.steering.supported`, a sibling of `agentCapabilities`).
 pub fn steering_supported(init: &Value) -> bool {
     init["_meta"]["steering"]["supported"].as_bool() == Some(true)
 }
 
-/// [`STEER_METHOD`] params. `idleBehavior: promptRequired` makes an adapter
-/// with no running turn answer [`SteerOutcome::NoRunningTurn`] instead of
-/// starting a turn of its own, which the runtime would not track.
-///
-/// `steer_id` names the steer. An adapter that hears when the provider takes the message up sends
-/// a [`STEER_CONSUMED`] update with it, ahead of the reply to it.
 pub fn steer_params(session_id: &str, steer_id: &str, prompt: Vec<Value>) -> Value {
     json!({
         "sessionId": session_id,
@@ -909,17 +772,12 @@ pub fn steer_params(session_id: &str, steer_id: &str, prompt: Vec<Value>) -> Val
     })
 }
 
-/// The `sessionUpdate` kind that says the provider took up the steer `steerId`.
 pub const STEER_CONSUMED: &str = "_paseo_steer_consumed";
 
-/// What a [`STEER_METHOD`] request did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteerOutcome {
-    /// Injected into the running turn.
     Injected,
-    /// The adapter ignored `promptRequired` and started a turn itself.
     StartedNewTurn,
-    /// No turn was running; send it as a prompt instead.
     NoRunningTurn,
 }
 
@@ -934,51 +792,23 @@ pub fn steer_outcome(result: &Value) -> Result<SteerOutcome, RpcError> {
     }
 }
 
-/// The client side of the JetBrains AIR ACP extension: the async tasks, which
-/// claude-agent-acp implements. With it an adapter reports the turn it starts
-/// on its own, as Claude Code does for a background task's notification, as an
-/// `async_task_spawned` session update with `taskType: "turn"`, and its end as
-/// an `async_task_state_update`. Background jobs come as tasks of other types;
-/// the runtime takes those from the provider's task source instead.
-///
-/// `backgroundSubagents` makes a prompt's turn end at its result while
-/// background subagents it spawned still run, as the TS daemon's Claude turn
-/// does. Without it claude-agent-acp holds the `session/prompt` reply until
-/// those subagents finish (its `Turn.deferredSettle`), so the agent stays
-/// `running` for as long as a background agent works, with no turn end. Their
-/// later output comes out of turn, and the `turn` task above runs the
-/// follow-up their results start.
 pub fn air_client_meta() -> Value {
     json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks", "backgroundSubagents"]}}})
 }
 pub const ASYNC_TASK_SPAWNED: &str = "async_task_spawned";
 pub const ASYNC_TASK_STATE: &str = "async_task_state_update";
-/// The `taskType` of a turn the adapter started without a prompt.
 pub const ASYNC_TASK_TURN: &str = "turn";
 
-/// Whether an async task's `state` is final.
 pub fn async_task_ended(state: &Value) -> bool {
     matches!(state.as_str(), Some("completed" | "failed" | "stopped"))
 }
 
-/// Paseo's background-task extension, which native adapters implement.
-/// `{sessionId}` → `{tasks: [{id, kind, command?, cwd?, pid?}]}`:
-/// what the session left running outside its current turn.
 pub const TASKS_METHOD: &str = "_paseo/tasks";
-/// Adapter → runtime notification `{sessionId}`: the session's background tasks may have
-/// changed; list them again.
 pub const TASKS_CHANGED_METHOD: &str = "_paseo/tasks/changed";
-/// `{sessionId, taskId}` → `{}`; error `-32002` when no such task runs.
 pub const TASK_STOP_METHOD: &str = "_paseo/task/stop";
-/// The error code of [`TASK_STOP_METHOD`] for an unknown task.
 pub const TASK_NOT_FOUND: i64 = -32002;
-/// A second Stop for a turn that `session/cancel` did not end (TS
-/// `AgentSession.forceInterrupt`). `{sessionId}` → `{}` once the turn ended
-/// as cancelled, which may end the adapter too; the next prompt resumes the
-/// session. An adapter that cannot force answers method not found.
 pub const FORCE_CANCEL_METHOD: &str = "_paseo/session/forceCancel";
 
-/// Find a command on PATH (or check an explicit path).
 pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
     which_in(
         Path::new(cmd),
@@ -986,7 +816,6 @@ pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
     )
 }
 
-/// [`which`] on another `PATH`.
 pub fn which_in(cmd: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     if cmd.components().count() > 1 {
         return cmd.is_file().then(|| cmd.to_path_buf());
@@ -996,22 +825,16 @@ pub fn which_in(cmd: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf
         .find(|c| c.is_file())
 }
 
-/// Longest stdout line a provider may write: the same bound as the TypeScript daemon's
-/// `JSONL_PROVIDER_LINE_BYTES`. Provider stdout only, not a wire limit.
 pub const PROVIDER_LINE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Bytes of an oversized line kept for the log (its JSON-RPC id is near the start).
 const OVERSIZED_HEAD_BYTES: usize = 256;
 
 enum StdoutLine {
-    /// One line's bytes, without its newline. Decoded by the caller, leniently.
     Line(Vec<u8>),
-    /// The line passed the limit; its head is kept and the rest is skipped to the newline.
     Oversized(String),
     End,
 }
 
-/// Reads one newline-terminated line of at most `limit` bytes.
 async fn next_stdout_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limit: usize,
@@ -1033,7 +856,6 @@ async fn next_stdout_line<R: AsyncBufRead + Unpin>(
             head.extend_from_slice(&chunk[..take.min(OVERSIZED_HEAD_BYTES)]);
             head.truncate(OVERSIZED_HEAD_BYTES);
             let head = String::from_utf8_lossy(&head).into_owned();
-            // Skip to the end of the line so the stream stays in step, then report it.
             loop {
                 let rest = reader.fill_buf().await?;
                 if rest.is_empty() {
@@ -1066,7 +888,6 @@ async fn next_stdout_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// The folder an agent runs in must exist when it is started, as the TypeScript daemon checks it.
 fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
     if !cwd.is_dir() {
         anyhow::bail!("Working directory does not exist: {}", cwd.display());
@@ -1093,7 +914,6 @@ mod tests {
     #[test]
     fn unavailable_reads_structured_codes_only() {
         let cases = [
-            // claude-agent-acp
             (
                 err(-32603, json!({"errorKind": "rate_limit"})),
                 Some("rate_limit"),
@@ -1108,7 +928,6 @@ mod tests {
             ),
             (err(-32603, json!({"errorKind": "server_error"})), None),
             (err(-32603, json!({"errorKind": "no_result"})), None),
-            // codex-acp and the native adapter
             (
                 err(
                     -32603,
@@ -1145,19 +964,16 @@ mod tests {
                 err(-32603, json!({"codexErrorInfo": "contextWindowExceeded"})),
                 None,
             ),
-            // ACP authRequired
             (err(-32000, json!(null)), Some("auth")),
         ];
         for (e, want) in cases {
             assert_eq!(e.unavailable(), want, "{e}");
         }
-        // The text is not read, and an exited process is not an auth error.
         let text = RpcError::internal("You've hit your usage limit (rate limit, unauthorized)");
         assert_eq!(text.unavailable(), None);
         assert_eq!(RpcError::closed("").unavailable(), None);
     }
 
-    /// Reads the stream line by line with a small limit, as the reader does with the real one.
     async fn read_all(input: &[u8], limit: usize) -> Vec<String> {
         let mut reader = BufReader::new(input);
         let mut out = Vec::new();
@@ -1185,7 +1001,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_line_at_the_limit_is_kept_and_invalid_utf8_is_read_leniently() {
-        let mut input = b"abcdefghijklmnop\n".to_vec(); // exactly 16 bytes
+        let mut input = b"abcdefghijklmnop\n".to_vec();
         input.extend_from_slice(&[0xff, b'o', b'k', b'\n']);
         let lines = read_all(&input, 16).await;
         assert_eq!(lines[0], "line:abcdefghijklmnop");
@@ -1212,7 +1028,6 @@ mod tests {
         assert!(ensure_working_dir(&std::env::temp_dir()).is_ok());
     }
 
-    /// The `initialize` result claude-agent-acp 0.113 sends (trimmed).
     const CLAUDE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,
         "promptCapabilities":{"image":true,"embeddedContext":true}},
         "agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.113.0"},

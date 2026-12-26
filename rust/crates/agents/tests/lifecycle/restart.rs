@@ -1,5 +1,3 @@
-//! What agents recover when the daemon restarts.
-
 use super::*;
 
 #[tokio::test]
@@ -41,7 +39,6 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
         .call_local(phone(), "agent.get", json!({"id": a.id}), None, None)
         .await?["session_id"]
         .clone();
-    // Daemon goes down mid-turn.
     ctx1.cancel.cancel();
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(ctx1);
@@ -51,7 +48,6 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
         let ctx = ctx2.clone();
         async move { ctx.call_local(phone(), m, p, None, None).await }
     };
-    // Recovery leaves the saved session idle until a prompt needs it.
     let back: Agent = serde_json::from_value(call("agent.wait", json!({"id": a.id})).await?)?;
     assert_eq!(back.status, AgentStatus::Idle);
     assert_eq!(back.session_id.as_deref(), session.as_str());
@@ -72,22 +68,18 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
         serde_json::from_value(call("agent.timeline.get", json!({"id": a.id})).await?)?;
     let n = items.len();
     assert!(n >= 2, "{items:#?}");
-    // The interrupted turn is ended, after a note saying why.
     assert_eq!(items[n - 2].kind, TimelineKind::System);
     assert_eq!(items[n - 1].kind, TimelineKind::TurnEnd);
     assert_eq!(items[n - 1].data["reason"], "interrupted");
     assert!(items.iter().all(|i| i.done));
-    // No automatic reprompt (agents.resume_on_startup is off).
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(prompts(), 2);
     assert!(loads().is_empty());
-    // Nothing resumes the turn, so the agent asks for attention.
     assert!(
         attention(&ctx2)
             .await?
             .contains(&(AttentionKind::AgentError, a.id.clone()))
     );
-    // And says so on `ctx.events`, which the notifier pushes from.
     let mut errors = vec![];
     loop {
         use tokio::sync::broadcast::error::TryRecvError;
@@ -100,14 +92,12 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     assert_eq!(errors, vec![json!(a.id)]);
     let before = items.len();
 
-    // The next prompt loads the saved session once.
     call("agent.prompt", json!({"id": a.id, "text": "after restart"})).await?;
     let done: Agent = serde_json::from_value(call("agent.wait", json!({"id": a.id})).await?)?;
     assert_eq!(done.status, AgentStatus::Idle);
     assert_eq!(loads().len(), 1);
     assert_eq!(loads()[0]["params"]["sessionId"], session);
     assert_eq!(prompts(), 3);
-    // The replayed history was not duplicated into the timeline.
     let items: Vec<TimelineItem> =
         serde_json::from_value(call("agent.timeline.get", json!({"id": a.id})).await?)?;
     assert!(!items.iter().any(|i| i.data["text"] == "earlier answer"));
@@ -116,9 +106,6 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS delivery.ts holds waiting rows across a reboot. Send now releases
-/// the prefix through its target. A non-command direct prompt runs alone
-/// before releasing the rest.
 #[tokio::test]
 async fn stop_holds_queue_across_restart_until_promoted_or_prompted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -345,9 +332,6 @@ async fn restart_cancels_pending_permission_in_history() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An idle agent's async question is not a restart candidate, but its
-/// request died with the old provider connection: restart closes it and
-/// clears its attention item.
 #[tokio::test]
 async fn restart_closes_an_idle_agents_async_question() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -545,7 +529,6 @@ async fn restart_sends_the_resume_prompt_when_configured() -> anyhow::Result<()>
         .map(|i| i.data["reason"].clone())
         .collect();
     assert_eq!(ends, vec![json!("interrupted"), json!("end_turn")]);
-    // The turn was resumed, so there is nothing to pick up.
     assert!(
         !attention(&ctx2)
             .await?
@@ -602,7 +585,6 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
     paseo_agents::shutdown(&ctx1).await;
     drop(ctx1);
 
-    // A slow adapter start, so the cancel lands while the agent is starting.
     resume(", FAKE_ACP_INIT_DELAY_MS = \"500\"")?;
     let ctx2 = boot(&home, Db::open(&db_path)?).await?;
     let call = |m: &'static str, p: Value| {
@@ -619,7 +601,6 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(status, AgentStatus::Starting);
-    // Stop before the adapter starts opens no session at all.
     until("the second adapter", || {
         let starts = read_log(&home);
         starts
@@ -648,14 +629,10 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
     Ok(())
 }
 
-/// TS restart-recovery: four sessions start at a time. An agent waiting its turn is taken over by a
-/// new prompt or Stop at once, a command leaves it its resume, and a daemon that stops first
-/// leaves it for the next start.
 #[tokio::test]
 async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path().to_path_buf();
-    // `fake` agents hold the slots; `fake2` agents wait behind them.
     let config = |fake_env: &str| -> anyhow::Result<()> {
         write_config_with(&home, fake_env)?;
         let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
@@ -735,7 +712,6 @@ async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no agent runtime"))?;
     assert_eq!(agents.busy(), 4, "an upgrade waits for a queued resume");
 
-    // Stop: the agent is idle at once, and no session starts for it.
     let [prompted, stopped, command, queued, waiting] = &ids[4..] else {
         anyhow::bail!("five agents wait")
     };
@@ -750,7 +726,6 @@ async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
     assert_eq!(done["status"], "idle");
     assert_eq!(starts("acp2.log"), 5, "Stop started a session");
 
-    // A prompt replaces the resume; a command runs before it.
     for (id, text) in [(prompted, "Do something else"), (command, "/status")] {
         call_as(
             &ctx,
@@ -768,7 +743,6 @@ async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
         .await?;
         assert_eq!(done["status"], "idle", "{text} waited for a slot");
     }
-    // So does Send now, with what was already queued.
     let rows = call_as(&ctx, &phone(), "agent.queue", json!({"id": queued})).await?;
     call_as(
         &ctx,
@@ -799,7 +773,6 @@ async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
     paseo_agents::shutdown(&ctx).await;
     drop(ctx);
 
-    // The agents that never got a slot are still interrupted.
     config("")?;
     let ctx = boot(&home, Db::open(&db_path)?).await?;
     for id in &ids {

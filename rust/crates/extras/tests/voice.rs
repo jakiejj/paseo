@@ -1,7 +1,3 @@
-//! Voice mode end to end over a WebSocket: the built-in `openai` engine against a mock OpenAI
-//! audio API, a stand-in `local` turn detector on synthesized audio, a fake agent, the `speak`
-//! tool and barge-in; and the built-in `local` engine's model readiness and downloads.
-
 #[path = "support/energy_vad.rs"]
 mod energy_vad;
 
@@ -70,22 +66,17 @@ struct FakeAgent {
     status: String,
     prompts: Vec<String>,
     cancels: usize,
-    /// `agent.voice_mode.set` calls.
     modes: Vec<Value>,
-    /// A turn runs: prompts queue behind it.
     turn_running: bool,
-    /// `agent.queue.promote` calls.
     promotes: Vec<Value>,
 }
 
 type Agent = Arc<Mutex<FakeAgent>>;
 
-/// A daemon with the built-in speech plugin's engines and a fake `agent.*` for one agent.
 async fn daemon(agent: Agent) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     host(Some(agent), None).await
 }
 
-/// `openai` from the built-in speech plugin, and the stand-in `local` turn detector.
 fn test_engines() -> Vec<Arc<dyn SpeechEngine>> {
     let http = reqwest::Client::new();
     vec![
@@ -96,8 +87,6 @@ fn test_engines() -> Vec<Arc<dyn SpeechEngine>> {
     ]
 }
 
-/// A daemon as [`daemon`]; with `cluster_name`, also a cluster host (`paseo-cluster`) of that
-/// name; without `agent`, no `agent.*` methods.
 async fn host(
     agent: Option<Agent>,
     cluster_name: Option<&str>,
@@ -256,7 +245,6 @@ fn tone(ms: u32, amplitude: f64) -> Vec<u8> {
 }
 
 async fn upload(client: &Client, channel: u16, audio: &[u8]) -> anyhow::Result<()> {
-    // 100 ms chunks, like the app's recorder.
     for chunk in audio.chunks(3200) {
         client
             .upload(channel, bytes::Bytes::copy_from_slice(chunk), false)
@@ -265,7 +253,6 @@ async fn upload(client: &Client, channel: u16, audio: &[u8]) -> anyhow::Result<(
     Ok(())
 }
 
-/// The next event named `name`, skipping others (5s budget).
 async fn next_event(
     rx: &mut mpsc::UnboundedReceiver<CallEvent>,
     name: &str,
@@ -316,7 +303,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
     let client = Arc::new(Client::connect(&format!("ws://{addr}/ws"), &token).await?);
     assert!(client.welcome.capabilities.iter().any(|c| c == "speech"));
 
-    // Voice mode is opt-in: off until the settings turn it on.
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["realtimeVoice"]["reasonCode"], "disabled");
     let e = client
@@ -330,7 +316,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         Some(&json!("disabled"))
     );
 
-    // Without keys the OpenAI engine is not ready.
     client
         .call(
             "speech.settings.patch",
@@ -368,7 +353,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["realtimeVoice"]["reasonCode"], "ready", "{r}");
 
-    // Start: the first event names the session and its upload channel.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let c = client.clone();
     let call = tokio::spawn(async move {
@@ -382,13 +366,11 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         .and_then(|c| u16::try_from(c).ok())
         .ok_or_else(|| anyhow::anyhow!("no channel"))?;
     assert_eq!(started["agentId"], AGENT);
-    // `speak` is approved while voice mode talks to the agent.
     assert_eq!(
         paseo_core::lock(&agent).modes,
         vec![json!({"id": AGENT, "enabled": true})]
     );
 
-    // One utterance: quiet, speech, then silence long enough to end the turn.
     let mut audio = tone(500, 0.0005);
     audio.extend(tone(1500, 0.3));
     audio.extend(tone(1500, 0.0005));
@@ -433,7 +415,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         "{prompt}"
     );
 
-    // The agent answers with speak: two groups may queue before the first playback confirmation.
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
         c.call(
@@ -498,7 +479,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
     assert_eq!(tts[0]["input"], "First sentence.");
     assert_eq!(tts[0]["voice"], "nova");
 
-    // The failure of a later sentence must not end speak while earlier audio plays.
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
         c.call(
@@ -526,7 +506,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
             .is_err()
     );
 
-    // Barge-in: speech while the agent talks stops playback and cancels its turn.
     paseo_core::lock(&agent).status = "running".into();
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
@@ -553,13 +532,11 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
     );
     assert_eq!(paseo_core::lock(&agent).cancels, 1);
 
-    // Stop ends the call; speak then has no session.
     client
         .call("voice.stop", json!({"session": session}), None)
         .await?;
     let done = tokio::time::timeout(Duration::from_secs(5), call).await???;
     assert_eq!(done, json!({"ok": true}));
-    // Playback the app reports after the session ended is ignored (TS `handleAudioPlayed`).
     client
         .call(
             "voice.played",
@@ -567,7 +544,6 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
             None,
         )
         .await?;
-    // The agent hears voice mode is off on its next prompt, as TS rewrites its system prompt.
     let modes = until_modes(&agent, 2).await?;
     assert_eq!(
         modes[1],
@@ -625,7 +601,6 @@ async fn closing_the_socket_ends_voice_mode() -> anyhow::Result<()> {
         if r.as_ref()
             .is_err_and(|e| e.message.contains("No speak handler"))
         {
-            // Nothing was said, so the agent never heard voice mode was on: no instructions.
             let modes = until_modes(&agent, 2).await?;
             assert_eq!(modes[1], json!({"id": AGENT, "enabled": false}));
             return Ok(());
@@ -635,7 +610,6 @@ async fn closing_the_socket_ends_voice_mode() -> anyhow::Result<()> {
     anyhow::bail!("the voice session outlived its socket")
 }
 
-/// The fake agent's `agent.voice_mode.set` calls, once there are `n`.
 async fn until_modes(agent: &Agent, n: usize) -> anyhow::Result<Vec<Value>> {
     for _ in 0..100 {
         let modes = paseo_core::lock(agent).modes.clone();
@@ -647,8 +621,6 @@ async fn until_modes(agent: &Agent, n: usize) -> anyhow::Result<Vec<Value>> {
     anyhow::bail!("agent.voice_mode.set was called fewer than {n} times")
 }
 
-/// Voice mode runs on the host the app is connected to; the agent may run on another cluster
-/// host. Its prompts go there, and its `speak` calls there come back to the voice session.
 #[tokio::test]
 async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
     let (url, _hits) = mock().await?;
@@ -728,7 +700,6 @@ async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
         "the prompt reached beta's agent"
     );
 
-    // The agent speaks on beta; the audio plays on alpha's socket.
     let b2 = b.clone();
     let speak = tokio::spawn(async move {
         let caller = Caller::Agent {
@@ -762,8 +733,6 @@ async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A daemon whose `local` engine is the built-in one, downloading from `archives`. The speech
-/// worker never starts: these checks need no model to run.
 async fn local_host(archives: &str) -> anyhow::Result<(tempfile::TempDir, Ctx, Arc<Client>)> {
     let models = tempfile::tempdir()?;
     let library = paseo_speech_local::ModelLibrary::with_base_url(
@@ -785,7 +754,6 @@ async fn local_host(archives: &str) -> anyhow::Result<(tempfile::TempDir, Ctx, A
         ..FakeAgent::default()
     }));
     let (dir, ctx) = host_with(Some(agent), None, engines).await?;
-    // The models directory lives as long as the daemon's.
     std::mem::forget(models);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -795,7 +763,6 @@ async fn local_host(archives: &str) -> anyhow::Result<(tempfile::TempDir, Ctx, A
     Ok((dir, ctx, client))
 }
 
-/// Serves junk for every archive once `open` is set, so downloads hang until then and then fail.
 async fn archive_server() -> anyhow::Result<(String, tokio::sync::watch::Sender<bool>)> {
     let (open, gate) = tokio::sync::watch::channel(false);
     let app = axum::Router::new().fallback(move || {
@@ -818,7 +785,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     const STT: &str = "parakeet-tdt-0.6b-v2-int8";
     const TTS: &str = "kokoro-en-v0_19";
 
-    // Voice mode off: no model is needed.
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["requiredLocalModelIds"], json!([]));
     assert_eq!(r["voiceFeature"]["reasonCode"], "ready");
@@ -838,7 +804,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     assert_eq!(stt["status"], "not_installed");
     assert_eq!(stt["downloadSizeBytes"], 482_440_461u64);
 
-    // On with the defaults: every part is `local`, and its models download in the background.
     let s = client
         .call(
             "speech.settings.patch",
@@ -877,7 +842,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     assert_eq!(stt["inUse"], true);
     assert_eq!(stt["status"], "downloading");
 
-    // A model in use cannot be deleted.
     let e = client
         .call("speech.local_models.delete", json!({"modelId": TTS}), None)
         .await
@@ -890,7 +854,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
         )
     );
 
-    // The archive is not the catalog's: the download fails, and readiness says so.
     open.send_replace(true);
     let mut r = Value::Null;
     for _ in 0..200 {
@@ -912,7 +875,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     );
     assert_eq!(r["voiceFeature"]["missingModelIds"], json!([STT, TTS]));
 
-    // Model ids are checked against the catalog.
     let e = client
         .call(
             "speech.settings.patch",
@@ -926,7 +888,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
         e.as_deref(),
         Some("Unknown local speech-to-text model: nope")
     );
-    // Picking another model clears the failure and fetches the new selection.
     client
         .call(
             "speech.settings.patch",
@@ -937,7 +898,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["requiredLocalModelIds"], json!(["whisper-tiny-en", TTS]));
 
-    // A download asked for directly answers at once; the list follows it.
     client
         .call(
             "speech.local_models.download",
@@ -981,11 +941,6 @@ async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Resul
     Ok(())
 }
 
-/// Voice mode on the built-in `local` engine with real models in the speech worker: Piper's
-/// spoken sentence goes in as microphone audio, Silero finds the turn, Whisper transcribes it for
-/// the agent, and the agent's `speak` comes back as Piper audio. Needs the models in
-/// `PASEO_TEST_SPEECH_MODELS` (see `paseo-speech-local`'s worker test, which downloads them) and
-/// the worker binary in `PASEO_SPEECH_WORKER` (`target/debug/paseo-speech-worker`).
 #[tokio::test]
 async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     let (Some(models), Some(worker)) = (
@@ -997,7 +952,6 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     };
     const STT: &str = "whisper-tiny-en";
     const TTS: &str = "piper-en-us-libritts-r";
-    // Models load in the worker, and a busy machine slows that.
     const SLOW: Duration = Duration::from_secs(60);
     let library = paseo_speech_local::ModelLibrary::new(models.into(), reqwest::Client::new());
     let speech = paseo_speech_local::LocalSpeech::new(
@@ -1031,7 +985,6 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     assert_eq!(r["voiceFeature"]["reasonCode"], "ready", "{r}");
     assert_eq!(r["realtimeVoice"]["reasonCode"], "ready", "{r}");
 
-    // The microphone audio: Piper's sentence at 16 kHz between silences.
     let (pcm, rate) = speech
         .synthesize(TTS, "Please open the readme file.", 0, 1.0)
         .await?;
@@ -1078,7 +1031,6 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     let text = t["text"].as_str().unwrap_or_default().to_lowercase();
     assert!(text.contains("readme") || text.contains("read me"), "{t}");
 
-    // The reply in the local voice.
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
         c.call(
@@ -1107,8 +1059,6 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A fake Groq: `/audio/speech` answers WAV of `n` samples per character and
-/// `/audio/transcriptions` "hello groq" while `limited` is off, a 429 or model terms rejection while it is on.
 async fn groq_mock(
     reject_terms: bool,
 ) -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::AtomicBool>)> {
@@ -1211,10 +1161,8 @@ async fn groq_playback(reject_terms: bool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(s["features"]["voiceMode"]["tts"]["provider"], "groq");
     assert_eq!(s["features"]["voiceMode"]["tts"]["hasApiKey"], false);
-    // Without the host's Groq key, text-to-speech is not ready.
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["realtimeVoice"]["reasonCode"], "tts_unavailable", "{r}");
-    // A groq site has no key of its own.
     let e = client
         .call(
             "speech.settings.patch",
@@ -1243,7 +1191,6 @@ async fn groq_playback(reject_terms: bool) -> anyhow::Result<()> {
     let started = next_event(&mut rx, "started").await?;
     let session = started["session"].clone();
 
-    // One segment longer than Orpheus takes goes out in several requests, played as one.
     let long = format!("{} end", "word ".repeat(50));
     let c = ctx.clone();
     let text = long.clone();
@@ -1296,7 +1243,6 @@ async fn groq_playback(reject_terms: bool) -> anyhow::Result<()> {
         );
     }
 
-    // On rejection the user hears the default (local) voice and is told why.
     limited.store(true, std::sync::atomic::Ordering::SeqCst);
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
@@ -1342,7 +1288,6 @@ async fn groq_playback(reject_terms: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One quiet-speech-silence utterance, long enough to end the turn.
 fn utterance() -> Vec<u8> {
     let mut audio = tone(500, 0.0005);
     audio.extend(tone(1500, 0.3));
@@ -1360,8 +1305,6 @@ struct GroqSttHost {
     upload: Arc<Client>,
 }
 
-/// A host listening with Groq on the host's Groq key, its `local` engine `local`, in a started
-/// voice session.
 async fn groq_stt_host(local: Arc<dyn SpeechEngine>) -> anyhow::Result<GroqSttHost> {
     let (openai, _) = mock().await?;
     let (groq, hits, limited) = groq_mock(false).await?;
@@ -1394,10 +1337,8 @@ async fn groq_stt_host(local: Arc<dyn SpeechEngine>) -> anyhow::Result<GroqSttHo
         .await?;
     assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "groq");
     assert_eq!(s["features"]["voiceMode"]["stt"]["hasApiKey"], false);
-    // Without the host's Groq key, speech-to-text is not ready.
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["realtimeVoice"]["reasonCode"], "stt_unavailable", "{r}");
-    // A groq site has no key of its own.
     let e = client
         .call(
             "speech.settings.patch",
@@ -1443,7 +1384,6 @@ async fn groq_stt_host(local: Arc<dyn SpeechEngine>) -> anyhow::Result<GroqSttHo
 async fn groq_speech_to_text_with_the_host_groq_key() -> anyhow::Result<()> {
     let mut h = groq_stt_host(Arc::new(energy_vad::LocalEngineWithStt)).await?;
 
-    // Each finished turn goes out as one request.
     upload(&h.upload, h.channel, &utterance()).await?;
     let t = next_event(&mut h.rx, "transcription_result").await?;
     assert_eq!(t["text"], "hello groq");
@@ -1465,7 +1405,6 @@ async fn groq_speech_to_text_with_the_host_groq_key() -> anyhow::Result<()> {
     assert!(body.contains("whisper-large-v3-turbo"), "{body}");
     assert!(body.contains("RIFF"), "the turn's audio as WAV");
 
-    // Rate limited: the turn is transcribed locally and the user is told why.
     h.limited.store(true, std::sync::atomic::Ordering::SeqCst);
     upload(&h.upload, h.channel, &utterance()).await?;
     let note = loop {
@@ -1503,13 +1442,11 @@ async fn groq_speech_to_text_rate_limited_without_a_local_model() -> anyhow::Res
         "Transcription error: Groq speech-to-text is rate limited; try again in 30s \
          (Rate limit reached for model canopylabs/orpheus-v1-english)"
     );
-    // As in TS, the failed turn still ends with an empty transcript, so the app listens again.
     let t = next_event(&mut h.rx, "transcription_result").await?;
     assert_eq!(t["text"], "");
     Ok(())
 }
 
-/// A turn detector error is logged and the session keeps listening, as in TS.
 #[tokio::test]
 async fn a_turn_detection_error_keeps_the_session() -> anyhow::Result<()> {
     let mut h = groq_stt_host(Arc::new(energy_vad::LocalEngineFlakyVad)).await?;
@@ -1529,7 +1466,6 @@ async fn a_turn_detection_error_keeps_the_session() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Records one dictation clip on `client` and returns `dictation.finish`'s text.
 async fn dictate(client: &Client, mime: &str, audio: &[u8]) -> anyhow::Result<String> {
     let s = client
         .call("dictation.start", json!({"mime": mime}), None)
@@ -1546,8 +1482,6 @@ async fn dictate(client: &Client, mime: &str, audio: &[u8]) -> anyhow::Result<St
     Ok(r["text"].as_str().unwrap_or_default().to_string())
 }
 
-/// Dictation follows `features.dictation`, like TS: Groq by default (a fork choice) on the
-/// host's key; the stored provider's engine otherwise, with no call to Groq; off when disabled.
 #[tokio::test]
 async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     let (groq, groq_hits) = mock().await?;
@@ -1567,7 +1501,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     let pcm = "audio/pcm;rate=16000;bits=16";
     let clip = tone(500, 0.3);
 
-    // The default: Groq, on the host's key, with config.toml's endpoint.
     let s = client.call("speech.settings.get", json!({}), None).await?;
     let d = &s["features"]["dictation"];
     assert_eq!(d["enabled"], true, "{s}");
@@ -1593,7 +1526,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
         Some("/groq/audio/transcriptions")
     );
 
-    // A stored provider: its engine transcribes, and Groq hears nothing.
     let s = client
         .call(
             "speech.settings.patch",
@@ -1608,7 +1540,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
         dictate(&client, "audio/pcm;rate=48000;bits=16", &clip).await?,
         energy_vad::LOCAL_TRANSCRIPT
     );
-    // An engine that takes PCM needs a PCM clip.
     let e = dictate(&client, "audio/ogg", b"OggS")
         .await
         .err()
@@ -1619,7 +1550,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     let r = client.call("speech.readiness", json!({}), None).await?;
     assert_eq!(r["dictation"]["reasonCode"], "ready", "{r}");
 
-    // OpenAI with a key of dictation's own; voice mode's site keeps none.
     let base = format!("{openai}/v1");
     let s = client
         .call(
@@ -1632,7 +1562,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     assert!(s["features"]["dictation"]["stt"].get("apiKey").is_none());
     assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "local");
     assert_eq!(dictate(&client, pcm, &clip).await?, "hello world");
-    // Ogg goes to the same endpoint as it is.
     assert_eq!(
         dictate(&client, "audio/ogg", b"OggS-clip").await?,
         "hello world"
@@ -1649,7 +1578,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     assert!(String::from_utf8_lossy(&hits[1].body).contains("OggS-clip"));
     assert!(paseo_core::lock(&groq_hits).is_empty());
 
-    // Off: no capability, readiness says so, and clips are refused.
     client
         .call(
             "speech.settings.patch",
@@ -1669,8 +1597,6 @@ async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Dictation on the built-in `local` engine needs its model: it is required, downloads in the
-/// background, cannot be deleted, and a clip before it is installed says so.
 #[tokio::test]
 async fn local_dictation_requires_its_model() -> anyhow::Result<()> {
     let (archives, _open) = archive_server().await?;
@@ -1705,7 +1631,6 @@ async fn local_dictation_requires_its_model() -> anyhow::Result<()> {
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(e.contains(STT), "{e}");
-    // Model ids are checked against the catalog.
     let e = client
         .call(
             "speech.settings.patch",
@@ -1722,7 +1647,6 @@ async fn local_dictation_requires_its_model() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An OpenAI audio mock whose transcriptions answer `texts` in order, each after its delay.
 async fn transcripts_mock(texts: Vec<(u64, &'static str)>) -> anyhow::Result<String> {
     let texts = Arc::new(Mutex::new(std::collections::VecDeque::from(texts)));
     let app = axum::Router::new().fallback(move |uri: Uri| {
@@ -1753,7 +1677,6 @@ struct Talk {
     rx: mpsc::UnboundedReceiver<CallEvent>,
 }
 
-/// A voice session with the fake agent, transcribing with [`transcripts_mock`].
 async fn talk(agent: FakeAgent, texts: Vec<(u64, &'static str)>) -> anyhow::Result<Talk> {
     let base = transcripts_mock(texts).await?;
     let agent: Agent = Arc::new(Mutex::new(agent));
@@ -1783,7 +1706,6 @@ async fn talk(agent: FakeAgent, texts: Vec<(u64, &'static str)>) -> anyhow::Resu
     })
 }
 
-/// Quiet, speech, then silence long enough to end the turn.
 fn spoken() -> Vec<u8> {
     let mut audio = tone(500, 0.0005);
     audio.extend(tone(1500, 0.3));
@@ -1791,8 +1713,6 @@ fn spoken() -> Vec<u8> {
     audio
 }
 
-/// TS sends spoken input with `activeTurnBehavior: "interrupt"`: it does not wait behind a
-/// running turn.
 #[tokio::test]
 async fn spoken_input_interrupts_a_running_turn() -> anyhow::Result<()> {
     let agent = FakeAgent {
@@ -1819,8 +1739,6 @@ async fn spoken_input_interrupts_a_running_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS drops an utterance whose transcript is still out when the user speaks again: only the
-/// latest reaches the agent.
 #[tokio::test]
 async fn speaking_again_drops_the_unfinished_transcript() -> anyhow::Result<()> {
     let agent = FakeAgent {
@@ -1830,7 +1748,6 @@ async fn speaking_again_drops_the_unfinished_transcript() -> anyhow::Result<()> 
     let mut t = talk(agent, vec![(1500, "first"), (0, "second")]).await?;
     upload(&t.client, t.channel, &spoken()).await?;
     next_event(&mut t.rx, "activity_log").await?;
-    // The first transcript is still out (1.5s) when the user speaks again.
     tokio::time::sleep(Duration::from_millis(300)).await;
     upload(&t.client, t.channel, &spoken()).await?;
     let heard = next_event(&mut t.rx, "transcription_result").await?;
@@ -1846,7 +1763,6 @@ async fn speaking_again_drops_the_unfinished_transcript() -> anyhow::Result<()> 
 }
 
 impl Talk {
-    /// The agent's `voice.speak`, running in the background.
     fn speak(&self, text: &str) -> tokio::task::JoinHandle<Result<Value, ApiError>> {
         let (ctx, text) = (self.ctx.clone(), text.to_string());
         tokio::spawn(async move {
@@ -1855,7 +1771,6 @@ impl Talk {
         })
     }
 
-    /// Quiet, then speech long enough for the detector to hear the user start talking.
     async fn start_talking(&mut self) -> anyhow::Result<()> {
         let mut audio = tone(500, 0.0005);
         audio.extend(tone(1500, 0.3));
@@ -1867,7 +1782,6 @@ impl Talk {
         Ok(())
     }
 
-    /// No `audio_output` arrives within `ms`.
     async fn assert_silent_for(&mut self, ms: u64) {
         let heard =
             next_event_within(&mut self.rx, "audio_output", Duration::from_millis(ms)).await;
@@ -1875,8 +1789,6 @@ impl Talk {
     }
 }
 
-/// TS `plays a speak call made after a turn that ended with an empty transcript`: barge-in
-/// cancels only the playback in flight, so a turn with no words does not mute later speech.
 #[tokio::test]
 async fn speak_plays_after_a_turn_with_an_empty_transcript() -> anyhow::Result<()> {
     let agent = FakeAgent {
@@ -1895,7 +1807,6 @@ async fn speak_plays_after_a_turn_with_an_empty_transcript() -> anyhow::Result<(
     Ok(())
 }
 
-/// TS `holds a speak call that arrives while the user is talking until the turn ends`.
 #[tokio::test]
 async fn speak_during_the_users_turn_plays_when_it_ends() -> anyhow::Result<()> {
     let agent = FakeAgent {
@@ -1920,7 +1831,6 @@ async fn speak_during_the_users_turn_plays_when_it_ends() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// TS `drops a held speak call when voice mode is turned off during the user's turn`.
 #[tokio::test]
 async fn a_held_speak_is_dropped_when_voice_mode_stops() -> anyhow::Result<()> {
     let agent = FakeAgent {
@@ -1941,7 +1851,6 @@ async fn a_held_speak_is_dropped_when_voice_mode_stops() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Cancelling the caller drops its future, even while the user's turn is still open.
 #[tokio::test]
 async fn a_held_speak_is_cancelled_by_its_caller() -> anyhow::Result<()> {
     let agent = FakeAgent {

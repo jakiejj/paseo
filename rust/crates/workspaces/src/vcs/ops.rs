@@ -1,17 +1,3 @@
-//! Operations and checkpoints (docs/jj.md, "Checkpoints are operations").
-//!
-//! Every jj command, snapshots included, is already an operation that can be
-//! restored. A checkpoint is an operation Paseo labelled, by hand
-//! (`jj.op.label`) or at the end of an agent turn. The label row keeps the
-//! workspace's `@` commit at that operation, so a workspace-scope restore
-//! never replays `--at-op`.
-//!
-//! - `jj.op.log` / the `jj.ops` topic: the op log with labels attached.
-//! - `jj.op.restore`: `workspace` scope makes a new change on top of `@` with
-//!   the workspace's files at that operation; `repo` scope is `jj op restore`,
-//!   refused while it would rewind another workspace or a bookmark.
-//! - `jj.op.revert`: undo one operation.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -35,16 +21,11 @@ use super::{JjWs, Vcs, jj_ws};
 use crate::store;
 
 pub const TOPIC: &str = "jj.ops";
-/// Operations in the `jj.ops` snapshot.
 const TOPIC_LIMIT: usize = 500;
-/// Default `jj.op.log` length.
 const LOG_LIMIT: usize = 100;
-/// Operations read per `jj op log` call while filtering by workspace.
 const PAGE: usize = 200;
-/// Most operations a workspace-scope `jj.op.log` looks through.
 const MAX_SCAN: usize = 5000;
 const MAX_LABEL: usize = 200;
-/// The daemon's `operation.username`; agents run jj as their agent id.
 const DAEMON_USER: &str = "paseo";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -95,18 +76,15 @@ pub struct Operation {
     pub kind: Option<OperationKind>,
 }
 
-/// A row of `jj_op_labels`: workspace `workspace_id` at operation `op_id`.
 #[derive(Debug, Clone)]
 struct Label {
     op_id: String,
     project_id: String,
     workspace_id: String,
-    /// The workspace's `@` commit at the operation.
     wc_commit_id: String,
     label: Option<String>,
     kind: OperationKind,
     agent_id: Option<String>,
-    /// For turn checkpoints: the timeline rev of the turn's end.
     turn_rev: Option<u64>,
     created_at: i64,
 }
@@ -131,16 +109,10 @@ fn entry(op: paseo_jj::Operation, label: Option<&Label>) -> Operation {
     }
 }
 
-/// The shim sets `operation.username` to the agent id (`agt_...`).
 fn is_agent_id(user: &str) -> bool {
     user != DAEMON_USER && user.starts_with("agt_")
 }
 
-// ---------------------------------------------------------------- store
-
-/// Migration step: the `jj_op_labels` table. One row per (operation,
-/// workspace): two workspaces can label the same operation when neither
-/// snapshot recorded anything new.
 pub(crate) fn migrate(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS jj_op_labels (
@@ -202,9 +174,6 @@ fn row(r: &Row) -> rusqlite::Result<Label> {
     })
 }
 
-/// Insert or update a label. A manual label replaces the row's label and
-/// makes it manual; a turn label only adds its agent and rev, so a checkpoint
-/// the user named keeps its name.
 async fn upsert(ctx: &Ctx, l: Label) -> ApiResult<Label> {
     let l2 = l.clone();
     let turn_rev = sqlite_turn_rev(l2.turn_rev)?;
@@ -255,8 +224,6 @@ async fn query(ctx: &Ctx, sql: &'static str, key: String) -> ApiResult<Vec<Label
         .map_err(internal)
 }
 
-/// A project's labels by operation id. Where two workspaces labelled one
-/// operation, `prefer`'s row wins.
 async fn labels(
     ctx: &Ctx,
     project_id: &str,
@@ -285,7 +252,6 @@ async fn label_of(ctx: &Ctx, op_id: &str, workspace_id: &str) -> ApiResult<Optio
         .find(|l| l.workspace_id == workspace_id))
 }
 
-/// Drop the labels of an archived workspace. The operations stay in the repo.
 pub(crate) async fn forget_workspace(ctx: &Ctx, workspace_id: &str) {
     let id = workspace_id.to_string();
     let res = ctx
@@ -300,10 +266,6 @@ pub(crate) async fn forget_workspace(ctx: &Ctx, workspace_id: &str) {
     }
 }
 
-// ---------------------------------------------------------------- jj reads
-
-/// Up to `limit` operations, newest first, starting at `at` (inclusive) or
-/// the current operation.
 async fn read_ops(
     ws: &paseo_jj::Workspace,
     at: Option<&str>,
@@ -324,7 +286,6 @@ async fn read_ops(
     paseo_jj::template::parse_operations(&out)
 }
 
-/// The operation `id` (a full id or a unique prefix) names.
 async fn read_op(ws: &paseo_jj::Workspace, id: &str) -> ApiResult<paseo_jj::Operation> {
     check_op_id(id)?;
     read_ops(ws, Some(id), 1)
@@ -334,7 +295,6 @@ async fn read_op(ws: &paseo_jj::Workspace, id: &str) -> ApiResult<paseo_jj::Oper
         .ok_or_else(|| ApiError::not_found(format!("no operation {id}")))
 }
 
-/// The repo's current operation.
 async fn head(ws: &paseo_jj::Workspace) -> ApiResult<paseo_jj::Operation> {
     read_ops(ws, None, 1)
         .await?
@@ -343,8 +303,6 @@ async fn head(ws: &paseo_jj::Workspace) -> ApiResult<paseo_jj::Operation> {
         .ok_or_else(|| internal("jj op log printed no operation"))
 }
 
-/// The workspace's `@` commit at operation `op`; `None` when the workspace
-/// didn't exist then.
 async fn wc_commit_at(ws: &paseo_jj::Workspace, op: &str) -> ApiResult<Option<String>> {
     let out = ws
         .read()
@@ -363,7 +321,6 @@ async fn wc_commit_at(ws: &paseo_jj::Workspace, op: &str) -> ApiResult<Option<St
     }
 }
 
-/// Every workspace's `@` commit by jj workspace name, now or at `op`.
 async fn working_copies(
     ws: &paseo_jj::Workspace,
     op: Option<&str>,
@@ -381,7 +338,6 @@ async fn working_copies(
     parse_named(&out)
 }
 
-/// Every local bookmark's targets (comma-joined commit ids), now or at `op`.
 async fn bookmark_targets(
     ws: &paseo_jj::Workspace,
     op: Option<&str>,
@@ -399,7 +355,6 @@ async fn bookmark_targets(
     parse_named(&out)
 }
 
-/// Lines of `<json string> <value>`.
 fn parse_named(out: &str) -> ApiResult<HashMap<String, String>> {
     out.lines()
         .filter(|l| !l.trim().is_empty())
@@ -413,7 +368,6 @@ fn parse_named(out: &str) -> ApiResult<HashMap<String, String>> {
         .collect()
 }
 
-/// Keys whose values differ between `a` and `b`, including keys only one has.
 fn changed(a: &HashMap<String, String>, b: &HashMap<String, String>) -> Vec<String> {
     let mut out: Vec<String> = a
         .keys()
@@ -435,8 +389,6 @@ pub(crate) fn stderr(e: &ApiError) -> &str {
         .unwrap_or_default()
 }
 
-/// jj's answers about a bad operation id are the caller's: an unknown id is
-/// `not_found`, an ambiguous or malformed one `bad_request`.
 fn op_error(e: ApiError) -> ApiError {
     let err = stderr(&e);
     let code = if err.contains("No operation ID matching") {
@@ -452,7 +404,6 @@ fn op_error(e: ApiError) -> ApiError {
     }
 }
 
-/// Operation ids are hex; anything else never reaches jj's argument parser.
 fn check_op_id(id: &str) -> ApiResult<()> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(ApiError::bad_request(format!(
@@ -462,9 +413,6 @@ fn check_op_id(id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- operations
-
-/// Serialize restores and labels across every workspace sharing this checkout.
 fn ws_lock(path: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(Mutex::default);
@@ -478,7 +426,6 @@ fn active(jw: &JjWs) -> ApiResult<()> {
     Ok(())
 }
 
-/// Publish `op` on the project's `jj.ops` topic.
 async fn publish(ctx: &Ctx, project_id: &str, op: &Operation) {
     let delta = match serde_json::to_value(CollectionChange::Upsert { item: op }) {
         Ok(d) => d,
@@ -489,7 +436,6 @@ async fn publish(ctx: &Ctx, project_id: &str, op: &Operation) {
     }
 }
 
-/// What a new label records besides the operation.
 struct NewLabel {
     label: Option<String>,
     kind: OperationKind,
@@ -497,8 +443,6 @@ struct NewLabel {
     turn_rev: Option<u64>,
 }
 
-/// Snapshot, then label the current operation for this workspace. The
-/// caller holds the workspace lock.
 async fn label_now(ctx: &Ctx, jw: &JjWs, n: NewLabel) -> ApiResult<Operation> {
     snapshot(&jw.ws).await?;
     let op = head(&jw.ws).await?;
@@ -539,8 +483,6 @@ pub enum JjOpScope {
     Repo,
 }
 
-/// The op log, newest first, with labels. `workspace` scope keeps the
-/// operations that ran in this workspace and the ones labelled for it.
 async fn op_log(
     ctx: &Ctx,
     jw: &JjWs,
@@ -564,8 +506,6 @@ async fn op_log(
     };
     let mut out = vec![];
     let mut at = before.map(String::from);
-    // `--at-operation` lists that operation first; it is the previous page's
-    // last (or `before`), so it is skipped.
     let mut skip = at.clone();
     let mut scanned = 0;
     loop {
@@ -594,8 +534,6 @@ async fn op_log(
     }
 }
 
-/// Agents of the workspace that are in a turn, through the agent interface;
-/// a build without agents has none.
 pub(crate) async fn running_agents(ctx: &Ctx, workspace_id: &str) -> ApiResult<Vec<String>> {
     use paseo_core::agent_api::AgentApi;
     match ctx
@@ -669,10 +607,6 @@ async fn restore(ctx: &Ctx, jw: &JjWs, p: JjOpRestoreParams) -> ApiResult<JjOpRe
     })
 }
 
-/// Workspace scope: a change on top of `@` whose files are the workspace's
-/// files at `op`. The stack and every other workspace stay as they are. An
-/// empty, undescribed `@` takes the files itself instead of growing the
-/// stack by an empty change.
 async fn restore_files(ctx: &Ctx, jw: &JjWs, op: &str) -> ApiResult<()> {
     let wc = match label_of(ctx, op, &jw.w.id).await? {
         Some(l) => l.wc_commit_id,
@@ -691,8 +625,6 @@ async fn restore_files(ctx: &Ctx, jw: &JjWs, op: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Repo scope rewinds every workspace and bookmark. Refuse when that would
-/// move another workspace's `@` or any bookmark that changed after `op`.
 async fn refuse_if_others_move(jw: &JjWs, op: &str) -> ApiResult<()> {
     let (wc_then, wc_now, bm_then, bm_now) = tokio::try_join!(
         working_copies(&jw.ws, Some(op)),
@@ -748,7 +680,6 @@ async fn unlabel(ctx: &Ctx, vcs: &Vcs, op_id: &str) -> ApiResult<()> {
         })
         .await
         .map_err(internal)?;
-    // Tell `jj.ops` subscribers; the operation itself is unchanged.
     match jj_ws(ctx, &Caller::Internal, vcs, &first.workspace_id).await {
         Ok(jw) => match read_op(&jw.ws, op_id).await {
             Ok(op) => publish(ctx, &first.project_id, &entry(op, None)).await,
@@ -759,13 +690,6 @@ async fn unlabel(ctx: &Ctx, vcs: &Vcs, op_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- turn checkpoints
-
-/// Label the operation at the end of every agent turn in a jj workspace
-/// (`kind: turn`), from the `agent.turn_finished` agent event. Durable: a
-/// turn that ends while no daemon runs (the agent session holder keeps
-/// working through a daemon replacement) is labelled once the next daemon
-/// starts, with the workspace as it is then.
 pub fn spawn_turn_labels(ctx: &Ctx, vcs: Arc<Vcs>) {
     let c = ctx.clone();
     paseo_core::agent_api::follow(
@@ -785,7 +709,6 @@ async fn label_turn(ctx: Ctx, vcs: Arc<Vcs>, data: Value) {
         Ok(w) => w,
         Err(e) => return tracing::debug!("turn checkpoint {workspace_id}: {}", e.message),
     };
-    // Not a jj workspace (yet): nothing to label.
     if w.archived || !Path::new(&w.path).join(".jj").is_dir() || vcs.jj().is_err() {
         return tracing::debug!("turn checkpoint {workspace_id}: not a jj workspace");
     }
@@ -806,10 +729,6 @@ async fn label_turn(ctx: Ctx, vcs: Arc<Vcs>, data: Value) {
     }
 }
 
-// ---------------------------------------------------------------- jj.ops topic
-
-/// One op-heads watcher per project, alive while a `jj.ops` subscription
-/// holds it.
 #[derive(Default)]
 pub struct OpsWatchers {
     active: Mutex<HashMap<String, (usize, CancellationToken)>>,
@@ -841,7 +760,6 @@ impl OpsWatchers {
             None => {
                 let cancel = ctx.cancel.child_token();
                 m.insert(project_id.into(), (1, cancel.clone()));
-                // jj records times in whole milliseconds.
                 let started = now_ms();
                 tokio::spawn(watch_ops(
                     ctx.clone(),
@@ -859,9 +777,7 @@ impl OpsWatchers {
     }
 }
 
-/// Quiet time after an op-heads change before the new operations are read.
 const OPS_DEBOUNCE: Duration = Duration::from_millis(100);
-/// Operations read after each op-heads change.
 const OPS_READ: usize = 50;
 
 async fn watch_ops(
@@ -888,9 +804,6 @@ async fn watch_ops(
     if let Err(e) = watcher.watch(&heads, RecursiveMode::NonRecursive) {
         return tracing::warn!("jj.ops watch {}: {e}", heads.display());
     }
-    // Operations from before the first subscription are in its snapshot. Newer
-    // ones may have missed both the snapshot and the watch, so they go through
-    // a first pass; an upsert the snapshot already holds changes nothing.
     let mut seen: HashSet<String> = match read_ops(&ws, None, OPS_READ).await {
         Ok(ops) => ops
             .into_iter()
@@ -925,7 +838,6 @@ async fn watch_ops(
             continue;
         }
         let labels = labels(&ctx, &project_id, None).await.unwrap_or_default();
-        // Oldest first, so subscribers see them in the order they happened.
         for op in fresh.into_iter().rev() {
             seen.insert(op.id.clone());
             let l = labels.get(&op.id);
@@ -937,7 +849,6 @@ async fn watch_ops(
     }
 }
 
-/// The project's repo, read through its Main workspace (the project root).
 async fn project_ws(ctx: &Ctx, vcs: &Vcs, project_id: &str) -> ApiResult<paseo_jj::Workspace> {
     let p = store::project(ctx, project_id).await?;
     let jj = vcs.jj()?;
@@ -949,8 +860,6 @@ async fn project_ws(ctx: &Ctx, vcs: &Vcs, project_id: &str) -> ApiResult<paseo_j
     }
     Ok(paseo_jj::Workspace::new(jj, &p.path, "default"))
 }
-
-// ---------------------------------------------------------------- methods
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JjOpLogParams {

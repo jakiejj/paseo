@@ -1,5 +1,3 @@
-//! `thread.*` methods and the `threads` / `thread` topics.
-
 use std::time::Duration;
 
 use paseo_core::Permission;
@@ -20,23 +18,15 @@ use crate::mentions::{self, Mention, USER};
 use crate::store::{self, Range};
 use crate::{AuthorKind, Member, Post, Thread};
 
-/// Collection of [`Thread`] on this host.
 pub const THREADS_TOPIC: &str = "threads";
-/// `{id, after_seq?}`: collection of one thread's [`Post`]s.
 pub const THREAD_TOPIC: &str = "thread";
 
 const DEFAULT_LIMIT: usize = 200;
 const MAX_PAGE: usize = 1000;
-/// `thread.wait` default and cap, as for `agent.wait`.
 const MAX_WAIT: Duration = Duration::from_secs(10 * 60);
-/// Budget for one `agent.get` on an agent's host.
 const AGENT_LOOKUP: Duration = Duration::from_secs(2);
-/// Budget for queueing one mention's prompt.
 const DELIVERY: Duration = Duration::from_secs(5);
-/// Longest parent chain followed for the scope check.
 const MAX_DEPTH: usize = 64;
-
-// ---- params and results ----
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CreateParams {
@@ -127,9 +117,6 @@ struct TopicParams {
     after_seq: Option<u64>,
 }
 
-// ---- routing ----
-
-/// Where a thread lives.
 enum Loc {
     Local(String),
     Remote { host: String, id: String },
@@ -153,8 +140,6 @@ fn locate(ctx: &Ctx, id: &str) -> ApiResult<Loc> {
     })
 }
 
-/// Send the same call to the thread's host with the local id; the caller
-/// travels along, so that host checks membership and scope.
 async fn forward<P: Serialize, R: DeserializeOwned>(
     req: &Req,
     host: &str,
@@ -179,14 +164,11 @@ macro_rules! local_or_forward {
     };
 }
 
-// ---- agents ----
-
 struct AgentInfo {
     title: String,
     parent: Option<String>,
 }
 
-/// The agent, from its host's agent interface.
 async fn agent_info(ctx: &Ctx, agent: &str) -> ApiResult<AgentInfo> {
     let (host, id) = agent
         .split_once('/')
@@ -205,8 +187,6 @@ async fn agent_info(ctx: &Ctx, agent: &str) -> ApiResult<AgentInfo> {
     })
 }
 
-/// Agent scope (see `paseo_core::Caller`): `target` is `me` or descends from
-/// it, following parent refs through other hosts.
 async fn in_scope(ctx: &Ctx, me: &str, target: &str) -> bool {
     let mut cur = target.to_string();
     for _ in 0..MAX_DEPTH {
@@ -223,8 +203,6 @@ async fn in_scope(ctx: &Ctx, me: &str, target: &str) -> bool {
     false
 }
 
-/// Agents may remove only themselves and their descendants from a thread;
-/// anyone may add any agent.
 async fn check_scope(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     let Some(me) = caller.agent_ref() else {
         return Ok(());
@@ -238,7 +216,6 @@ async fn check_scope(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> 
     }
 }
 
-/// Agents may use only threads they are members of.
 fn check_member(caller: &Caller, members: &[Member]) -> ApiResult<()> {
     match caller.agent_ref() {
         Some(me) if !members.iter().any(|m| m.agent == me) => Err(ApiError::forbidden(
@@ -248,7 +225,6 @@ fn check_member(caller: &Caller, members: &[Member]) -> ApiResult<()> {
     }
 }
 
-/// Who the caller is, as a thread author: kind, id and display name.
 async fn author(ctx: &Ctx, caller: &Caller, members: &[Member]) -> (AuthorKind, String, String) {
     match caller {
         Caller::Client { name, .. } => (AuthorKind::User, USER.into(), name.clone()),
@@ -277,9 +253,6 @@ fn created_by(caller: &Caller) -> String {
     }
 }
 
-/// The one place a thread post reaches an agent: the agent interface's queue
-/// on the agent's host, which queues the prompt there through the normal
-/// queue (sent at once when idle). Posting never interrupts.
 async fn deliver(ctx: &Ctx, agent: &str, thread_id: &str, text: &str) -> ApiResult<()> {
     let (host, _) = agent
         .split_once('/')
@@ -303,8 +276,6 @@ fn prompt_text(thread: &Thread, author: &str, text: &str) -> String {
     )
 }
 
-// ---- reads ----
-
 async fn load(ctx: &Ctx, id: &str) -> ApiResult<Thread> {
     store::get(ctx, id).await
 }
@@ -317,7 +288,6 @@ async fn read_posts(ctx: &Ctx, id: &str, range: Range) -> ApiResult<Vec<Post>> {
         .map_err(internal)
 }
 
-/// Write `f`'s changes and upsert the thread on `threads`; returns it.
 async fn write_thread<F>(ctx: &Ctx, id: &str, f: F) -> ApiResult<Thread>
 where
     F: FnOnce(&mut paseo_core::changes::ChangeTx<'_>) -> anyhow::Result<()> + Send + 'static,
@@ -335,8 +305,6 @@ where
         .map_err(internal)
 }
 
-// ---- handlers ----
-
 async fn create(req: Req, p: CreateParams) -> ApiResult<Thread> {
     let ctx = &req.ctx;
     let title = p.title.trim().to_string();
@@ -349,7 +317,6 @@ async fn create(req: Req, p: CreateParams) -> ApiResult<Thread> {
         .filter(|w| !w.is_empty());
     if let Some(w) = &workspace {
         ctx.check_workspace(&req.caller, w).await?;
-        // Without a workspace service (crate tests) the id is taken on trust.
         if let Err(e) = ctx.workspace(w).await
             && e.code == code::NOT_FOUND
         {
@@ -428,8 +395,6 @@ async fn post(req: Req, p: PostParams) -> ApiResult<PostResult> {
     check_member(&req.caller, &thread.members)?;
     let (kind, author_id, author_name) = author(&ctx, &req.caller, &thread.members).await;
 
-    // Written mentions that cannot be resolved or delivered are plain text;
-    // explicit ones must work.
     let mut found: Vec<(Mention, bool)> = mentions::parse(&p.text, &thread.members, &ctx.host_id)
         .into_iter()
         .map(|m| (m, false))
@@ -454,7 +419,6 @@ async fn post(req: Req, p: PostParams) -> ApiResult<PostResult> {
             Mention::Agent(r) => r,
         };
         if !thread.members.iter().any(|x| x.agent == r) {
-            // A mentioned non-member joins, so it can reply.
             match agent_info(&ctx, &r).await {
                 Ok(info) => joins.push(Member {
                     agent: r.clone(),
@@ -496,7 +460,6 @@ async fn post(req: Req, p: PostParams) -> ApiResult<PostResult> {
         .await
         .map_err(internal)?;
 
-    // Attention: the user's own posts clear it.
     if kind == AuthorKind::User {
         attention::clear(
             &ctx,
@@ -531,8 +494,6 @@ async fn post(req: Req, p: PostParams) -> ApiResult<PostResult> {
 }
 
 async fn join(req: Req, mut p: MemberParams) -> ApiResult<Thread> {
-    // Qualify a bare agent id here: it names an agent on the host the caller
-    // asked, not on the thread's host the call may be forwarded to.
     p.agent = mentions::agent_ref(&req.ctx.host_id, p.agent.trim());
     let id = local_or_forward!(req, p, "thread.join");
     let ctx = req.ctx.clone();
@@ -553,8 +514,6 @@ async fn join(req: Req, mut p: MemberParams) -> ApiResult<Thread> {
 }
 
 async fn leave(req: Req, mut p: MemberParams) -> ApiResult<Thread> {
-    // Qualify a bare agent id here: it names an agent on the host the caller
-    // asked, not on the thread's host the call may be forwarded to.
     p.agent = mentions::agent_ref(&req.ctx.host_id, p.agent.trim());
     let id = local_or_forward!(req, p, "thread.leave");
     let ctx = req.ctx.clone();
@@ -590,7 +549,6 @@ async fn archive(req: Req, p: IdParams) -> ApiResult<Thread> {
 async fn wait(req: Req, p: WaitParams) -> ApiResult<WaitResult> {
     let id = local_or_forward!(req, p, "thread.wait");
     let ctx = req.ctx.clone();
-    // Listen before reading, so a post in between is not missed.
     let mut rx = ctx.changes.listen();
     let thread = load(&ctx, &id).await?;
     check_member(&req.caller, &thread.members)?;
@@ -653,7 +611,6 @@ async fn subscribe_thread(req: SubReq) -> ApiResult<Subscription> {
         .changes
         .subscribe(THREAD_TOPIC, Some(&id), req.from, snap)
         .await?;
-    // A watched thread raises no attention for unmentioned posts.
     sub.watch = Some(id);
     Ok(sub)
 }

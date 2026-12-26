@@ -1,5 +1,3 @@
-//! PTY terminals, screen emulation, activity tracking and scripts (spec §4, 5.3). Method names: API.md.
-
 mod activity;
 mod activity_route;
 pub mod agent_hooks;
@@ -87,12 +85,9 @@ struct RenameParams {
     title: String,
 }
 
-/// Longest terminal title accepted in UTF-16 code units.
 const MAX_TITLE: usize = 200;
 
-/// A title trimmed, 1 to [`MAX_TITLE`] characters.
 fn check_title(title: &str) -> ApiResult<String> {
-    // ECMAScript trim includes the BOM and excludes NEXT LINE.
     let title =
         title.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
     if title.is_empty() {
@@ -194,11 +189,6 @@ fn default_shell() -> (String, Vec<String>) {
     (shell, vec!["-l".into()])
 }
 
-/// A script runs in the user's shell the way a terminal starts it (login),
-/// and interactive, so the rc files a typed command would see (nvm, asdf,
-/// aliases) apply. With `-c` the shell exits with the command's status, so
-/// the terminal's exit is the script's. No shell integration: the marks are
-/// printed by prompt hooks, and a `-c` shell never draws a prompt.
 fn script_shell(command: &str) -> (String, Vec<String>) {
     let (shell, mut args) = default_shell();
     args.extend(["-i".into(), "-c".into(), command.into()]);
@@ -212,12 +202,10 @@ fn base_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// Programs whose first argument names what really runs.
 const INTERPRETERS: &[&str] = &[
     "bash", "bun", "deno", "node", "nodejs", "python", "python3", "ruby", "sh", "tsx", "zsh",
 ];
 
-/// Package manager entry scripts, by the name a person types.
 const PACKAGE_MANAGERS: &[(&str, &str)] = &[
     ("bun.js", "bun"),
     ("npm-cli.js", "npm"),
@@ -228,9 +216,6 @@ const PACKAGE_MANAGERS: &[(&str, &str)] = &[
     ("yarn.js", "yarn"),
 ];
 
-/// The default title: the program's name, humanized as the TS daemon does.
-/// `env` and its `NAME=value` arguments are skipped, and an interpreter
-/// running a script is named by the script (`node …/npm-cli.js` is `npm`).
 fn title_of(program: &str, args: &[String]) -> String {
     let mut argv = std::iter::once(program).chain(args.iter().map(String::as_str));
     let mut first = argv.next().unwrap_or(program);
@@ -357,7 +342,6 @@ async fn script_start(
     Ok(t)
 }
 
-/// Register methods and topics, store the manager, install shell integration.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.capability("terminal_create_cwd");
     let cfg: TerminalsConfig = ctx.config.section("terminals")?;
@@ -389,7 +373,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         reg.capability("terminal_agent_hooks");
     }
     let state_file = ctx.config.home.join("agent-hooks-installed");
-    // Off the startup path: a slow home directory must not hold the daemon up.
     tokio::task::spawn_blocking(move || match agent_hooks::HookEnv::from_process() {
         Some(env) => agent_hooks::apply_setting(hooks_on, &env, &state_file),
         None => tracing::warn!("agent hooks: no home directory"),
@@ -580,14 +563,10 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             }
         },
     );
-    // Binary: the snapshot is JSON, the output is raw bytes on the
-    // subscription's channel, described by `BinaryFrames`.
     reg.topic_events::<manager::OutputSnapshot, paseo_core::protocol::BinaryFrames>(
         "terminal.output",
     );
 
-    // The terminal collection already carries each run and exit. Only the
-    // trusted script inventory changes on a project edit or trust decision.
     reg.capability("workspace_scripts");
     reg.topic::<WorkspaceParams, _, _>(
         "workspace.scripts",
@@ -712,15 +691,11 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs after every crate registered (registry installed): background tasks, restart recovery.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(m) = ctx.services.get::<Manager>() else {
         return Ok(());
     };
-    // Activity tracking starts over for recovered terminals, so their
-    // waiting items from the last run would never clear.
     attention::clear(ctx, None, None, Some(AttentionKind::TerminalWaiting)).await?;
-    // Terminals the pty-holders kept across the restart (V6).
     match m.recover().await {
         Ok(0) => {}
         Ok(n) => tracing::info!("recovered {n} terminals from pty-holders"),
@@ -731,7 +706,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(period);
         loop {
-            // At shutdown the terminals stay with their holders (`Manager::detach`).
             tokio::select! {
                 _ = cancel.cancelled() => {
                     m.detach();

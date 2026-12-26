@@ -1,5 +1,3 @@
-//! `jj.doctor`: what the host has for jj, git and workspace roots.
-
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -52,7 +50,6 @@ pub struct RootReport {
     pub free_bytes: Option<u64>,
 }
 
-/// Report on `tools` and the given worktree roots.
 pub fn doctor(tools: &Tools, worktree_roots: &[PathBuf]) -> Doctor {
     let mut warnings = vec![];
     let jj = JjReport {

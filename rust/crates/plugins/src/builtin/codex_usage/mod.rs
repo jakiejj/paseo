@@ -1,8 +1,3 @@
-//! Port of `plugins/codex-usage-source`: Codex plan quota for the Codex CLI login in
-//! `$CODEX_HOME/auth.json` (default `~/.codex`), or in the OS keyring when there is no such file
-//! ([`keyring`]). The OpenCode, Pi and OMP stores the TS plugin
-//! also reads are deferred past v1.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,11 +49,9 @@ pub fn plugin() -> Arc<dyn Plugin> {
     Arc::new(P)
 }
 
-/// The `codex` usage source. `base_url` replaces `https://chatgpt.com` in tests.
 pub struct CodexUsage {
     base_url: String,
     http: reqwest::Client,
-    /// Reads logins Codex keeps outside `auth.json`; without it only files are read.
     keyring: Option<KeyringLogins>,
 }
 
@@ -93,7 +86,6 @@ impl CodexUsage {
         let auth = read_auth(Path::new(&path))
             .await
             .ok_or("Codex login store no longer exists")?;
-        // The codex store carries no expiry, so the TS "expired" problem never applies here.
         let mut request = self
             .http
             .get(format!("{}{USAGE_PATH}", self.base_url))
@@ -127,7 +119,6 @@ impl CodexUsage {
 
 fn request_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        // `AbortSignal.timeout`'s message, so reports read the same as the TS plugin's.
         "The operation was aborted due to timeout".into()
     } else {
         error.to_string()

@@ -1,17 +1,3 @@
-//! The change log (D3). Every state change a client can subscribe to is a row
-//! here with one global `seq`. Subscribers resume with `from`; if the range was
-//! pruned (or `from` is ahead of this log, e.g. after a database reset) they get
-//! a fresh snapshot instead.
-//!
-//! Write a table row and its change in one transaction with [`ChangeLog::write`]:
-//! both commit together, and live subscribers get the change after the commit,
-//! in seq order. [`ChangeLog::emit`] is the same with nothing else in the
-//! transaction.
-//!
-//! Seq rule for subscribers: the subscribe reply carries `seq`; every delta that
-//! follows has a larger seq. Store the seq of the last delta applied (or the
-//! reply's when none) as the resume point.
-
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,12 +18,7 @@ use crate::ids::now_ms;
 use crate::registry::{SubEvent, Subscription};
 use crate::{ApiResult, internal};
 
-/// Keep this long of history for resume.
 const RETAIN_MS: i64 = 24 * 60 * 60 * 1000;
-/// Keep at most this many rows, whatever their age, so a busy day cannot
-/// grow the table without bound. One global cap rather than one per topic:
-/// `pruned_through` is a single seq, and a per-topic cap would punch holes
-/// in other topics' ranges that `since` cannot see.
 const MAX_ROWS: i64 = 100_000;
 
 #[derive(Debug, Clone)]
@@ -52,15 +33,11 @@ pub struct Change {
 pub struct ChangeLog {
     db: Db,
     tx: broadcast::Sender<Change>,
-    /// Last seq handed out; only touched under the db lock.
     next: Arc<AtomicU64>,
-    /// Last committed (and broadcast) seq.
     committed: Arc<AtomicU64>,
     pruned_through: Arc<AtomicU64>,
 }
 
-/// A database transaction that can also append changes. Derefs to the
-/// [`rusqlite::Connection`] for table writes. Created by [`ChangeLog::write`].
 pub struct ChangeTx<'a> {
     tx: Transaction<'a>,
     log: &'a ChangeLog,
@@ -75,9 +52,6 @@ impl Deref for ChangeTx<'_> {
 }
 
 impl ChangeTx<'_> {
-    /// Append a change; it commits with the transaction and is broadcast after.
-    /// `key` scopes it inside the topic (an agent id for `agent.timeline`, `""`
-    /// for topic-wide collections). Returns its seq.
     pub fn emit(&mut self, topic: &str, key: &str, delta: Value) -> anyhow::Result<u64> {
         let seq = self.log.next.fetch_add(1, Ordering::SeqCst) + 1;
         self.tx.execute(
@@ -93,19 +67,15 @@ impl ChangeTx<'_> {
         Ok(seq)
     }
 
-    /// Emit `{op:"upsert", item}` on a collection topic (key `""`).
     pub fn upsert(&mut self, topic: &str, item: &impl Serialize) -> anyhow::Result<u64> {
         self.emit(topic, "", CollectionDelta::upsert(item)?)
     }
 
-    /// Emit `{op:"remove", id}` on a collection topic (key `""`).
     pub fn remove(&mut self, topic: &str, id: &str) -> anyhow::Result<u64> {
         self.emit(topic, "", CollectionDelta::remove(id))
     }
 }
 
-/// Tables `changes` and `meta`: part of core's baseline step
-/// ([`crate::ctx::MIGRATIONS`]).
 pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS changes (
@@ -150,15 +120,10 @@ impl ChangeLog {
         })
     }
 
-    /// The last committed seq.
     pub fn current_seq(&self) -> u64 {
         self.committed.load(Ordering::SeqCst)
     }
 
-    /// Run `f` in one transaction on the blocking pool. Changes appended with
-    /// [`ChangeTx::emit`] commit with `f`'s table writes and are broadcast after
-    /// the commit, in seq order. If `f` fails, everything rolls back and no
-    /// change is broadcast.
     pub async fn write<T, F>(&self, f: F) -> anyhow::Result<T>
     where
         T: Send + 'static,
@@ -167,8 +132,6 @@ impl ChangeLog {
         let this = self.clone();
         self.db
             .call(move |c| {
-                // The db lock is held for this whole closure, so seqs are
-                // assigned, committed and broadcast in one order.
                 let start = this.next.load(Ordering::SeqCst);
                 let mut ct = ChangeTx {
                     tx: c.transaction()?,
@@ -198,26 +161,19 @@ impl ChangeLog {
             .await
     }
 
-    /// Persist and broadcast one delta. Prefer [`ChangeLog::write`] when the
-    /// delta describes a table write, so both commit together.
     pub async fn emit(&self, topic: &str, key: &str, delta: Value) -> anyhow::Result<u64> {
         let (topic, key) = (topic.to_string(), key.to_string());
         self.write(move |tx| tx.emit(&topic, &key, delta)).await
     }
 
-    /// [`ChangeTx::upsert`] in its own transaction.
     pub async fn upsert(&self, topic: &str, item: &impl Serialize) -> anyhow::Result<u64> {
         self.emit(topic, "", CollectionDelta::upsert(item)?).await
     }
 
-    /// [`ChangeTx::remove`] in its own transaction.
     pub async fn remove(&self, topic: &str, id: &str) -> anyhow::Result<u64> {
         self.emit(topic, "", CollectionDelta::remove(id)).await
     }
 
-    /// Changes after `from` for a topic/key, or `None` when the log cannot
-    /// resume from there: part of the range was pruned, or `from` is ahead of
-    /// this log (database reset).
     pub async fn since(
         &self,
         topic: &str,
@@ -228,8 +184,6 @@ impl ChangeLog {
         let (topic, key) = (topic.to_string(), key.map(str::to_string));
         self.db
             .call(move |c| {
-                // Checked under the db lock, so prune and write cannot move
-                // these between the check and the query.
                 if from < this.pruned_through.load(Ordering::SeqCst)
                     || from > this.committed.load(Ordering::SeqCst)
                 {
@@ -255,20 +209,14 @@ impl ChangeLog {
         self.tx.subscribe()
     }
 
-    /// How many live listeners the log has (one per running subscription).
     pub fn listener_count(&self) -> usize {
         self.tx.receiver_count()
     }
 
-    /// Delete history older than a day and rows past [`MAX_ROWS`]. Run
-    /// periodically ([`ChangeLog::spawn_pruner`]).
     pub async fn prune(&self) -> anyhow::Result<()> {
         self.prune_with(now_ms() - RETAIN_MS, MAX_ROWS).await
     }
 
-    /// Delete every row up to the newest one that is older than `cutoff_ms`
-    /// or not among the newest `max_rows`. Deletes a prefix of seqs, so
-    /// `pruned_through` alone says which `from` values can still resume.
     async fn prune_with(&self, cutoff_ms: i64, max_rows: i64) -> anyhow::Result<()> {
         let this = self.clone();
         self.db
@@ -319,12 +267,6 @@ impl ChangeLog {
         });
     }
 
-    /// Standard subscription for a topic backed by this log.
-    ///
-    /// Listens first, then either replays from `from` or takes a snapshot, so
-    /// nothing emitted in between is lost. `key = None` follows every key. The
-    /// reply seq is `from` on resume (the backlog follows as deltas) and the
-    /// log position on a snapshot.
     pub async fn subscribe(
         &self,
         topic: &str,
@@ -343,7 +285,6 @@ impl ChangeLog {
         };
         let (snap, reply_seq, live_after, backlog) = match resumed {
             Some((from, list)) => {
-                // Live events up to the last backlog delta are already in it.
                 let last = list.last().map(|c| c.seq).unwrap_or(from);
                 (None, from, last, list)
             }
@@ -377,10 +318,6 @@ impl ChangeLog {
     }
 }
 
-/// Turn a broadcast receiver into subscription events. `map` picks and
-/// converts the values to forward (`None` skips one). When the receiver lags,
-/// the stream yields [`SubEvent::Resync`] and ends (the client must resubscribe);
-/// it ends quietly when the sender is dropped.
 pub fn broadcast_events<T, F>(rx: broadcast::Receiver<T>, map: F) -> BoxStream<'static, SubEvent>
 where
     T: Clone + Send + 'static,
@@ -403,7 +340,6 @@ where
     .boxed()
 }
 
-/// Subscription events from an mpsc receiver; ends when every sender is dropped.
 pub fn channel_events(rx: mpsc::Receiver<SubEvent>) -> BoxStream<'static, SubEvent> {
     futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) }).boxed()
 }
@@ -513,7 +449,6 @@ mod tests {
         db.with(|c| Ok(c.execute_batch("CREATE TABLE t (v INTEGER)")?))?;
         let log = ChangeLog::open(&db)?;
         let mut rx = log.listen();
-        // A failing write rolls back the row and the change, and reuses no seq.
         let r: anyhow::Result<()> = log
             .write(|tx| {
                 tx.execute("INSERT INTO t (v) VALUES (1)", [])?;
@@ -551,7 +486,6 @@ mod tests {
         for i in 0..3 {
             log.emit("t", "", json!(i)).await?;
         }
-        // Age the first two rows past the cutoff.
         db.with(|c| Ok(c.execute("UPDATE changes SET at = 0 WHERE seq <= 2", [])?))?;
         log.prune().await?;
         assert_eq!(rows(&db)?, 1);
@@ -563,7 +497,6 @@ mod tests {
             .await?;
         assert_eq!(sub.snapshot, Some(json!("snap")));
 
-        // Prune everything: seq and pruned_through come back from `meta`.
         db.with(|c| Ok(c.execute("UPDATE changes SET at = 0", [])?))?;
         log.prune().await?;
         assert_eq!(rows(&db)?, 0);
@@ -583,13 +516,11 @@ mod tests {
             log.emit(if i % 2 == 0 { "a" } else { "b" }, "", json!(i))
                 .await?;
         }
-        // Nothing is old enough; the cap alone keeps the newest four.
         log.prune_with(0, 4).await?;
         assert_eq!(rows(&db)?, 4);
         assert!(log.since("a", None, 5).await?.is_none());
         let a = log.since("a", None, 6).await?.unwrap_or_default();
         assert_eq!(a.iter().map(|c| c.seq).collect::<Vec<_>>(), vec![7, 9]);
-        // Under the cap: nothing more goes.
         log.prune_with(0, 4).await?;
         assert_eq!(rows(&db)?, 4);
         Ok(())

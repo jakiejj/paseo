@@ -1,11 +1,3 @@
-//! Agent methods and topics the daemon forwards to the holder, each on its
-//! own socket opened under the controller lease. A wait, a subscription or a
-//! slow mutation then never occupies the command socket.
-//!
-//! The holder runs them through its own registry, so the in-process handlers
-//! and their scope and lineage checks apply unchanged. The daemon only
-//! authenticates the caller.
-
 use futures::StreamExt;
 use paseo_core::Permission;
 use paseo_core::services::ProviderLlm;
@@ -17,13 +9,9 @@ use super::*;
 
 pub(super) const MAX_CALLS: usize = 512;
 pub(super) const LEASE_EXPIRED: &str = "agent holder call lease expired";
-// Match the host WebSocket frame bound for public timeline snapshots.
 const MAX_CALL_RESPONSE: usize = 64 << 20;
 
-/// Reads: dropped when the daemon stops waiting. Every other method runs to
-/// completion in the holder, so a daemon exit never cuts a mutation short.
 const READS: &[&str] = &[
-    // Not a read, but dropping it takes the question back.
     paseo_core::agent_api::HOST_APPROVAL_ASK,
     "agent.btw.list",
     "agent.commands.list",
@@ -51,9 +39,6 @@ const READS: &[&str] = &[
     "provider.list",
 ];
 
-/// Mutations that only reduce or relabel work: open while a holder stop
-/// drains, so a user can let it finish. Every other mutation is refused
-/// once a stop begins, like `agent.prompt` and `agent.create`.
 const DRAIN_OPEN: &[&str] = &[
     "agent.cancel",
     "agent.detach",
@@ -66,17 +51,13 @@ const DRAIN_OPEN: &[&str] = &[
     "agent.task.stop",
 ];
 
-/// One method or topic of the holder's registry, as the daemon registers it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteMethod {
     pub name: String,
     pub topic: bool,
-    /// A busy holder can predate the daemon forwarding its topics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topic_capabilities: Vec<String>,
     pub perm: Perm,
-    /// What a client or agent needs to call it. A holder that predates
-    /// permissions sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Permission>,
     pub doc: String,
@@ -140,7 +121,6 @@ pub(super) enum Call {
         method: String,
         params: Value,
         caller: Caller,
-        /// Who sent the call ([`paseo_core::origin`]); ignored by a holder that predates it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<paseo_core::origin::MessageOrigin>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,8 +132,6 @@ pub(super) enum Call {
         from: Option<u64>,
         caller: Caller,
     },
-    /// The holder's half of the scope rule: does `agent` own `workspace_id`
-    /// through one of its descendants ([`paseo_core::ScopeProvider`]).
     Owns {
         agent: String,
         workspace_id: String,
@@ -217,8 +195,6 @@ async fn serve_call(
                 input,
                 schema,
             } => {
-                // Keep the hidden provider session and its cleanup with the
-                // runtime even if its requesting daemon disconnects.
                 let admitted = admission.read_owned().await;
                 let result = if *admitted != stop::Admission::Open {
                     Err(stop::admission_closed())
@@ -246,14 +222,11 @@ async fn serve_call(
                 let result = if READS.contains(&method.as_str()) {
                     ctx.call_local(caller, &method, params, None, None).await
                 } else {
-                    // Held until the mutation finishes, so a holder stop
-                    // waits for it, as for a prompt.
                     let admitted = admission.read_owned().await;
                     if *admitted != stop::Admission::Open && !DRAIN_OPEN.contains(&method.as_str())
                     {
                         Err(stop::admission_closed())
                     } else {
-                        // Detached: finishes even when the daemon goes away.
                         let ctx = ctx.clone();
                         tokio::spawn(origin::with_dispatch(
                             dispatch,
@@ -286,8 +259,6 @@ async fn serve_call(
             }
         }
     };
-    // The daemon sends one request per socket. Any further inbound traffic,
-    // including EOF when the daemon stops waiting, ends the call.
     tokio::select! {
         biased;
         _ = receiver.read_u8() => Ok(()),
@@ -336,9 +307,6 @@ async fn write_subscription(
     Ok(())
 }
 
-/// The holder refused a call socket because the controller lease it was
-/// opened under is gone. Nothing was sent; renew the lease and open again
-/// ([`Controller::call_client`]).
 #[derive(Debug)]
 pub struct LeaseExpired;
 
@@ -350,7 +318,6 @@ impl std::fmt::Display for LeaseExpired {
 
 impl std::error::Error for LeaseExpired {}
 
-/// Opens call sockets as part of the controller's current authenticated lease.
 #[derive(Clone)]
 pub struct CallClient {
     home: PathBuf,
@@ -396,9 +363,6 @@ impl CallClient {
         Ok(stream)
     }
 
-    /// Run `method` in the holder for `caller`. A read may be cut short by
-    /// dropping the future; anything else finishes in the holder, and a lost
-    /// reply leaves its outcome unknown.
     pub async fn call(
         &self,
         method: &str,
@@ -429,7 +393,6 @@ impl CallClient {
         Ok(reply?)
     }
 
-    /// Whether the holder's scope rule lets `agent` use `workspace_id`.
     pub async fn owns(&self, agent: &str, workspace_id: &str) -> anyhow::Result<bool> {
         let mut stream = self
             .open(&Call::Owns {
@@ -447,8 +410,6 @@ impl CallClient {
         Ok(reply?)
     }
 
-    /// Subscribe to `topic` in the holder for `caller`. A lost socket ends
-    /// the stream with a resync.
     pub async fn subscribe(
         &self,
         topic: &str,
@@ -492,8 +453,6 @@ impl CallClient {
     }
 }
 
-/// The daemon's fallback for workspace naming when no host LLM is configured.
-/// This client belongs to one lease and is replaced on controller reattach.
 #[async_trait::async_trait]
 impl ProviderLlm for CallClient {
     async fn generate_json(

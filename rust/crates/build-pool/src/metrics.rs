@@ -1,5 +1,4 @@
 // TEMP(build-metrics): remove after 2027-01-06
-//! One invocation, scoped to the scheduling future so concurrent callers cannot mix rows.
 use crate::{Pool, Step, digest};
 use nix::sys::resource::{UsageWho, getrusage};
 use rustix::process::{Pid, test_kill_process};
@@ -64,8 +63,6 @@ pub fn step(step: &Step) {
     });
 }
 
-// Never probe locks (even momentarily taking a free permit changes admission).
-// Owner files survive release. Count live supervisors, excluding our own lease.
 fn busy(pool: &Pool) -> Option<usize> {
     let mut count = 0;
     for i in 0..pool.limits.heavy {
@@ -140,8 +137,6 @@ pub fn admitted(pool: &Pool) {
     });
 }
 
-// RUSAGE_CHILDREN is a lifetime high-water mark. Only a new maximum is
-// attributable to this command. Never copy a previous step's peak.
 fn rss() -> Option<u64> {
     let raw = u64::try_from(getrusage(UsageWho::RUSAGE_CHILDREN).ok()?.max_rss()).ok()?;
     if cfg!(target_os = "linux") {
@@ -166,7 +161,6 @@ pub fn ended(status: ExitStatus, interrupted: bool) {
 
 pub fn attach(row: &mut Value) {
     update(|m| {
-        // A failed cache helper can be followed by a successful job.
         if row["code"] == 0 {
             m.signal = None;
             m.interrupted = false;

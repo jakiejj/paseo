@@ -1,15 +1,7 @@
-//! Port of `TimelineAssembler` (`providers/claude/agent.ts`): turns Claude's streamed content
-//! blocks and their completed snapshots into assistant text and reasoning, once each.
-//!
-//! Text lengths are byte offsets here, not UTF-16 units: a block only grows by appending
-//! or by a snapshot that extends its text, so the emitted prefix always ends on a character
-//! boundary.
-
 use serde_json::Value;
 
 use super::noise::{INTERRUPT_TOOL_USE_PLACEHOLDER, is_transcript_noise_text};
 
-/// A text fragment of one content block: assistant text, or reasoning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Assistant,
@@ -34,7 +26,6 @@ struct Block {
 #[derive(Debug, Default)]
 struct MessageState {
     id: String,
-    /// Insertion order is content order.
     blocks: Vec<(String, Block)>,
     open_stream_block_key: Option<String>,
     applied_snapshot_uuids: Vec<String>,
@@ -66,7 +57,6 @@ impl MessageState {
     }
 }
 
-/// An item the assembler emits: assistant text or reasoning, with the message it belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Item {
     Assistant { text: String, message_id: String },
@@ -82,7 +72,6 @@ pub(super) struct Assembler {
 }
 
 impl Assembler {
-    /// Port of `consume`: the items one SDK message adds. `run_id` is the turn it belongs to.
     pub(super) fn consume(
         &mut self,
         message: &Value,
@@ -96,7 +85,6 @@ impl Assembler {
         }
     }
 
-    /// Port of `finishRun`: the run's open message, flushed when the turn ends.
     pub(super) fn finish_run(&mut self, run_id: &str) -> Vec<Item> {
         match self.active_message(run_id) {
             Some(id) => self.finalize(&id, Some(run_id)),
@@ -281,13 +269,11 @@ impl Assembler {
         items
     }
 
-    /// Port of `emitNewContent`: the text each block has gained since it last emitted.
     fn emit_new_content(&mut self, index: usize, finalizing: bool) -> Vec<Item> {
         let state = &mut self.messages[index];
         let id = state.id.clone();
         let mut items = vec![];
         for (_, block) in state.blocks.iter_mut() {
-            // Thinking waits for its completed snapshot, so a progress update never shows as reasoning.
             if block.kind == Kind::Reasoning && !block.snapshot_applied && !finalizing {
                 continue;
             }
@@ -345,7 +331,6 @@ impl Assembler {
         }
     }
 
-    /// Port of `resolveMessageId`.
     fn resolve_message_id(
         &mut self,
         run_id: Option<&str>,
@@ -372,7 +357,6 @@ impl Assembler {
     }
 }
 
-/// A block index as JS prints it in a key: integers without a fraction.
 fn index_text(n: f64) -> String {
     if n.fract() == 0.0 {
         format!("{}", n as i64)
@@ -381,26 +365,22 @@ fn index_text(n: f64) -> String {
     }
 }
 
-/// `readTrimmedString`: a string, trimmed, when non-empty.
 fn read_trimmed_string(value: &Value) -> Option<String> {
     let text = value.as_str()?;
     let trimmed = super::super::tool_detail::utils::js_trim(text);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// `readMessageIdFromAssistantMessage`: `message_id`, else the message's own `id`.
 fn read_message_id_from_assistant(message: &Value) -> Option<String> {
     read_trimmed_string(&message["message_id"])
         .or_else(|| read_trimmed_string(&message["message"]["id"]))
 }
 
-/// `readMessageIdFromStreamEvent`: `message_id`, else the event's message `id`.
 fn read_message_id_from_stream_event(event: &Value) -> Option<String> {
     read_trimmed_string(&event["message_id"])
         .or_else(|| read_trimmed_string(&event["message"]["id"]))
 }
 
-/// Port of `extractFragments`: the non-empty text and thinking blocks, in order.
 fn extract_fragments(content: &Value, narration: &[usize]) -> Vec<Fragment> {
     if let Some(text) = content.as_str() {
         if text.is_empty() {
@@ -444,7 +424,6 @@ fn extract_fragments(content: &Value, narration: &[usize]) -> Vec<Fragment> {
     fragments
 }
 
-/// `isClaudeContentChunk`: an object whose `type` is a string.
 pub(super) fn is_content_chunk(value: &Value) -> bool {
     value.is_object() && value["type"].is_string()
 }

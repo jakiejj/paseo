@@ -1,5 +1,3 @@
-//! Registered methods and topics (API.md, "agents").
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,12 +25,9 @@ use crate::runtime::{
 use crate::runtime::{HostApprovalParams, Page, SessionOptions, without_background};
 use crate::{profiles, search, subagents};
 
-/// How long `provider.list` waits for the catalog probes it starts.
 pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(15);
-/// `agent.wait` without `timeout_ms`.
 const DEFAULT_WAIT: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_TIMELINE_LIMIT: u64 = 200;
-/// Largest `limit` of `agent.timeline.page`.
 const MAX_PAGE: u64 = 1000;
 
 #[derive(Deserialize, JsonSchema)]
@@ -80,18 +75,15 @@ pub const REFRESH_PROVIDER_CATALOG: &str = "provider.catalog.refresh";
 pub const UPDATE_PROVIDER_CLI: &str = "provider.installation.update.request";
 pub const PROVIDER_CLI_UPDATE: &str = "provider_cli_update";
 pub const INSPECT_PROVIDER_CLI: &str = "provider.installation.inspect.request";
-/// Advertised with [`INSPECT_PROVIDER_CLI`].
 pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
 const DRAFT_CONTROLS: &str = "provider.controls.list";
 const PROVIDER_CONTROLS: &str = "provider_controls";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
-/// Several accounts of one provider ([`crate::instances`]).
 pub const PROVIDER_INSTANCES: &str = "provider_instances";
 pub const LIST_INSTANCES: &str = "provider.instances.list";
 pub const PATCH_INSTANCES: &str = "provider.instances.patch";
 pub const SET_INSTANCE_SECRETS: &str = "provider.instances.secrets.set";
 const PROVIDER_SWITCHING: &str = "provider_switching";
-/// `agent.create` takes `tool_policy` (TS `server_info.features.toolPolicyEvaluation`).
 const TOOL_POLICY: &str = "tool_policy";
 const SUBAGENT_ARCHIVE: &str = "agent.provider_subagents.archive";
 const PROVIDER_SUBAGENT_ARCHIVE: &str = "provider_subagent_archive";
@@ -102,11 +94,6 @@ pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[
     ("provider_update_tracking", UPDATE_TOPIC),
 ];
 
-/// Every method capability [`register`] advertises, with the methods that serve it.
-/// A daemon that forwards these methods to the agent holder advertises the
-/// capability when it registered all of them; the holder's method table
-/// carries no capabilities. `lifecycle.rs` fails when a capability is
-/// registered here and missing from this table.
 pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
     (
         crate::idle_cleanup::CAPABILITY,
@@ -299,15 +286,12 @@ struct AgentPage {
     has_more: bool,
 }
 
-/// When an agent was last active (TS `resolveAgentListActivityTime`).
 fn agent_recency(a: &Agent) -> i64 {
     a.updated_at
         .max(a.last_user_message_at.unwrap_or_default())
         .max(a.created_at)
 }
 
-/// TS `compareAgentListItems`: an agent waiting on the user first, then by status, then the
-/// most recent.
 fn attention_rank(status: AgentStatus) -> u8 {
     match status {
         AgentStatus::Blocked => 0,
@@ -319,8 +303,6 @@ fn attention_rank(status: AgentStatus) -> u8 {
     }
 }
 
-/// Filter, rank and bound `agents` as `agent.list` asks (TS `queryAgents`). Workspaces and
-/// projects supply search fields and the working directory for compact pages.
 async fn query_agents(ctx: &Ctx, agents: Vec<Agent>, p: &ListParams) -> ApiResult<AgentList> {
     let mut workspaces = HashMap::new();
     let mut projects = HashMap::new();
@@ -344,8 +326,6 @@ async fn query_agents(ctx: &Ctx, agents: Vec<Agent>, p: &ListParams) -> ApiResul
     Ok(select_agents(agents, &workspaces, &projects, p))
 }
 
-/// [`query_agents`] once the agents' workspaces (by id) and project names (by project id) are
-/// known.
 fn select_agents(
     mut agents: Vec<Agent>,
     workspaces: &HashMap<String, Option<Workspace>>,
@@ -376,7 +356,6 @@ fn select_agents(
             continue;
         }
         let ws = workspaces.get(&agent.workspace_id).and_then(Option::as_ref);
-        // Absent, the agent runs in its workspace's directory.
         let dir = agent
             .cwd
             .clone()
@@ -688,9 +667,6 @@ struct ImportParams {
     cwd: Option<String>,
 }
 
-/// The folder `agent.import` looks for the session in: `cwd` if given, which
-/// must be the workspace path or inside it, else the workspace path.
-/// Canonical, so it matches how the providers key their transcripts.
 fn import_cwd(workspace: &str, cwd: Option<&str>) -> Result<std::path::PathBuf, ApiError> {
     let root = std::fs::canonicalize(workspace).map_err(internal)?;
     let Some(cwd) = cwd else {
@@ -721,12 +697,9 @@ struct SessionsParams {
     limit: Option<usize>,
 }
 
-/// Default `limit` of `agent.sessions.list`.
 const DEFAULT_SESSIONS: usize = 20;
-/// Largest `limit` of `agent.sessions.list`.
 const MAX_SESSIONS: usize = 200;
 
-/// The agent, if `caller` may touch it (the agent-scope rule on `Caller`).
 pub(crate) async fn scoped(
     ctx: &Ctx,
     agents: &Agents,
@@ -742,15 +715,10 @@ pub(crate) async fn scoped(
     Ok(agent)
 }
 
-/// Any agent, for the methods every caller may use on every agent: get,
-/// wait, the timeline, prompt and steer. Agents message and read each other
-/// across workspaces and hosts, as in the TypeScript daemon; the narrower
-/// [`scoped`] and [`check_descendant`] keep the destructive methods.
 pub(crate) async fn open(agents: &Agents, id: &str) -> ApiResult<Agent> {
     agents.get(id).await
 }
 
-/// An agent may not prompt or steer itself.
 pub(crate) fn check_not_self(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     match caller {
         Caller::Agent { agent_id, host, .. } if agent_id == target && *host == ctx.host_id => Err(
@@ -760,8 +728,6 @@ pub(crate) fn check_not_self(ctx: &Ctx, caller: &Caller, target: &str) -> ApiRes
     }
 }
 
-/// `agent.prompt` after the target lookup: the self check, the sender and source, then the runtime's op-keyed admission. The
-/// holder runs this for a marked daemon, so both routes keep one order.
 pub(crate) async fn prompt_as(
     ctx: &Ctx,
     agents: &Agents,
@@ -788,10 +754,6 @@ pub(crate) async fn prompt_as(
     Ok(receipt)
 }
 
-/// `agent.create` after the caller's workspace check
-/// ([`check_child_workspace`]): profile, mode and parent rules, the first
-/// prompt's attribution, seeding and the runtime's op-keyed create. The
-/// holder runs this for a marked daemon, so both routes keep one order.
 pub(crate) async fn create_as(
     ctx: &Ctx,
     agents: &Agents,
@@ -817,8 +779,6 @@ pub(crate) async fn create_as(
         });
         (p.model, p.mode, p.options) = (chosen.model, chosen.mode, chosen.options);
     }
-    // Like the mode: approvals an agent gave its child would skip the
-    // prompts it runs under. A refusal only narrows them.
     if caller.is_agent()
         && p.tool_policy
             .as_ref()
@@ -840,7 +800,6 @@ pub(crate) async fn create_as(
         _ => false,
     };
     let background = p.background.unwrap_or(caller_background);
-    // Never inherited: an agent's own children are hidden unless it says otherwise.
     let hidden = p.hidden.unwrap_or(caller.is_agent());
     let parent_mode = match caller {
         Caller::Agent { .. } => Some(caller_mode(ctx, agents, caller).await.map_err(|e| {
@@ -854,7 +813,6 @@ pub(crate) async fn create_as(
         .start_mode(&p.provider, p.mode, parent_mode, p.unattended)
         .await?;
     let detached = p.detached.unwrap_or(false);
-    // TS create_agent: `subscribe` defaults to `!detached` for an agent caller.
     let subscriber = caller
         .agent_ref()
         .filter(|_| p.subscribe.unwrap_or(!detached));
@@ -918,7 +876,6 @@ pub(crate) async fn create_as(
         .await
 }
 
-/// Where a prompt comes from: another agent's prompts go in an envelope.
 async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     let Caller::Agent { agent_id, host, .. } = caller else {
         return None;
@@ -936,7 +893,6 @@ async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     })
 }
 
-/// The folder a calling agent on this host works in; `None` for any other caller.
 async fn caller_cwd(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<std::path::PathBuf> {
     let Caller::Agent { agent_id, host, .. } = caller else {
         return None;
@@ -952,7 +908,6 @@ async fn caller_cwd(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<std::
     Some(cwd.into())
 }
 
-/// The calling agent's provider and mode, on whichever host it lives.
 pub(crate) async fn caller_mode(
     ctx: &Ctx,
     agents: &Agents,
@@ -973,9 +928,6 @@ pub(crate) async fn caller_mode(
     serde_json::from_value(v).map_err(internal)
 }
 
-/// Where a new agent starts: the workspace named, else the calling agent's own. As in TS
-/// `create_agent`, an agent may name any workspace on any host. A child records the caller as
-/// parent, which brings that workspace into the caller's scope.
 pub(crate) async fn check_child_workspace(
     ctx: &Ctx,
     caller: &Caller,
@@ -995,9 +947,6 @@ pub(crate) async fn check_child_workspace(
     }
 }
 
-/// An archived agent comes back only into a live workspace whose directory
-/// still exists (`workspace.unarchive` first; a removed worktree cannot
-/// host it). Without a workspace service (crate tests) nothing is checked.
 async fn check_unarchivable_workspace(ctx: &Ctx, workspace_id: &str) -> ApiResult<()> {
     let w = match ctx.workspace(workspace_id).await {
         Ok(w) => w,
@@ -1018,8 +967,6 @@ async fn check_unarchivable_workspace(ctx: &Ctx, workspace_id: &str) -> ApiResul
     Ok(())
 }
 
-/// Agents may cancel, rename, archive, unarchive, reload or delete only their
-/// own descendants: these stop or remove another agent's work.
 pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     let Some(me) = caller.agent_ref() else {
         return Ok(());
@@ -1032,9 +979,6 @@ pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -
     )))
 }
 
-/// Whether `caller` may cancel or archive `target`: its own descendants, or any agent when it says
-/// the user asked. The daemon cannot see that request, so like TS `archive_workspace`'s `force`
-/// this guards against mistakes only.
 async fn check_stop(ctx: &Ctx, agents: &Agents, caller: &Caller, p: &StopParams) -> ApiResult<()> {
     if !caller.is_agent() {
         return scoped(ctx, agents, caller, &p.id).await.map(drop);
@@ -1085,9 +1029,6 @@ struct AdvisorProfiles {
     profiles: Vec<DelegationProfile>,
 }
 
-/// The profiles with the usage their targets read, and the report ids each one references
-/// (`usageReportIds`). The reports come from the injected [`ProfileUsage`] resolver, in target
-/// order, one list per profile.
 fn advisor_profiles(
     profiles: Vec<profiles::Profile>,
     reports: Vec<Vec<ProfileUsageReport>>,
@@ -1223,7 +1164,6 @@ struct ProfileKeyParams {
     name: String,
 }
 
-/// V12 methods: timeline search and provider profiles.
 fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
     let a = agents.clone();
     reg.method(
@@ -1254,11 +1194,6 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
     );
 }
 
-/// The provider profile methods. Profiles are the daemon's, kept in its
-/// database: the daemon registers these whichever runtime runs its agents,
-/// and the runtime reads a profile at `agent.create` through
-/// [`profiles::ProfileReader`]. Profile listings read the usage of the
-/// [`ProfileUsage`] in `ctx.services`, when the daemon put one there.
 pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     ctx.db
         .with(|c| profiles::init_schema(c).and_then(|()| profiles::init_preferences(c)))?;
@@ -1368,7 +1303,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     register_v12(reg, &agents);
     crate::idle_cleanup::register(reg);
     crate::origin::register(reg, agents.clone());
-    // The runtime's events, for host services (`AgentApi::agent_events`).
     paseo_core::agent_api::register_events(reg);
     reg.capability("project_suggestions");
     let a = agents.clone();
@@ -1587,7 +1521,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 let probe = p.probe.unwrap_or(true).then_some(PROBE_WAIT);
-                // An agent sees the models of its own workspace (TS `list_models`).
                 let list = match caller_cwd(&req.ctx, &a, &req.caller).await {
                     Some(cwd) => a.workspace_catalog(cwd, probe).await,
                     None => a.provider_catalog(probe).await,
@@ -2273,7 +2206,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ImportParams| {
             let a = a.clone();
             async move {
-                // Keep the provider's session in the directory it originally ran in.
                 let root = req.ctx.workspace(&p.workspace_id).await?.path;
                 let cwd = import_cwd(&root, p.cwd.as_deref())?;
                 a.verify_session(&cwd, &p.provider, &p.session_id).await?;
@@ -2392,8 +2324,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
 
-    // Provider subagents come from the provider's transcripts on each call;
-    // see `subagents` and rust/API.md.
     let a = agents.clone();
     reg.method(
         "agent.subagents",
@@ -2636,7 +2566,6 @@ mod list_query_tests {
         (agents, workspaces, projects)
     }
 
-    // TS `directory.test.ts`: without `limit` the list is every match, as before.
     #[test]
     fn without_limit_every_agent_comes_back_as_a_list() {
         let (agents, ws, pr) = fixture();
@@ -2645,7 +2574,6 @@ mod list_query_tests {
         assert_eq!(ids(&list), ["a1", "a2", "a3", "a4"]);
     }
 
-    // TS `queryAgents` with order "attention": waiting agents, then running, then recent.
     #[test]
     fn a_page_puts_waiting_and_running_agents_first_and_counts_the_rest() {
         let (agents, ws, pr) = fixture();
@@ -2657,8 +2585,6 @@ mod list_query_tests {
         assert_eq!((page.total_count, page.has_more), (4, true));
     }
 
-    // TS `agentQueryMatchClass`: word matches before inside-word ones, across title, workspace
-    // and directory fields; agents matching no token are left out.
     #[test]
     fn a_query_ranks_word_matches_first_across_fields() {
         let (agents, ws, pr) = fixture();
@@ -2668,8 +2594,6 @@ mod list_query_tests {
             &pr,
             &params(json!({"query": "auth", "limit": 20})),
         );
-        // a1: "auth" in its title; a3: only inside "Oauth" in its title, but its workspace
-        // "Auth work" matches as a word, so recency orders them.
         assert_eq!(ids(&list), ["a1", "a3"]);
         let (agents, ws, pr) = fixture();
         let list = select_agents(agents, &ws, &pr, &params(json!({"query": "uth bug"})));

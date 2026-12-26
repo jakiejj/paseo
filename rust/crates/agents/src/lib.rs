@@ -1,7 +1,3 @@
-//! Coding agents share an internal session protocol. The Rust Codex and
-//! Claude clients and external ACP adapters all publish session updates
-//! through that protocol for the runtime to record in the agent timeline.
-
 mod api;
 mod background;
 mod btw;
@@ -46,9 +42,7 @@ pub use crate::providers::{AgentsConfig, ProviderConfig};
 pub use crate::runtime::holder;
 pub use crate::runtime::{Agents, PROVIDER_UNAVAILABLE, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
-/// The storage cutover's copy into the agent session holder's store.
 pub use crate::store::cutover;
-/// The agent subscriptions' event listener (`agent_api::settled` waits on it).
 pub use crate::subscriptions::LISTENER as SUBSCRIPTIONS_LISTENER;
 
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
@@ -71,18 +65,12 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Stop every adapter process. The daemon owns this: it awaits it after
-/// `serve` returns (the task [`start`] spawns only stops sweeping on cancel).
-/// Runs once; later calls return when the first is done.
 pub async fn shutdown(ctx: &Ctx) {
     if let Some(agents) = ctx.services.get::<Agents>() {
         agents.shutdown().await;
     }
 }
 
-/// Restart recovery and background upkeep: kills adapters a crashed daemon
-/// left running, resumes pending agent work in the background (see
-/// [`Agents::recover`]), and starts catalog probes.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let agents = ctx
         .services

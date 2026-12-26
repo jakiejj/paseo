@@ -1,5 +1,3 @@
-//! Checkout-local coordination for agents using the jj shim. All state
-//! transitions hold the same working-copy lock as normal agent commands.
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -67,8 +65,6 @@ impl Team {
     }
 }
 
-// Literal paths cover the normal agent workflow. Fileset expressions are
-// interpreted by jj and are outside this advisory check.
 pub(super) fn check_paths(root: &Path, cwd: &Path, agent: &str, args: &[String]) -> Result<()> {
     let team = Team::load(root)?;
     let paths: Vec<_> = args
@@ -132,8 +128,6 @@ fn snapshot(cmd: &mut Command) -> Result<String> {
     Ok(id)
 }
 
-/// When the checkout is stale: a line naming the operations that made it
-/// stale and how to recover. `None` when it is current or that can't be told.
 fn stale_since(jj: &dyn Fn() -> Command, root: &Path) -> Option<String> {
     use paseo_jj::stale;
     let since = stale::checkout_op(root)?;
@@ -207,7 +201,6 @@ pub(super) fn run(
         .context("use jj team status, claim, release, save, recover or verify")?;
     match (action.as_str(), rest) {
         ("status", []) => {
-            // A stale checkout can't be snapshotted; say why instead of failing.
             let revision = match stale_since(&jj, root) {
                 Some(line) => {
                     println!("{line}");
@@ -295,7 +288,6 @@ pub(super) fn run(
                 "expected a recipe name"
             );
             let revision = snapshot(&mut jj())?;
-            // Builds can take minutes and may themselves invoke the jj shim.
             drop(guard);
             let status = Command::new("paseo-build")
                 .current_dir(root)

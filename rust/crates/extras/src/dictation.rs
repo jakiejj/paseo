@@ -1,11 +1,3 @@
-//! Dictation (spec 7.1): the app streams one clip on an upload channel.
-//! PCM clients can request a rolling preview; on finish the whole clip goes to the speech-to-text
-//! engine `features.dictation.stt` selects (the TS `resolveDictationStt`), resampled to its rate.
-//! The default is Groq's transcription endpoint on the host's Groq key (config.toml
-//! `[dictation]`), which takes any audio format. On Groq, a host without a key forwards the clip
-//! to a cluster host that has one, and advertises `dictation` while such a host exists (or
-//! `via_host` is set). Settings and keys are read per clip, so a change works at once.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,13 +18,9 @@ use crate::keys::GroqKeys;
 use crate::peers::{self, PeerCache};
 use crate::voice::settings::{DICTATION_OFF, DictationRoute, Settings};
 
-/// Groq's upload limit on the free tier.
 const MAX_AUDIO: usize = 25 << 20;
-/// How long finish waits for the END frame.
 const UPLOAD_WAIT: Duration = Duration::from_secs(60);
-/// Sessions never finished or cancelled (client vanished) are dropped after this.
 const SESSION_TTL: Duration = Duration::from_secs(600);
-/// How often abandoned sessions are swept.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const INTERRUPTED: &str = "upload interrupted (connection closed before END); record again";
 const DEFAULT_MIME: &str = "audio/ogg";
@@ -41,7 +29,6 @@ const PCM_BYTES_PER_SECOND: usize = 16_000 * 2;
 const PREVIEW_MIN_NEW_BYTES: usize = PCM_BYTES_PER_SECOND * 2;
 const PREVIEW_WINDOW_BYTES: usize = PCM_BYTES_PER_SECOND * 12;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(4);
-/// The OpenAI engine's defaults, for clips it gets as a file rather than PCM.
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const OPENAI_STT_MODEL: &str = "whisper-1";
 
@@ -61,7 +48,6 @@ struct Preview {
 
 impl Preview {
     async fn transcribe(&self, st: &Dictation, ctx: &Ctx) -> ApiResult<Option<String>> {
-        // Hold this lock through transcription so a slow preview cannot pile up more work.
         let Ok(mut last_request) = self.last_request.try_lock() else {
             return Ok(None);
         };
@@ -71,7 +57,7 @@ impl Preview {
         }
         let snapshot = {
             let audio = paseo_core::lock(&self.audio);
-            let end = audio.len() & !1; // Whole PCM16 samples, even if an upload split a sample.
+            let end = audio.len() & !1;
             let (since, previous_end) = last_request
                 .map(|(at, end)| (at.elapsed(), end))
                 .unwrap_or((PREVIEW_INTERVAL, 0));
@@ -82,7 +68,6 @@ impl Preview {
             *last_request = Some((Instant::now(), end));
             audio[end.saturating_sub(PREVIEW_WINDOW_BYTES)..end].to_vec()
         };
-        // END, cancellation and a disconnected socket all close the collector's sender.
         tokio::select! {
             biased;
             _ = collecting.changed() => Ok(None),
@@ -97,7 +82,6 @@ struct Dictation {
     keys: Arc<GroqKeys>,
     http: reqwest::Client,
     sessions: Mutex<HashMap<String, Session>>,
-    /// A peer with a key, for the dynamic `dictation` capability.
     peer: PeerCache,
 }
 
@@ -171,7 +155,6 @@ impl Dictation {
                 language,
             } => {
                 let Some(rate) = pcm_rate(mime) else {
-                    // OpenAI's endpoint takes a media file as well.
                     if let ("openai", Some(key)) = (provider.as_str(), &site.api_key) {
                         let base = site.str("baseUrl").unwrap_or(OPENAI_BASE_URL);
                         let endpoint = Endpoint {
@@ -219,7 +202,6 @@ impl Dictation {
         }
     }
 
-    /// Groq without a key here: `via_host`, else the first reachable cluster host with a key.
     async fn forward(&self, ctx: &Ctx, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
         let host = match &self.cfg.via_host {
             Some(h) => h.clone(),
@@ -241,7 +223,6 @@ impl Dictation {
         Ok(r.text)
     }
 
-    /// Drop sessions never finished or cancelled (the client vanished).
     fn prune(&self) {
         self.sessions().retain(|_, s| {
             let keep = s.started.elapsed() < SESSION_TTL;
@@ -291,7 +272,6 @@ impl Dictation {
     }
 }
 
-/// An OpenAI-compatible `/audio/transcriptions` endpoint.
 struct Endpoint<'a> {
     url: &'a str,
     key: &'a str,
@@ -299,7 +279,6 @@ struct Endpoint<'a> {
     language: Option<&'a str>,
 }
 
-/// The rate of a `audio/pcm` clip; `None` for other formats.
 fn pcm_rate(mime: &str) -> Option<u32> {
     let mut parts = mime.split(';').map(str::trim);
     if parts.next() != Some("audio/pcm") {
@@ -313,11 +292,6 @@ fn pcm_rate(mime: &str) -> Option<u32> {
     (rate > 0).then_some(rate)
 }
 
-/// Collect one upload. The receiver closes both on the END frame and when the
-/// connection drops (`ConnHandle::close_all`), so a second channel the client
-/// never learns of tells them apart: only a dropped connection closes it.
-/// Opening another channel takes the handle's lock, which waits out a
-/// `close_all` already in progress before the canary is checked.
 async fn collect(
     conn: ConnHandle,
     mut rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
@@ -341,8 +315,6 @@ async fn collect(
     }
 }
 
-/// Raw PCM (`audio/pcm;rate=16000;bits=16[;channels=1]`, what the app records) is not a media
-/// file the transcription API accepts: wrap it in a WAV header. Other formats pass through.
 fn as_media_file(audio: Vec<u8>, mime: &str) -> (Vec<u8>, String) {
     let mut parts = mime.split(';').map(str::trim);
     if parts.next() != Some("audio/pcm") {
@@ -364,7 +336,7 @@ fn as_media_file(audio: Vec<u8>, mime: &str) -> (Vec<u8>, String) {
     wav.extend_from_slice(&(36u32.saturating_add(len)).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&channels.to_le_bytes());
     wav.extend_from_slice(&rate.to_le_bytes());
     wav.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
@@ -403,8 +375,6 @@ pub fn register(
         sessions: Mutex::new(HashMap::new()),
         peer: PeerCache::new("dictation"),
     });
-    // Spec 7.1: listed while dictation is on and its engine can run here; on Groq, while this
-    // host has a key or some host in the cluster can transcribe.
     let st = d.clone();
     reg.dynamic_capability(move |ctx| {
         let st = st.clone();
@@ -554,9 +524,6 @@ pub fn register(
         move |_req, p: TranscribeParams| {
             let st = st.clone();
             async move {
-                // The sender chose Groq and this host for its key (`groq.key.own`), so this
-                // transcribes on Groq whatever this host dictates with. Never forwards again, so
-                // a misconfigured `via_host` cannot loop.
                 let key = st
                     .keys
                     .dictation()
@@ -585,7 +552,6 @@ pub fn register(
     Ok(())
 }
 
-/// `dictation.finish`: wait for the upload, then transcribe it.
 async fn finish(st: &Dictation, ctx: &Ctx, session: &str) -> ApiResult<TextResult> {
     let mut s = st
         .sessions()
@@ -629,7 +595,7 @@ mod tests {
         assert_eq!(mime, "audio/wav");
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..16], b"WAVEfmt ");
-        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1); // channels
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
         assert_eq!(
             u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
             16_000

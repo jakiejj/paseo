@@ -1,11 +1,3 @@
-//! Authenticated application-frame framing over Noise transport messages: a
-//! port of `packages/relay/src/protected-records.ts`.
-//!
-//! ```text
-//! chunk plaintext = kind(1) || flags(1) || totalLength(u32 BE) || data
-//! wire record     = for each chunk: ciphertextLength(u16 BE) || ciphertext
-//! ```
-
 use crate::noise::{NOISE_MAX_MESSAGE_BYTES, NOISE_TAG_BYTES, NoiseProtocolError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +13,6 @@ const FLAG_FINAL: u8 = 0x02;
 const HEADER_BYTES: usize = 6;
 const LENGTH_PREFIX_BYTES: usize = 2;
 
-/// Largest data payload a single chunk carries.
 pub const MAX_CHUNK_DATA_BYTES: usize = NOISE_MAX_MESSAGE_BYTES - NOISE_TAG_BYTES - HEADER_BYTES;
 const CHUNK_OVERHEAD_BYTES: usize = LENGTH_PREFIX_BYTES + HEADER_BYTES + NOISE_TAG_BYTES;
 
@@ -31,12 +22,10 @@ pub fn chunk_count(frame_bytes: u32) -> u64 {
         .max(1)
 }
 
-/// Wire bytes a frame of `frame_bytes` occupies once protected.
 pub fn protected_record_byte_length(frame_bytes: u32) -> u64 {
     u64::from(frame_bytes) + chunk_count(frame_bytes) * CHUNK_OVERHEAD_BYTES as u64
 }
 
-/// Encodes one frame as one wire record. `encrypt` seals the chunks in order.
 pub fn encode_protected_record(
     kind: FrameKind,
     frame: &[u8],
@@ -80,9 +69,6 @@ pub struct DecodedFrame {
     pub data: Vec<u8>,
 }
 
-/// Decodes one wire record. `decrypt` authenticates the chunks in order. Any
-/// framing violation is an error and nothing partial is returned; the caller
-/// must close the channel.
 pub fn decode_protected_record(
     record: &[u8],
     mut decrypt: impl FnMut(&[u8]) -> Result<Vec<u8>, NoiseProtocolError>,
@@ -120,13 +106,11 @@ struct Chunk<'a> {
     data: &'a [u8],
 }
 
-/// Splits the next chunk's ciphertext off `rest`.
 fn split_chunk(rest: &[u8]) -> Result<(&[u8], &[u8]), NoiseProtocolError> {
     let Some((prefix, rest)) = rest.split_first_chunk::<LENGTH_PREFIX_BYTES>() else {
         return Err(NoiseProtocolError("record truncated"));
     };
     let length = usize::from(u16::from_be_bytes(*prefix));
-    // The upper bound, 65535, is what a u16 holds.
     if length < NOISE_TAG_BYTES + HEADER_BYTES {
         return Err(NoiseProtocolError("invalid chunk length"));
     }
@@ -164,8 +148,6 @@ impl RecordAssembly {
         if !chunk.is_first {
             return Err(NoiseProtocolError("record does not start with FIRST"));
         }
-        // The claimed frame length fixes the record's exact wire length. Check it
-        // before allocating so a tiny authenticated header cannot demand gigabytes.
         if protected_record_byte_length(chunk.total_length) != record_byte_length as u64 {
             return Err(NoiseProtocolError("record length mismatch"));
         }

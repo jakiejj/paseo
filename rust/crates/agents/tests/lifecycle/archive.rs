@@ -1,5 +1,3 @@
-//! Archive, unarchive and delete.
-
 use super::*;
 
 #[tokio::test]
@@ -35,13 +33,10 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     let a = e.create(Some("hi")).await?;
     e.wait(&a.id).await?;
 
-    // The fake advertises no steering without `FAKE_ACP_STEERING`, and no
-    // background tasks.
     for m in ["agent.steer", "agent.tasks", "agent.task.stop"] {
         let r = e.call(m, json!({"id": a.id, "text": "x"})).await;
         assert_eq!(r.err().map(|e| e.code), Some("unsupported".into()), "{m}");
     }
-    // This adapter reports no config options.
     let r = e
         .call(
             "agent.set_option",
@@ -64,8 +59,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("not_found".into()));
 
-    // Agents are scoped to their workspace plus their children's; children
-    // get the caller, host-qualified, as parent.
     let me = Caller::Agent {
         name: "agent".into(),
         agent_id: a.id.clone(),
@@ -88,7 +81,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     assert_eq!(child.workspace_id, a.workspace_id);
     let a_ref = format!("{}/{}", e.ctx.host_id, a.id);
     assert_eq!(child.parent.as_deref(), Some(a_ref.as_str()));
-    // Neither a client nor a caller on a different host has a local workspace to inherit.
     let remote = Caller::Agent {
         name: "remote".into(),
         agent_id: a.id.clone(),
@@ -114,7 +106,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             "bad_request"
         );
     }
-    // Any workspace: the child brings it into the caller's scope.
     let far: Agent = serde_json::from_value(
         e.ctx
             .call_local(
@@ -139,7 +130,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
-    // Agents see every agent on the host, as in TS `list_agents`.
     e.ctx
         .call_local(other.clone(), "agent.get", json!({"id": a.id}), None, None)
         .await?;
@@ -197,7 +187,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             .filter(|t| t.agent_id.as_deref() == Some(a.id.as_str()))
             .all(|t| t.revoked_at.is_some())
     );
-    // The same-workspace child went with it; the one in wks_2 did not.
     let live = e.call("agent.list", json!({"archived": false})).await?;
     assert_eq!(live.as_array().map(Vec::len), Some(1));
     assert_eq!(live[0]["id"], json!(far.id));
@@ -218,8 +207,6 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The user may prompt any agent, children included, and a child the user
-/// has open in a tab is detached, not archived, with its parent.
 #[tokio::test]
 async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> anyhow::Result<()> {
     let e = env().await?;
@@ -249,7 +236,6 @@ async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> an
     }
     let (open, closed) = (&kids[0], &kids[1]);
 
-    // A client prompts a child it did not create.
     e.call(
         "agent.prompt",
         json!({"id": open.id, "text": "hi from the user"}),
@@ -257,7 +243,6 @@ async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> an
     .await?;
     assert_eq!(e.wait(&open.id).await?.status, AgentStatus::Idle);
 
-    // Open-tab marks are per client and idempotent; closing one clears it.
     for client in ["c1", "c1", "c2"] {
         e.call(
             "agent.tab.set",
@@ -283,7 +268,6 @@ async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> an
         json!({"id": closed.id, "client": "c1", "open": false}),
     )
     .await?;
-    // Agents do not mark tabs.
     let r = e
         .ctx
         .call_local(
@@ -306,8 +290,6 @@ async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> an
     Ok(())
 }
 
-/// `agent.unarchive` refuses while the agent's workspace is archived or its
-/// directory is gone, and works again once both are back.
 #[tokio::test]
 async fn unarchive_needs_a_live_workspace_directory() -> anyhow::Result<()> {
     let e = env().await?;
@@ -392,13 +374,11 @@ async fn archiving_an_agent_closes_its_side_chats() -> anyhow::Result<()> {
     assert_eq!(sides.opened.load(SeqCst), 2);
     assert_eq!(sides.closed.load(SeqCst), 0);
 
-    // Archiving stops both forks at once, not after the idle timeout.
     e.call("agent.archive", json!({"id": a.id})).await?;
     let closed = sides.closed.clone();
     until("side chats closed", || closed.load(SeqCst) == 2).await?;
     let list = e.call("agent.btw.list", json!({"id": a.id})).await?;
     assert_eq!(list, json!([]));
-    // An archived agent opens none.
     let r = e
         .call("agent.btw.open", json!({"id": a.id, "text": "three"}))
         .await;

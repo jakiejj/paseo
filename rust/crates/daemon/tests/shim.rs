@@ -1,7 +1,3 @@
-//! The agents' `jj` and `git` shims (docs/jj.md, "Shims"), run as an agent
-//! would: links to the real `paseo` binary first on `PATH`, against a real
-//! jj repo. Skipped when jj or git is not installed.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -70,23 +66,17 @@ impl Env {
             .env_remove(ENV_GIT)
     }
 
-    /// What the daemon runs: the real jj, no shim.
     fn real_jj(&self, args: &[&str]) -> Output {
         let mut cmd = Command::new(&self.jj);
         self.isolate(&mut cmd).args(args);
         cmd.output().expect("run jj")
     }
 
-    /// `name` (`jj` or `git`) as agent `agent` runs it: the shim first on
-    /// `PATH`, with the env the daemon sets.
     fn agent(&self, agent: &str, name: &str, args: &[&str]) -> Output {
         self.agent_in(&self.repo, agent, name, args)
     }
 
-    /// [`Env::agent`] in another directory, such as a second jj workspace.
     fn agent_in(&self, dir: &Path, agent: &str, name: &str, args: &[&str]) -> Output {
-        // `Command` resolves a bare name on the parent's PATH, so name the
-        // link directly; its argv[0] is still `.../jj`.
         let mut cmd = Command::new(self.shims.join(name));
         self.isolate(&mut cmd)
             .current_dir(dir)
@@ -176,7 +166,6 @@ fn the_shims_refuse_what_paseo_owns_and_what_shared_copies_cannot_do() -> anyhow
     let status = e.agent("agt_a", "git", &["status", "--short"]);
     assert!(status.status.success(), "{}", stderr(&status));
 
-    // `jj undo` only undoes the agent's own newest operation.
     assert!(
         e.agent("agt_a", "jj", &["describe", "-m", "a"])
             .status
@@ -186,7 +175,6 @@ fn the_shims_refuse_what_paseo_owns_and_what_shared_copies_cannot_do() -> anyhow
     let undo = e.agent("agt_a", "jj", &["undo"]);
     assert!(undo.status.success(), "{}", stderr(&undo));
 
-    // Shared while `.jj/paseo-agents` lists two agents, and only then.
     write_agents(&e.repo, &["agt_a".into(), "agt_b".into()])?;
     let shared = e.agent("agt_a", "jj", &["new"]);
     assert!(shared.status.success(), "{}", stderr(&shared));
@@ -200,7 +188,6 @@ fn the_shims_refuse_what_paseo_owns_and_what_shared_copies_cannot_do() -> anyhow
     let alone = e.agent("agt_a", "jj", &["new"]);
     assert!(alone.status.success(), "{}", stderr(&alone));
 
-    // Outside a jj workspace the git shim stays out of the way.
     let plain = e.root.join("plain");
     std::fs::create_dir(&plain)?;
     let init = Command::new(e.shims.join("git"))
@@ -241,15 +228,11 @@ fn jj_push_through_the_shim_reaches_the_real_git() -> anyhow::Result<()> {
         .args(["rev-parse", "--verify", "refs/heads/feat"])
         .output()?;
     assert!(pushed.status.success(), "{}", stderr(&pushed));
-    // The same push through the git shim is refused.
     let direct = e.agent("agt_a", "git", &["push", "origin", "feat"]);
     assert!(stderr(&direct).contains("jj git push -b"));
     Ok(())
 }
 
-/// 2026-12-20: two agents in jj workspaces of one repo share `main@origin`. A pushed `main`;
-/// B, based on the older `main`, set `main` sideways and pushed. jj's lease matched A's
-/// commit, so the push replaced it on the remote. The shim refuses that push.
 #[test]
 fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result<()> {
     let Some(e) = setup()? else { return Ok(()) };
@@ -284,7 +267,6 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     ok(&a, "agt_a", &["git", "push", "-b", "main"])?;
 
     let b = e.root.join("b");
-    // Colocated, jj adds a git worktree: name the real git, not a shim on the host's PATH.
     let git = format!("git.executable-path={:?}", e.git.to_string_lossy());
     let add = e.real_jj(&[
         "--config",
@@ -297,14 +279,12 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     ]);
     assert!(add.status.success(), "{}", stderr(&add));
 
-    // A lands on main.
     std::fs::write(a.join("a.txt"), "a\n")?;
     ok(&a, "agt_a", &["commit", "-m", "a work"])?;
     ok(&a, "agt_a", &["bookmark", "set", "main", "-r", "@-"])?;
     ok(&a, "agt_a", &["git", "push", "-b", "main"])?;
     let a_main = remote_main()?;
 
-    // B, still on the old main, moves main sideways and pushes.
     std::fs::write(b.join("b.txt"), "b\n")?;
     ok(&b, "agt_b", &["commit", "-m", "b work"])?;
     ok(&b, "agt_b", &["bookmark", "set", "main", "-r", "@-"])?;
@@ -316,7 +296,6 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     assert!(msg.contains("--paseo-allow-rewrite"), "{msg}");
     assert_eq!(remote_main()?, a_main, "A's commit left the remote");
 
-    // Rewriting a feature bookmark stays allowed.
     ok(&b, "agt_b", &["bookmark", "set", "feat", "-r", "@-"])?;
     ok(&b, "agt_b", &["git", "push", "-b", "feat"])?;
     ok(
@@ -326,7 +305,6 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     )?;
     ok(&b, "agt_b", &["git", "push", "-b", "feat"])?;
 
-    // The override rewrites main on purpose.
     ok(
         &b,
         "agt_b",
@@ -336,10 +314,6 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     Ok(())
 }
 
-/// 2026-12-20: another session rewrote the commit a workspace was built on while the workspace
-/// had edits jj had not recorded yet. jj's `update-stale` checks out the rewritten commit and
-/// strands those edits in a divergent copy, reverting them on disk. Through the shim it keeps
-/// every edit on `@`, and an edit that clashes with the rewrite becomes a jj conflict.
 #[test]
 fn update_stale_through_the_shim_keeps_unrecorded_edits() -> anyhow::Result<()> {
     let Some(e) = setup()? else { return Ok(()) };
@@ -369,12 +343,10 @@ fn update_stale_through_the_shim_keeps_unrecorded_edits() -> anyhow::Result<()> 
     ok(&b, "agt_b", &["describe", "-m", "b work"])?;
     std::fs::write(b.join("g.txt"), "recorded\n")?;
     ok(&b, "agt_b", &["util", "snapshot"])?;
-    // Edits jj has not recorded yet.
     std::fs::write(b.join("f.txt"), "l1\nl2\nl3 edited\n")?;
     std::fs::write(b.join("h.txt"), "new file\n")?;
     std::fs::write(b.join("c.txt"), "b's c\n")?;
 
-    // A rewrites the commit B is built on.
     ok(&a, "agt_a", &["new", "base"])?;
     std::fs::write(a.join("c.txt"), "a's c\n")?;
     std::fs::write(a.join("k.txt"), "from a\n")?;

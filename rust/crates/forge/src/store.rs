@@ -1,6 +1,3 @@
-//! `forge_pr_state`: the last pull request state seen per workspace, so the
-//! change-request watch can tell an open-to-merged transition across restarts.
-
 use paseo_core::db::Migrations;
 use paseo_core::ids::now_ms;
 use paseo_core::{ApiResult, Ctx, internal};
@@ -8,17 +5,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::PrState;
 
-/// This crate's tables (W2): `forge_pr_state` and
-/// `forge_change_request_watches`. Append steps; never edit a released
-/// one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "forge",
-    steps: &[
-        // 1: the v3.0 baseline.
-        baseline,
-        // 2: change-request watches (`watches`).
-        change_request_watches,
-    ],
+    steps: &[baseline, change_request_watches],
 };
 
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
@@ -47,8 +36,6 @@ fn change_request_watches(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Record the state seen now; returns the state recorded before for the same
-/// PR number (a different PR on the branch starts over).
 pub async fn swap(
     ctx: &Ctx,
     workspace_id: &str,

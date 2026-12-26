@@ -1,29 +1,10 @@
-//! Lossless recovery of a stale working copy (docs/jj.md, "Stale workspaces").
-//! Shared by the agent `jj` shim (`jj workspace update-stale`) and the daemon's
-//! snapshot and write paths, which each run the steps with their own jj.
-//!
-//! Another workspace's operation that rewrites this workspace's `@` (a rebase,
-//! a squash into an ancestor) leaves it stale. `jj workspace update-stale`
-//! snapshots the files on disk at the workspace's old operation and merges that
-//! with the newer one. Both rewrote the same change, so jj keeps two divergent
-//! commits: it checks out the rewritten one and rewrites the files to match,
-//! and edits made since the last snapshot survive only in the other copy.
-//!
-//! [`Recovery`] runs update-stale, finds that new copy of `@`'s change and
-//! squashes it into `@`. An edit that clashes with the rewrite becomes a jj
-//! conflict. More than one new copy is left alone and reported.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// `jj op log -T OP_LINES`: `id \t user \t description`, one operation per line.
 pub const OP_LINES: &str = r#"id ++ "\t" ++ user ++ "\t" ++ description.first_line() ++ "\n""#;
 
-/// How many operations to read for the report of who made the workspace stale.
 pub const OP_LIMIT: &str = "50";
 
-/// The operation the working copy was last updated at, from
-/// `.jj/working_copy/checkout` (a protobuf whose first field is the 64-byte id).
 pub fn checkout_op(root: &Path) -> Option<String> {
     let bytes = std::fs::read(root.join(".jj/working_copy/checkout")).ok()?;
     if bytes.len() < 66 || bytes[0] != 0x12 || bytes[1] != 0x40 {
@@ -32,20 +13,16 @@ pub fn checkout_op(root: &Path) -> Option<String> {
     Some(bytes[2..66].iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether a jj error says the working copy is stale.
 pub fn is_stale_message(stderr: &str) -> bool {
     stderr.contains("working copy is stale")
 }
 
-/// `jj log -r <revset> -T commit_id`: every commit of `@`'s change.
 pub fn copies_revset(change_id: &str) -> String {
     format!("change_id({change_id})")
 }
 
-/// `jj log -T COMMIT_LINES`.
 pub const COMMIT_LINES: &str = r#"commit_id ++ "\n""#;
 
-/// An operation from `jj op log -T OP_LINES`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Op {
     pub id: String,
@@ -53,8 +30,6 @@ pub struct Op {
     pub description: String,
 }
 
-/// The operations after `since` (newest first) that did more than snapshot a
-/// working copy: what made the workspace stale.
 pub fn ops_since(op_log: &str, since: &str) -> Vec<Op> {
     let mut out = Vec::new();
     for line in op_log.lines() {
@@ -76,8 +51,6 @@ pub fn ops_since(op_log: &str, since: &str) -> Vec<Op> {
     out
 }
 
-/// Commit ids in `after` that were not in `before` (both [`COMMIT_LINES`]
-/// output), leaving out `current`, the new `@`.
 pub fn new_copies(before: &str, after: &str, current: &str) -> Vec<String> {
     let old: BTreeSet<&str> = before.lines().map(str::trim).collect();
     after
@@ -88,7 +61,6 @@ pub fn new_copies(before: &str, after: &str, current: &str) -> Vec<String> {
         .collect()
 }
 
-/// The squash that moves the stranded edits in `copy` onto `@`.
 pub fn squash_args(copy: &str) -> Vec<String> {
     [
         "squash",
@@ -102,18 +74,13 @@ pub fn squash_args(copy: &str) -> Vec<String> {
     .into()
 }
 
-/// What recovery did, for the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Nothing was stranded: update-stale alone was enough.
     Updated,
-    /// The stranded edits were squashed back into `@`.
     Kept { conflicted: bool },
-    /// More than one new copy of `@`'s change; none was squashed.
     Ambiguous(Vec<String>),
 }
 
-/// What the agent (or the daemon log) reads after a recovery.
 pub fn report(ops: &[Op], outcome: &Outcome) -> String {
     let cause = if ops.is_empty() {
         "another workspace's operation rewrote its commits".to_string()

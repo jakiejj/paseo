@@ -1,6 +1,3 @@
-//! `/api/oauth/usage` response → windows, balances and details. Port of the mapping half of
-//! `plugins/claude-usage-source/server/usage.ts`.
-
 use std::collections::HashSet;
 
 use paseo_plugin::usage::{
@@ -30,7 +27,6 @@ pub struct ExtraUsage {
     pub currency: Option<String>,
 }
 
-/// The TS `ClaudeUsageResponseSchema`. `limits` stays raw: entries are validated one at a time.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageResponse {
     pub five_hour: Option<ApiWindow>,
@@ -79,7 +75,6 @@ pub fn parse_response(value: &Value) -> Result<UsageResponse, Mismatch> {
     })
 }
 
-/// Same scale as the TS `toneFromUsedPct`.
 pub fn tone_from_used_pct(used_pct: Option<f64>) -> Tone {
     match used_pct {
         None => Tone::Default,
@@ -89,7 +84,6 @@ pub fn tone_from_used_pct(used_pct: Option<f64>) -> Tone {
     }
 }
 
-/// "Pro 1x" from `subscriptionType` "pro" and `rateLimitTier` "default_1x".
 pub fn plan_label(
     subscription_type: Option<&str>,
     rate_limit_tier: Option<&str>,
@@ -121,20 +115,15 @@ impl Dimension {
     }
 }
 
-/// A weekly limit scoped to one model or surface, from either the legacy `seven_day_<model>` key
-/// or a `limits[]` entry. The two shapes are reconciled once, in [`reconcile`].
 #[derive(Debug, Clone, PartialEq)]
 struct ScopedLimit {
     dimension: Dimension,
-    /// The API's own identifier.
     id: Option<String>,
-    /// Display name, or the id when the API sends no display name.
     name: String,
     used_pct: Option<f64>,
     resets_at: Option<String>,
 }
 
-/// Fold a name down to the characters an id may carry.
 fn normalize_name(name: &str) -> String {
     let lower = name.to_lowercase();
     let mut out = String::with_capacity(lower.len());
@@ -151,8 +140,6 @@ fn normalize_name(name: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-/// The single definition of identity for scoped limits: never across dimensions; ids decide when
-/// both sides have one; otherwise the normalized name (the only link from a legacy key).
 fn is_same_limit(a: &ScopedLimit, b: &ScopedLimit) -> bool {
     if a.dimension != b.dimension {
         return false;
@@ -163,8 +150,6 @@ fn is_same_limit(a: &ScopedLimit, b: &ScopedLimit) -> bool {
     normalize_name(&a.name) == normalize_name(&b.name)
 }
 
-/// One limit per identity. A `limits[]` entry wins on identity; each nullable value falls back to
-/// its twin.
 fn reconcile(legacy: Vec<ScopedLimit>, from_limits: Vec<ScopedLimit>) -> Vec<ScopedLimit> {
     let mut reconciled = legacy;
     for limit in from_limits {
@@ -188,7 +173,6 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-/// A `limits[]` entry, validated on its own so one bad entry cannot fail the response.
 fn scoped_limit_from_entry(entry: &Value) -> Result<Option<ScopedLimit>, Mismatch> {
     let Some(obj) = entry.as_object() else {
         return Err(Mismatch("expected object".into()));
@@ -312,8 +296,6 @@ fn unscoped_windows(resp: &UsageResponse) -> Vec<UsageWindow> {
     .collect()
 }
 
-/// Window ids are React keys: stable and unique. An API id is used verbatim; only a name fallback
-/// is normalized. A residual collision gets a numeric suffix rather than a dropped bar.
 fn scoped_windows(limits: Vec<ScopedLimit>) -> Vec<UsageWindow> {
     let mut taken = HashSet::new();
     limits
@@ -334,7 +316,6 @@ fn scoped_windows(limits: Vec<ScopedLimit>) -> Vec<UsageWindow> {
                 suffix += 1;
             }
             taken.insert(id.clone());
-            // Emitted even at 0% and inactive so the bar never comes and goes between refreshes.
             window(
                 id,
                 format!("Weekly \u{b7} {}", limit.name),
@@ -380,7 +361,6 @@ fn extra_usage_balances(extra: Option<&ExtraUsage>) -> Vec<UsageBalance> {
     }]
 }
 
-/// The available report for a parsed response.
 pub fn available_report(resp: &UsageResponse, plan: Option<String>) -> AvailableReport {
     let scoped = reconcile(
         legacy_scoped_limits(resp),
@@ -389,7 +369,6 @@ pub fn available_report(resp: &UsageResponse, plan: Option<String>) -> Available
     let mut windows = unscoped_windows(resp);
     windows.extend(scoped_windows(scoped));
     if windows.is_empty() {
-        // The previous shape change went unnoticed because the response described nothing.
         tracing::warn!("Claude usage response parsed but produced no windows");
     }
     let mut details = Vec::new();

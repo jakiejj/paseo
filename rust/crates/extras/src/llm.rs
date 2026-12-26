@@ -1,13 +1,3 @@
-//! Structured generation (spec 2.17, V3 W7): one OpenAI-compatible chat
-//! completion with JSON output, to Groq or to `[llm] base_url`.
-//!
-//! The `LlmService` answers itself while it is configured: `base_url` is set,
-//! or this host has a Groq key (read per call, so a key stored with
-//! `groq.key.set` works at once). Otherwise it sends the call to a cluster
-//! host that has a key. `llm.generate` only ever answers locally, so a
-//! forwarded call cannot bounce between hosts. `Ctx::generate_json` puts the
-//! agent's own provider (paseo-agents) between the two.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -21,14 +11,10 @@ use crate::config::{LlmConfig, Secret};
 use crate::keys::GroqKeys;
 use crate::peers::PeerCache;
 
-/// Capability a host advertises when it has its own LLM key.
 const CAPABILITY: &str = "llm";
 
-/// Where the endpoint's key comes from.
 enum Key {
-    /// Groq's endpoint: the Groq key (config or stored).
     Groq(Arc<GroqKeys>),
-    /// `[llm] base_url`: its own config key, or none (a local server).
     Own(Option<Secret>),
 }
 
@@ -38,7 +24,6 @@ struct HttpLlm {
     url: String,
     model: String,
     key: Key,
-    /// A peer with a key, for calls while this host has none.
     peer: PeerCache,
 }
 
@@ -86,8 +71,6 @@ impl HttpLlm {
                     {"role": "system", "content": instructions},
                     {"role": "user", "content": input},
                 ],
-                // Best-effort mode: strict mode would reject any caller schema that
-                // is not fully `required` with `additionalProperties: false`.
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {"name": "output", "schema": schema},
@@ -133,7 +116,6 @@ impl HttpLlm {
     }
 }
 
-/// Models sometimes wrap JSON in a Markdown fence even in JSON mode.
 fn parse_json_content(content: &str) -> ApiResult<Value> {
     let s = content.trim();
     let s = s

@@ -1,5 +1,3 @@
-//! Queued prompts, steering and promotion.
-
 use super::*;
 
 #[tokio::test]
@@ -20,7 +18,6 @@ async fn prompts_queue_behind_a_running_turn() -> anyhow::Result<()> {
         .collect();
     assert_eq!(users, vec![json!("slow please"), json!("second")]);
     assert_eq!(of_kind(&items, TimelineKind::TurnEnd).len(), 2);
-    // The second prompt went out only after the first turn ended.
     let prompts: Vec<_> = e
         .log()
         .into_iter()
@@ -34,9 +31,6 @@ async fn prompts_queue_behind_a_running_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS #12571: a queued prompt that starts its turn shows in the timeline before it leaves
-/// the queue, so the composer's queue row and the new user message swap in one frame
-/// instead of the row vanishing first.
 #[tokio::test]
 async fn queued_prompt_shows_in_the_timeline_before_it_leaves_the_queue() -> anyhow::Result<()> {
     let e = env().await?;
@@ -67,7 +61,6 @@ async fn queued_prompt_shows_in_the_timeline_before_it_leaves_the_queue() -> any
     })
     .await;
     assert!(matches!(drained, Ok(Ok(()))), "queue never drained");
-    // Everything broadcast before the queue event is already buffered.
     let mut shown = false;
     while let Ok(c) = changes.try_recv() {
         let item = &c.delta["item"];
@@ -83,9 +76,6 @@ async fn queued_prompt_shows_in_the_timeline_before_it_leaves_the_queue() -> any
     Ok(())
 }
 
-/// An adapter that advertises the ACP steering extension gets `steer`:
-/// `agent.steer` and `agent.queue.promote` inject into the running turn
-/// instead of cancelling it; with no turn running, steering sends a prompt.
 #[tokio::test]
 async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -164,7 +154,6 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
     );
     assert_eq!(steers[0]["params"]["prompt"][0]["text"], "nudge");
 
-    // Nothing runs: the text goes out as a prompt.
     let r = e
         .call("agent.steer", json!({"id": a.id, "text": "later"}))
         .await?;
@@ -179,8 +168,6 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Explicit interrupt skips steering even when available. Attachments
-/// keep their place in the promoted group, and a command travels alone.
 #[tokio::test]
 async fn interrupt_promotes_fifo_through_the_first_command_boundary() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -271,8 +258,6 @@ async fn queue_draft_reads_the_whole_user_prompt_without_withdrawing_it() -> any
     Ok(())
 }
 
-/// Queued prompts are addressable: listed in order, removed, and promoted
-/// (which cancels the running turn and keeps the rest of the queue).
 #[tokio::test]
 async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<()> {
     let e = env().await?;
@@ -306,7 +291,6 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
     assert_eq!(q[0]["sender"], "phone");
     assert_eq!(q[2]["position"], 3);
 
-    // Agent tokens may read the queue but not reorder or drop it.
     let agent_caller = Caller::Agent {
         name: "x".into(),
         agent_id: "agt_x".into(),
@@ -364,7 +348,6 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
     assert_eq!(ends[0].data["reason"], "cancelled");
     assert_eq!(ends[0].data["cancelled_by"], "phone");
     assert_eq!(ends[0].data["promoted"], ids[2].as_str());
-    // Only the first turn was cancelled.
     assert_ne!(ends[1].data["reason"], "cancelled");
     let log = e.log();
     let last = log
@@ -381,7 +364,6 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
     assert_eq!(cancels, 1);
     assert_eq!(e.call("agent.queue", json!({"id": a.id})).await?, json!([]));
 
-    // The topic saw each change and ends empty.
     let mut last = Value::Null;
     while let Ok(Some(SubEvent::Delta { delta, .. })) =
         tokio::time::timeout(Duration::from_millis(200), sub.events.next()).await
@@ -392,8 +374,6 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
     Ok(())
 }
 
-/// Other crates queue prompts with a source label (thread mentions) through
-/// the internal `agent.queue_prompt`; clients may not call it.
 #[tokio::test]
 async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
     let e = env().await?;
@@ -427,8 +407,6 @@ async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A change-request watch retries a digest with the same `op` after a
-/// restart: the retry returns the first prompt id and queues nothing more.
 #[tokio::test]
 async fn queue_prompt_with_an_op_queues_once() -> anyhow::Result<()> {
     let e = env().await?;

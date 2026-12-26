@@ -1,12 +1,3 @@
-//! Configured providers for host usage discovery. A port of
-//! `packages/server/src/server/plugins/usage-sources/provider-env.ts` and the
-//! `listUsageProviders` half of `provider-snapshot-manager.ts`.
-//!
-//! A provider configured with its own environment (`[agents.providers.claude] env =
-//! { CLAUDE_CONFIG_DIR = "/work" }`) can name a login the daemon's default environment does not.
-//! The usage engine discovers it in a scope of its own, sent only to the sources that list the
-//! provider, and carrying only non-secret locator variables.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use paseo_core::agent_api::PROVIDER_ACCOUNTS;
@@ -16,8 +7,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// OS and XDG directory variables every configured-provider scope may carry. A source adds its
-/// own locator variables through `UsageSourceMeta::locator_env_keys`.
 pub const BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS: &[&str] = &[
     "HOME",
     "USERPROFILE",
@@ -28,19 +17,13 @@ pub const BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS: &[&str] = &[
     "XDG_STATE_HOME",
 ];
 
-/// One enabled provider configured with its own environment or command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderEnvironment {
     pub id: String,
-    /// The provider id sources list in `providers`: what an account extends, else `id`.
     pub provider: String,
-    /// The provider's display name; names the logins discovered through it.
     pub label: String,
-    /// The provider's effective environment: the daemon's with the provider's own on top.
     pub env: BTreeMap<String, String>,
-    /// The variables the provider's own configuration sets, when known.
     pub configured_env_keys: Option<Vec<String>>,
-    /// How the provider's CLI is launched, for the source that owns the provider.
     pub launch: Option<(String, Vec<String>)>,
 }
 
@@ -52,29 +35,19 @@ pub struct ProviderInstanceRef {
     pub label: String,
 }
 
-/// The enabled providers of one configuration, as host usage discovery needs them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageProviders {
-    /// Providers configured with their own environment or command.
     pub environments: Vec<ProviderEnvironment>,
-    /// Providers that launch with nothing of their own, so they run on the host's logins.
     pub host_providers: Vec<HostProvider>,
-    /// Accounts that cannot start now. Their sessions are on no known login, so they must not be
-    /// looked up on the host's.
     pub unresolved: BTreeSet<String>,
 }
 
-/// An enabled provider on the host's logins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProvider {
     pub instance: ProviderInstanceRef,
-    /// What an account extends, else the provider itself.
     pub provider: String,
 }
 
-/// The locator variables of `env` a source may see: the base keys plus the source's own. `None`
-/// when there are none, or when the provider configures none of them itself (its only
-/// configuration is a token or another secret).
 pub fn select_provider_usage_env(
     env: &BTreeMap<String, String>,
     configured_env_keys: Option<&[String]>,
@@ -100,12 +73,8 @@ pub fn select_provider_usage_env(
     (!filtered.is_empty()).then_some(filtered)
 }
 
-/// Where the engine finds configured providers: the daemon's config in production, a fixed list
-/// in tests.
 #[async_trait::async_trait]
 pub trait ProviderEnvironments: Send + Sync {
-    /// The enabled providers, in provider order. `daemon_env` is the environment a provider's own
-    /// is laid over.
     async fn usage_providers(
         &self,
         snapshot: &ProviderSnapshot<'_>,
@@ -113,7 +82,6 @@ pub trait ProviderEnvironments: Send + Sync {
     ) -> UsageProviders;
 }
 
-/// The `[agents.providers]` fields usage discovery reads; the agents crate owns the rest.
 #[derive(Debug, Default, Deserialize)]
 struct AgentsSection {
     #[serde(default)]
@@ -144,18 +112,14 @@ pub(crate) struct ListedProvider {
 }
 
 impl ListedProvider {
-    /// What sources know the provider by.
     pub(crate) fn base(&self) -> &str {
         self.extends.as_deref().unwrap_or(&self.id)
     }
 }
 
-/// How an account launches ([`PROVIDER_ACCOUNTS`]): what the agents crate resolved from its
-/// settings, with a placeholder for anything that may be a secret.
 #[derive(Deserialize)]
 struct AccountLaunch {
     id: String,
-    /// `false` when it cannot start, as when its API key is missing.
     ready: bool,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -165,8 +129,6 @@ struct AccountLaunch {
     args: Vec<String>,
 }
 
-/// Discovery and report visibility share one provider listing, including when agents
-/// live in the holder. Do not request a catalog refresh for a usage poll.
 pub struct ProviderSnapshot<'a> {
     ctx: &'a Ctx,
     cell: tokio::sync::OnceCell<Option<BTreeMap<String, ListedProvider>>>,
@@ -200,7 +162,6 @@ impl<'a> ProviderSnapshot<'a> {
     }
 }
 
-/// The accounts, by id. An older agent holder has none.
 async fn accounts(ctx: &Ctx) -> BTreeMap<String, AccountLaunch> {
     let accounts: ApiResult<Vec<AccountLaunch>> =
         ctx.call_internal(PROVIDER_ACCOUNTS, json!({})).await;
@@ -213,7 +174,6 @@ async fn accounts(ctx: &Ctx) -> BTreeMap<String, AccountLaunch> {
     }
 }
 
-// Registration lookup must not run the provider status hook (it can spawn a CLI).
 fn resolve_launch(
     id: &str,
     provider: &ConfiguredProvider,
@@ -234,10 +194,6 @@ fn resolve_launch(
     Some((launch.command, launch.args))
 }
 
-/// The providers `provider.list` reports enabled. Those whose `[agents.providers]` entry sets an
-/// `env` or a `command` have an environment of their own; the rest run on the host's logins. An
-/// environment's launch is the configured command; without one, the provider plugin's own launch,
-/// else the provider id as the binary (TypeScript's `buildProviderUsageLaunch`).
 pub struct ConfiguredProviders;
 
 #[async_trait::async_trait]
@@ -268,7 +224,6 @@ impl ProviderEnvironments for ConfiguredProviders {
         for (id, listed) in listed {
             let base = listed.base();
             let account = accounts.get(id);
-            // Never discovered under the host's environment: that names another login.
             if account.map_or(listed.extends.is_some(), |a| !a.ready) {
                 out.unresolved.insert(id.clone());
                 continue;
@@ -430,7 +385,6 @@ mod tests {
             select_provider_usage_env(&full, Some(&configured), &locators),
             None
         );
-        // A configured locator key, even a base one, keeps the scope.
         let configured = keys(&["ANTHROPIC_API_KEY", "HOME"]);
         assert_eq!(
             select_provider_usage_env(&full, Some(&configured), &locators),

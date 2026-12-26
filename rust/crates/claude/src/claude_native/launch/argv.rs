@@ -1,27 +1,9 @@
-//! Port of SDK 0.3.354 ProcessTransport.initialize (sdk.mjs:264). Query (line 272)
-//! separates in-process SDK servers before this step.
-//! agent.ts:4884–4955 supplies canUseTool and an explicit executable, so there
-//! is no alternate prompt tool or implicit resume startup handshake.
-//! resolveThinkingConfig (agent.ts:4703) never enables token budgets.
-//! The base options and strict provider schema (options.ts:46–92) omit skills
-//! (dyt), tools, plugins, channels, agent selection, betas, schema, turn/task/
-//! cost limits, fallback model, permission prompts, continue, strict MCP,
-//! hook events, session mirror, project root, fork/resume offsets and managed
-//! settings. Hooks and agents travel in initialize. Debug flags and m7 depend
-//! on debug options or process state outside this worker's launch inputs.
-//! Internal argsInEnvironment is unset (agent.ts:4884–4955).
-//! AO (formerly O7) only shallow-copies extraArgs here. Sandbox merging is out of scope.
-//! Pass records as Object.entries arrays, including server fields and headers/
-//! env. The workspace's serde_json::Map would sort them before JSON.stringify.
-
 use serde_json::Value;
 
-/// SDK At (formerly rt).
 fn rt(flag: &str, value: &str) -> String {
     format!("{flag}={value}")
 }
 
-/// SDK TO (formerly eb). After an ASCII hyphen, any further code unit forces one argument.
 fn eb(args: &mut Vec<String>, flag: &str, value: &str) {
     if value.len() > 1 && value.starts_with('-') {
         args.push(rt(flag, value));
@@ -30,7 +12,6 @@ fn eb(args: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
-/// SDK Zue (formerly w7). Extra argument values are strings or null (agent.ts:5037).
 fn w7(args: &mut Vec<String>, key: &str, value: &Value) {
     let flag = format!("--{key}");
     if value.is_null() {
@@ -52,7 +33,6 @@ fn strings(value: &Value) -> Vec<&str> {
     items(value).iter().map(string).collect()
 }
 
-/// SDK ee (JSON.stringify) on records already in JS enumeration order.
 fn object(entries: &Value, encode: impl Fn(&str, &Value) -> String) -> String {
     let fields = items(entries)
         .iter()
@@ -75,16 +55,12 @@ fn mcp_config(servers: &Value) -> String {
     format!(r#"{{"mcpServers":{servers}}}"#)
 }
 
-/// SDK pyt (formerly _rt), case-sensitive even for a Windows executable.
 fn native(path: &str) -> bool {
     ![".js", ".mjs", ".tsx", ".ts", ".jsx"]
         .iter()
         .any(|ext| path.ends_with(ext))
 }
 
-/// Build the spawn callback's args (cn), excluding the command itself.
-/// Takes the adapter's CliArgsOptions with records represented as ordered pairs.
-/// HTTP headers and stdio environment values can appear verbatim. Never log argv.
 #[allow(
     dead_code,
     reason = "launch.rs still uses its original builder until the native launch integration"
@@ -117,8 +93,6 @@ pub(super) fn cli_args(options: &Value) -> Vec<String> {
     push_string(&mut args, "--model", &options["model"]);
     args.push("--permission-prompt-tool=stdio".into());
     push_string(&mut args, "--resume", &options["resume"]);
-    // query defaults MCP to initialize, and the other three deliveries to argv.
-    // A remote SDK URL cannot read settings or servers from a startup request.
     let executable_args = strings(&options["executableArgs"]);
     let sdk_url = items(&options["extraArgs"]).iter().any(|pair| {
         let key = string(&pair[0]);
@@ -180,7 +154,6 @@ pub(super) fn cli_args(options: &Value) -> Vec<String> {
     if !fields.is_empty() {
         args.push(rt("--initialize-fields", &fields.join(",")));
     }
-    // ne.settings overwrites an existing key without changing its position.
     let settings = options
         .get("settings")
         .filter(|_| !via_settings)
@@ -212,8 +185,6 @@ mod tests {
     use super::cli_args;
     use serde_json::{Value, json};
 
-    // Captured from sdk.mjs query with a fake spawnClaudeCodeProcess.
-    // Share only contiguous, verbatim runs of arguments across fixtures.
     fn check(changes: Value, expected: &[&[&str]]) -> Vec<String> {
         let mut input = json!({
             "pathToClaudeCodeExecutable": "/fixture/claude",

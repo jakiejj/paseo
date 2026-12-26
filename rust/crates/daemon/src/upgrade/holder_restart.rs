@@ -1,5 +1,3 @@
-//! Restart the holder and rebuild its front on the daemon's retained listeners.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -25,13 +23,10 @@ pub(super) struct RestartAccepted {
 }
 
 pub(super) enum Stop {
-    /// Wait up to this many seconds for active turns, then refuse.
     Idle(u64),
-    /// Interrupt what runs.
     Force,
 }
 
-/// Stop the holder, then end this run so the daemon starts a new one.
 pub(super) async fn restart(
     ctx: &Ctx,
     up: &Arc<Upgrader>,
@@ -39,7 +34,6 @@ pub(super) async fn restart(
     expected_pid: Option<u32>,
 ) -> ApiResult<RestartAccepted> {
     let (ctx, up) = (ctx.clone(), up.clone());
-    // The stop owns the restart even if the client disconnects.
     tokio::spawn(async move {
         let home = &ctx.config.home;
         if history(home).last().is_some_and(|r| !r.outcome.finished())
@@ -80,7 +74,6 @@ pub(super) async fn restart(
         up.restart_holder.store(true, Ordering::SeqCst);
         let cancel = ctx.cancel.clone();
         tokio::spawn(async move {
-            // Let the accepted reply reach the client before reconnecting.
             tokio::time::sleep(Duration::from_millis(500)).await;
             cancel.cancel();
         });

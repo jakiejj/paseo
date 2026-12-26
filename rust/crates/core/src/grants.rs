@@ -1,11 +1,3 @@
-//! Permission grants: the user lets one agent answer permission requests for
-//! agents the user names, until the granted agent is archived or deleted.
-//! Without a grant only clients answer permission requests.
-//!
-//! A grant lives on the granted agent's host, in `kv` under [`KEY`]. A host
-//! answering a permission request for an agent caller asks the caller's host
-//! with `permission.grant.check` ([`allows`]).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -82,15 +74,12 @@ async fn save(ctx: &Ctx, grants: &[PermissionGrant]) -> ApiResult<()> {
     ctx.db.kv_set(KEY, v).await.map_err(internal)
 }
 
-/// Whether the granted agent's session is still open: it exists and is not
-/// archived.
 async fn live(ctx: &Ctx, agent: &str) -> bool {
     ctx.agent_get(&Caller::Internal, agent)
         .await
         .is_ok_and(|a| !a.archived)
 }
 
-/// This host's grants whose agent is still live; ended ones are dropped.
 async fn current(ctx: &Ctx) -> ApiResult<Vec<PermissionGrant>> {
     let all = load(ctx).await?;
     let mut kept = Vec::with_capacity(all.len());
@@ -174,10 +163,6 @@ async fn check(req: Req, p: CheckParams) -> ApiResult<CheckResult> {
     Ok(CheckResult { allowed })
 }
 
-/// Prefix of a request id that asks a person about this host itself (turning
-/// its relay on). No grant covers one, and `agent.permission.respond` refuses
-/// it from everyone: outside MCP apps can call that as their device. Only
-/// `agent.permission.decide`, which no tool reaches, answers it.
 pub const HOST_APPROVAL: &str = "hostperm";
 
 pub fn is_host_approval(request_id: &str) -> bool {
@@ -186,9 +171,6 @@ pub fn is_host_approval(request_id: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('_'))
 }
 
-/// Whether `caller` may answer permission requests for `target` (an id on
-/// this host): clients always; an agent never for itself, otherwise only with
-/// a live grant naming `target`.
 pub async fn check_answer(
     ctx: &Ctx,
     caller: &Caller,
@@ -232,8 +214,6 @@ pub async fn check_answer(
     }
 }
 
-/// Advertised in `welcome` so clients show the grant controls only on hosts
-/// that serve `permission.grant.*`.
 pub const CAPABILITY: &str = "permission_grants";
 
 pub(crate) fn register(reg: &mut Registry) {
@@ -280,8 +260,6 @@ mod tests {
         id: String,
     }
 
-    /// Agents `agt_a`, `agt_b` and `agt_c` on this host; ids in `archived`
-    /// read as archived.
     fn fixture() -> anyhow::Result<(Ctx, Arc<Mutex<HashSet<String>>>)> {
         let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
         let archived = Arc::new(Mutex::new(HashSet::new()));
@@ -334,14 +312,12 @@ mod tests {
         let (ctx, archived) = fixture()?;
         let a = agent(&ctx, "agt_a");
 
-        // Without a grant an agent answers nobody's permissions; clients do.
         assert!(forbidden(check_answer(&ctx, &a, "agt_b", "perm_1").await));
         check_answer(&ctx, &client(), "agt_b", "perm_1").await?;
         assert!(forbidden(
             check_answer(&ctx, &client(), "agt_b", "hostperm_1").await
         ));
 
-        // Only clients grant.
         let denied = call(
             &ctx,
             &a,
@@ -359,7 +335,6 @@ mod tests {
         .await?;
         assert_eq!(grant["agent"], format!("{}/agt_a", ctx.host_id));
 
-        // The grant covers the named agent only, never the agent itself.
         check_answer(&ctx, &a, "agt_b", "perm_1").await?;
         assert!(forbidden(check_answer(&ctx, &a, "agt_c", "perm_1").await));
         assert!(forbidden(check_answer(&ctx, &a, "agt_a", "perm_1").await));
@@ -367,7 +342,6 @@ mod tests {
             check_answer(&ctx, &agent(&ctx, "agt_c"), "agt_b", "perm_1").await
         ));
 
-        // Revoked, it stops.
         call(
             &ctx,
             &client(),
@@ -377,7 +351,6 @@ mod tests {
         .await?;
         assert!(forbidden(check_answer(&ctx, &a, "agt_b", "perm_1").await));
 
-        // It ends with the granted agent's session.
         call(
             &ctx,
             &client(),

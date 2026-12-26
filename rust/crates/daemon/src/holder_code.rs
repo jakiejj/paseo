@@ -1,23 +1,8 @@
-//! The agent session holder's code id: a hash of the source the holder
-//! process (`paseo daemon holder-run`) runs, so an upgrade refreshes the
-//! holder only when that code changed, not on every commit.
-//!
-//! `build.rs` includes this file and computes the id at build time; the lib
-//! compiles it only for its tests. It hashes the contents of every file under
-//! the holder's workspace crates (the [`ROOTS`] and their workspace
-//! dependencies, read from the `Cargo.toml` files, without dev-dependencies
-//! and each crate's top-level `tests`, `benches` and `examples`), the daemon
-//! files in [`DAEMON_FILES`], the workspace manifest and `Cargo.lock`, plus
-//! what the caller adds (the enabled features).
-//! Paths are hashed relative to the workspace, so every host building the
-//! same commit gets the same id.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// The workspace crates `src/holder_owner.rs` calls into.
 pub const ROOTS: &[&str] = &[
     "paseo-agents",
     "paseo-provider",
@@ -25,21 +10,14 @@ pub const ROOTS: &[&str] = &[
     "paseo-plugins",
     "paseo-workspaces",
 ];
-/// Daemon files the holder runs, relative to the workspace (`rust/`). The
-/// daemon manifest picks the features its dependencies build with.
 pub const DAEMON_FILES: &[&str] = &[
     "crates/daemon/Cargo.toml",
     "crates/daemon/src/holder_owner.rs",
 ];
-/// Dependency versions and build profiles.
 const WORKSPACE_FILES: &[&str] = &["Cargo.toml", "Cargo.lock"];
-/// Top-level crate directories the holder binary never contains.
 const SKIP_TOP: &[&str] = &["tests", "benches", "examples"];
-/// Directories skipped at any depth.
 const SKIP_ANY: &[&str] = &["target", "node_modules"];
 
-/// What the id covers: files and crate entries (a file or a directory),
-/// relative to the workspace. `build.rs` watches each.
 pub fn inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = WORKSPACE_FILES
         .iter()
@@ -61,8 +39,6 @@ pub fn inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// The id: `holder-` and 16 hex digits. `extra` is labelled content the
-/// sources do not show, hashed after them.
 pub fn holder_code(workspace: &Path, extra: &[(&str, &[u8])]) -> Result<String, String> {
     let mut files = Vec::new();
     for input in inputs(workspace)? {
@@ -98,7 +74,6 @@ fn skipped(name: &str) -> bool {
     name.starts_with('.') || SKIP_ANY.contains(&name)
 }
 
-/// Every file under `rel` (a file or a directory).
 fn collect(workspace: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let path = workspace.join(rel);
     let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", rel.display()))?;
@@ -116,11 +91,8 @@ fn collect(workspace: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), S
     Ok(())
 }
 
-/// The [`ROOTS`] and their workspace dependencies, as crate directories
-/// relative to the workspace.
 fn crate_dirs(workspace: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let root = manifest(&workspace.join("Cargo.toml"))?;
-    // Workspace dependency name to its crate directory.
     let mut paths = BTreeMap::new();
     if let Some(deps) = root
         .get("workspace")
@@ -161,7 +133,6 @@ fn crate_dirs(workspace: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(dirs)
 }
 
-/// A crate's normal and build dependencies, target-specific ones included.
 fn dependencies(manifest: &toml::Value) -> Vec<(&String, &toml::Value)> {
     let targets = manifest
         .get("target")
@@ -184,7 +155,6 @@ fn manifest(path: &Path) -> Result<toml::Value, String> {
     toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `crates/a/../b` to `crates/b`.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -209,8 +179,6 @@ mod tests {
         std::fs::write(path, text).expect("write");
     }
 
-    /// A workspace shaped like `rust/`: the holder's crates, a crate only
-    /// the daemon uses, and the daemon.
     fn workspace() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
@@ -287,8 +255,6 @@ paseo-terminals = { path = "crates/terminals" }
         assert!(base.starts_with("holder-") && base.len() == 23, "{base}");
         assert_eq!(id(root), base, "deterministic");
 
-        // Not in the holder: the daemon's own code, a crate only the daemon
-        // or a holder crate's tests use, tests, docs, the app, editor files.
         for (rel, text) in [
             ("crates/daemon/src/main.rs", "fn main() { changed() }\n"),
             ("crates/terminals/src/lib.rs", "pub fn changed() {}\n"),
@@ -303,7 +269,6 @@ paseo-terminals = { path = "crates/terminals" }
             assert_eq!(id(root), base, "{rel} changed the holder code");
         }
 
-        // In the holder: each changes the id, and putting it back restores it.
         for rel in [
             "crates/agents/src/lib.rs",
             "crates/provider/src/lib.rs",
@@ -328,15 +293,12 @@ paseo-terminals = { path = "crates/terminals" }
         assert_ne!(id(root), base, "a new holder file");
         std::fs::remove_file(root.join("crates/agents/src/new.rs")).expect("rm");
 
-        // What the caller adds.
         assert_ne!(
             holder_code(root, &[("features", b"A,B")]).expect("holder code"),
             base
         );
     }
 
-    /// The real workspace resolves: the holder crates exist and the daemon's
-    /// own crates stay out.
     #[test]
     fn covers_the_holder_crates() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

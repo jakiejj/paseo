@@ -1,6 +1,3 @@
-//! External apps have their own credentials. Never feed them into core device
-//! authentication, which would also admit the app to WebSocket and REST APIs.
-
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use paseo_core::{
     ApiError, ApiResult, Ctx, Permission, PermissionSet, db::Migrations, internal, registry::Caller,
@@ -50,8 +47,6 @@ fn invalid() -> ApiError {
     ApiError::forbidden("Invalid MCP credential")
 }
 
-// PermissionSet deserialization ignores unknown strings for account compatibility.
-// Reject the entire credential instead, including when reading stored records.
 fn parse_permissions(value: &Value) -> ApiResult<PermissionSet> {
     let names: Vec<Permission> = serde_json::from_value(value.clone())
         .map_err(|_| ApiError::bad_request("Invalid MCP permissions"))?;
@@ -80,7 +75,6 @@ pub(super) fn validate_grant(caller: &Caller, value: &Value) -> ApiResult<()> {
 }
 
 async fn grantor(ctx: &Ctx, caller: &Caller) -> ApiResult<(String, PermissionSet)> {
-    // Resource scopes cannot be represented by an MCP permission list.
     if ctx.has_session_scope() {
         return Err(ApiError::forbidden(
             "Scoped sessions cannot grant MCP access",

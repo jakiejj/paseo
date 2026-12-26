@@ -1,8 +1,3 @@
-//! `daemon.diagnostics`: a `.tar.gz` for a bug report with the log tail, the
-//! config with secrets removed, and version, feature and status info.
-//!
-//! Hand-written ustar (a few regular files) so the daemon needs no tar crate.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -14,10 +9,8 @@ use serde_json::{Value, json};
 
 use crate::logfile::LOG_FILE;
 
-/// Default and largest `log_lines`.
 pub const DEFAULT_LOG_LINES: usize = 2000;
 pub const MAX_LOG_LINES: usize = 50_000;
-/// The value redacted config entries get.
 pub const REDACTED: &str = "<redacted>";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -48,7 +41,6 @@ pub struct DiagnosticsResult {
     pub data: Option<String>,
 }
 
-/// Cargo features this binary was built with (README "Smaller builds").
 pub fn compiled_features() -> Vec<&'static str> {
     let mut f = Vec::new();
     if cfg!(feature = "cluster") {
@@ -75,7 +67,6 @@ pub fn compiled_features() -> Vec<&'static str> {
     f
 }
 
-/// A config key whose value is a credential.
 fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     [
@@ -92,7 +83,6 @@ fn is_secret_key(key: &str) -> bool {
     .any(|s| k.contains(s))
 }
 
-/// `scheme://user:pass@host` loses its user info.
 fn redact_url(s: &str) -> Option<String> {
     let (scheme, rest) = s.split_once("://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -101,7 +91,6 @@ fn redact_url(s: &str) -> Option<String> {
     Some(format!("{scheme}://{REDACTED}@{}{tail}", &auth[at + 1..]))
 }
 
-/// Replaces every value under a secret-looking key, and user info in URLs.
 pub fn redact(v: &mut toml::Value) {
     match v {
         toml::Value::Table(t) => {
@@ -123,8 +112,6 @@ pub fn redact(v: &mut toml::Value) {
     }
 }
 
-/// The daemon's config (as loaded, with `PASEO_LISTEN` applied) as TOML,
-/// secrets removed.
 fn redacted_config(ctx: &Ctx) -> String {
     match toml::Value::try_from(&ctx.config) {
         Ok(mut v) => {
@@ -135,8 +122,6 @@ fn redacted_config(ctx: &Ctx) -> String {
     }
 }
 
-/// The last `n` lines of the log, reading the newest rotated file too when
-/// the live one is shorter (it just rotated).
 pub fn log_tail(home: &Path, n: usize) -> String {
     let live = home.join(LOG_FILE);
     let mut text = String::new();
@@ -154,7 +139,6 @@ pub fn log_tail(home: &Path, n: usize) -> String {
     out
 }
 
-/// One ustar header plus the data, padded to 512-byte blocks.
 fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
     let mut h = [0u8; 512];
     let put = |h: &mut [u8; 512], at: usize, s: &[u8]| h[at..at + s.len()].copy_from_slice(s);
@@ -176,7 +160,6 @@ fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8], mtime: u64) {
     out.resize(out.len().div_ceil(512) * 512, 0);
 }
 
-/// A gzipped tar of `files` (name, contents).
 pub fn tar_gz(files: &[(String, Vec<u8>)], mtime: u64) -> std::io::Result<Vec<u8>> {
     let mut tar = Vec::new();
     for (name, data) in files {
@@ -281,7 +264,6 @@ mod tests {
     use paseo_core::db::Db;
     use std::io::Read;
 
-    /// Unpacks the regular files of a `.tar.gz` written by [`tar_gz`].
     fn untar(gz: &[u8]) -> anyhow::Result<Vec<(String, String)>> {
         let mut tar = Vec::new();
         flate2::read::GzDecoder::new(gz).read_to_end(&mut tar)?;
@@ -383,7 +365,6 @@ mod tests {
         assert_eq!(info["version"], paseo_core::protocol::build_label());
         assert!(info["features"].is_array());
 
-        // Written to a directory on the daemon's machine.
         let out = tempfile::tempdir()?;
         let params = DiagnosticsParams {
             path: Some(out.path().display().to_string()),

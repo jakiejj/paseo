@@ -1,9 +1,3 @@
-//! Port of `tool-call-detail-parser.ts` with the zod schemas it uses from
-//! `tool-call-detail-primitives.ts`: the structured detail a Claude tool call shows. Zod's
-//! parse rules are kept where they decide the result: a field that is present but of the
-//! wrong type fails its whole branch, `null` passes only a `nullable` schema, and a
-//! transform that yields `undefined` leaves the field out.
-
 mod primitives;
 pub(crate) mod utils;
 
@@ -13,7 +7,6 @@ use super::js::json_number;
 use primitives::nullable;
 use utils::js_trim;
 
-/// The tool detail kinds `ToolCallDetail` carries for Claude tools.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Detail {
     Shell {
@@ -57,7 +50,6 @@ pub enum Detail {
         icon: Option<&'static str>,
         text: Option<String>,
     },
-    /// An `ExitPlanMode` proposal's plan (`tool-call-mapper.ts`), not a derived detail.
     Plan {
         text: String,
     },
@@ -67,7 +59,6 @@ pub enum Detail {
     },
 }
 
-/// The output-derived fields of a search detail (`buildSearchToolDetailOutputFields`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SearchFields {
     pub content: Option<String>,
@@ -83,7 +74,6 @@ pub struct SearchFields {
 }
 
 impl Detail {
-    /// The `ToolCallDetail` object the worker's `ToolCallTimelineItem` carries.
     pub fn to_value(&self) -> Value {
         match self {
             Detail::Shell {
@@ -211,8 +201,6 @@ impl Detail {
         }
     }
 
-    /// Take the strings, arrays and free values of `v`, this detail's `to_value` after a size
-    /// cut. Numbers, flags and fixed names are never cut.
     pub fn replace_values(&mut self, v: &Value) {
         let text = |field: &mut String, key: &str| {
             if let Some(s) = v[key].as_str() {
@@ -301,8 +289,6 @@ fn insert_opt(o: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     }
 }
 
-/// The tool-name → detail branch table of `ClaudeToolDetailPass2Schema`, plus the speak branch.
-/// `Ok(detail)` when the branch's schemas accept the envelope, `Err(())` when they do not.
 fn branch(name: &str, input: &Value, output: &Value) -> Result<Option<Detail>, ()> {
     use primitives as p;
     match name {
@@ -357,7 +343,6 @@ fn branch(name: &str, input: &Value, output: &Value) -> Result<Option<Detail>, (
             Ok(p::to_skill(i, o))
         }
         "speak" => {
-            // A null or blank input has no text to show, so the branch yields no detail.
             let text = nullable(input, p::speak_input)?.unwrap_or_default();
             Ok((!text.is_empty()).then(|| Detail::Unknown {
                 input: json!(text),
@@ -368,8 +353,6 @@ fn branch(name: &str, input: &Value, output: &Value) -> Result<Option<Detail>, (
     }
 }
 
-/// Port of `parseKnownToolDetail`: the branch's detail for the envelope. While the arguments
-/// are still streaming (input null), a known tool keeps its kind from its first state.
 fn known(name: &str, input: &Value, output: &Value) -> Option<Detail> {
     if let Ok(Some(detail)) = branch(name, input, output) {
         return Some(detail);
@@ -380,8 +363,6 @@ fn known(name: &str, input: &Value, output: &Value) -> Option<Detail> {
     branch(name, &Value::Null, output).ok().flatten()
 }
 
-/// Port of `deriveClaudeToolDetail`. `input`, `output` and `tool_use_result` are the JS
-/// values, where `undefined` reads as `null` everywhere this function looks.
 pub fn derive_detail(name: &str, input: &Value, output: &Value, tool_use_result: &Value) -> Detail {
     if name == "AskUserQuestion"
         && let Some(detail) = question_detail(tool_use_result)
@@ -407,7 +388,6 @@ pub fn derive_detail(name: &str, input: &Value, output: &Value, tool_use_result:
     Detail::Unknown { input, output }
 }
 
-/// Port of `deriveClaudeQuestionDetail`: the answered questions of AskUserQuestion's result.
 fn question_detail(result: &Value) -> Option<Detail> {
     let questions = result.get("questions")?.as_array()?;
     let answers = result.get("answers")?.as_object()?;

@@ -1,5 +1,3 @@
-//! Client-only reads and actions for the PR sheet. Resolve the target again
-//! from the bookmark so the client cannot select an unrelated PR or job.
 use super::*;
 use paseo_core::Permission;
 

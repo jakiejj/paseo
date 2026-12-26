@@ -1,5 +1,3 @@
-//! Host-owned provider CLI updates. Like the TS ProviderInstallations, a refresh
-//! clears a failed operation but losing a subscription never cancels the child.
 use super::*;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -26,8 +24,6 @@ impl CliUpdateCheck {
     }
 }
 
-// Match release-check.ts. Two distinct prereleases of one release are
-// incomparable; in particular "alpha.12" cannot be ordered lexically.
 fn compare(installed: &str, latest: &str) -> CliUpdateCheck {
     use paseo_plugin::version::parse_semver_triplet;
     let Some(local) = parse_semver_triplet(installed) else {
@@ -230,7 +226,6 @@ impl Lane {
             if len == 0 {
                 return Ok(());
             }
-            // Carry an incomplete UTF-8 character across pipe reads.
             let end = match std::str::from_utf8(&buf[..len]) {
                 Err(e) if e.error_len().is_none() && n > 0 => e.valid_up_to(),
                 _ => len,
@@ -434,7 +429,6 @@ impl Agents {
             }
             result
         });
-        // Previous clients wait for completion and expect an RPC error on failure.
         if wait {
             task.await
                 .map_err(internal)?

@@ -1,9 +1,5 @@
-//! Instructions and tools given to a new session.
-
 use super::*;
 
-/// Make `<home>/repo` a colocated jj repo and give the home a `jj` shim, as
-/// `daemon run` does. `None` when jj is not installed.
 fn jj_repo(home: &Path) -> anyhow::Result<Option<PathBuf>> {
     let repo = home.join("repo");
     let Ok(out) = std::process::Command::new("jj")
@@ -25,7 +21,6 @@ fn jj_repo(home: &Path) -> anyhow::Result<Option<PathBuf>> {
     Ok(Some(repo))
 }
 
-/// Prompt `id` with `text` and wait for the adapter to have `n` prompts.
 async fn prompt_nth(e: &Env, id: &str, text: &str, n: usize) -> anyhow::Result<Vec<Vec<String>>> {
     e.call("agent.prompt", json!({"id": id, "text": text}))
         .await?;
@@ -95,9 +90,6 @@ async fn build_pool_reaches_plain_workspaces_without_a_trigger_phrase() -> anyho
     Ok(())
 }
 
-/// docs/jj.md "Agent integration": in a jj workspace the adapter starts with
-/// the shims first on PATH and the shim env, the jj instructions go out once
-/// per adapter connection, and `.jj/paseo-agents` lists the running agent.
 #[tokio::test]
 async fn jj_workspaces_get_the_shims_and_instructions_once_per_connection() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -144,7 +136,6 @@ async fn jj_workspaces_get_the_shims_and_instructions_once_per_connection() -> a
         .and_then(|p| std::env::split_paths(p).next());
     assert_eq!(first, Some(shims));
 
-    // The idle sweep stops the adapter; the next connection gets them again.
     until("idle adapter stopped and left", || {
         agents_file(&repo).is_empty()
     })
@@ -155,8 +146,6 @@ async fn jj_workspaces_get_the_shims_and_instructions_once_per_connection() -> a
     Ok(())
 }
 
-/// Two agents in one working copy: `.jj/paseo-agents` lists both, and each
-/// gets the shared addendum once while they share.
 #[tokio::test]
 async fn a_second_agent_in_the_working_copy_turns_on_shared_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

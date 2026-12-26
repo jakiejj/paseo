@@ -1,4 +1,3 @@
-//! Five-field cron with the same wildcard-day rule as Paseo's TS scheduler.
 use jiff::{Timestamp, tz::TimeZone};
 
 #[derive(Clone, Copy)]
@@ -75,10 +74,8 @@ fn parse_field(source: &str, (min, max, name): (i8, i8, &str)) -> Result<Field, 
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
-// Leap years and weekdays repeat every 400 years in the Gregorian calendar.
 const GREGORIAN_CYCLE_DAYS: i64 = 146_097;
 
-/// Month (1-12), day of month and Sunday-zero weekday of a UTC day.
 fn civil_from_millis(time: i64) -> (i8, i8, i8) {
     let days = time.div_euclid(DAY_MS);
     let weekday = (days + 4).rem_euclid(7) as i8;
@@ -112,7 +109,6 @@ pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64,
         }
     };
     let unable = || format!("Unable to compute next run time for cron expression: {expression}");
-    // Cron observes whole local minutes.
     let read_offset = |time: i64| -> Result<i64, String> {
         let Some(zone) = &zone else { return Ok(0) };
         let instant = Timestamp::from_millisecond(time).map_err(|_| unable())?;
@@ -132,7 +128,6 @@ pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64,
                 .map(move |m| (i64::from(h) * 60 + i64::from(m)) * MINUTE_MS)
         })
         .collect();
-    // First matching instant in [start, end), where the zone offset is constant.
     let find_match = |start: i64, end: i64, offset: i64| -> Option<i64> {
         let (local_start, local_end) = (start + offset, end + offset);
         let mut day = local_start.div_euclid(DAY_MS) * DAY_MS;
@@ -155,7 +150,6 @@ pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64,
     let limit = first_day + (GREGORIAN_CYCLE_DAYS + 2) * DAY_MS;
     let mut day = first_day;
     while day < limit {
-        // A UTC day can contain parts of the preceding and following local dates.
         if !matches_utc_date(day)
             && (zone.is_none()
                 || (!matches_utc_date(day - DAY_MS) && !matches_utc_date(day + DAY_MS)))
@@ -167,7 +161,6 @@ pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64,
         let end = day + DAY_MS;
         let start_offset = read_offset(start)?;
         let end_offset = read_offset(end - MINUTE_MS)?;
-        // IANA offset transitions are spaced more than a day apart.
         let change = if start_offset != end_offset {
             let (mut low, mut high) = (start, end - MINUTE_MS);
             while high - low > MINUTE_MS {

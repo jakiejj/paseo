@@ -1,27 +1,11 @@
-//! What the daemon and the agent shims share about agents in a working copy
-//! (docs/jj.md, "Agent integration").
-//!
-//! The daemon starts each agent's adapter with [`SHIM_DIR`] first on `PATH`
-//! and the `PASEO_JJ_*` variables set. It records the agents running in a
-//! workspace in `.jj/paseo-agents`; the shim reads it to tell a shared
-//! working copy from an agent's own.
-
 use std::path::{Path, PathBuf};
 
-/// The directory under the daemon's home holding the `jj` and `git` shims.
 pub const SHIM_DIR: &str = "shims";
-/// The agent id the shim passes as `operation.username`.
 pub const ENV_AGENT: &str = "PASEO_JJ_AGENT";
-/// The real jj, resolved by the daemon with the shim directory left out.
 pub const ENV_JJ: &str = "PASEO_JJ_REAL";
-/// The real git, passed to jj as `git.executable-path` and run by the git
-/// shim for the commands it allows.
 pub const ENV_GIT: &str = "PASEO_GIT_REAL";
-/// `<workspace>/.jj/paseo-agents`: one live agent id per line.
 pub const AGENTS_FILE: &str = "paseo-agents";
 
-/// The jj workspace holding `start`: the nearest ancestor with a `.jj`
-/// directory.
 pub fn workspace_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -31,8 +15,6 @@ pub fn workspace_root(start: &Path) -> Option<PathBuf> {
 
 const CREATOR_FILE: &str = "paseo-creator";
 
-/// The creator's adapter stays in its original checkout. Keep this separate
-/// from the list the holder replaces whenever a local adapter starts or stops.
 pub fn write_creator(root: &Path, agent: &str, home: &Path) -> std::io::Result<()> {
     std::fs::write(
         root.join(".jj").join(CREATOR_FILE),
@@ -40,7 +22,6 @@ pub fn write_creator(root: &Path, agent: &str, home: &Path) -> std::io::Result<(
     )
 }
 
-/// Include only the creator from the original checkout, and only while live.
 pub fn read_agents(root: &Path) -> Vec<String> {
     let mut ids = local_agents(root);
     if let Ok(bytes) = std::fs::read(root.join(".jj").join(CREATOR_FILE))
@@ -64,8 +45,6 @@ fn local_agents(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Replace the workspace's agent list. Written to a temp file and renamed,
-/// so a shim never reads half of it. An empty list removes the file.
 pub fn write_agents(root: &Path, ids: &[String]) -> std::io::Result<()> {
     let dot_jj = root.join(".jj");
     let path = dot_jj.join(AGENTS_FILE);
@@ -82,7 +61,6 @@ pub fn write_agents(root: &Path, ids: &[String]) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// True when more than one agent runs in the working copy at `root`.
 pub fn is_shared(root: &Path) -> bool {
     read_agents(root).len() > 1
 }

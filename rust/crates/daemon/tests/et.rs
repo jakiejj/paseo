@@ -1,7 +1,3 @@
-//! `--url et://…` end to end against a private OpenSSH + Eternal Terminal
-//! fixture on loopback. Skipped (passes) when `etserver`, `etterminal`,
-//! `sshd` or `ssh-keygen` is missing.
-
 #![cfg(feature = "et")]
 
 mod common;
@@ -57,9 +53,6 @@ struct Fixture {
     client_key: PathBuf,
 }
 
-/// etserver plus an sshd whose forced command runs `etterminal` for the ET
-/// bootstrap and anything else through `sh` with `paseo` (this build) on
-/// `$HOME/.local/bin` and `PASEO_RS_HOME` set to the daemon's home.
 fn fixture(dir: &Path, daemon_home: &Path) -> anyhow::Result<Option<Fixture>> {
     let (Some(etserver), Some(etterminal), Some(keygen)) =
         (which("etserver"), which("etterminal"), which("ssh-keygen"))
@@ -187,7 +180,6 @@ async fn cli_reaches_a_daemon_over_et() -> anyhow::Result<()> {
     );
     let local = tmp.path().join("local");
 
-    // No token: issued over SSH, cached, then the call runs over the tunnel.
     let (ok, out, err) = paseo(
         &local,
         &fx.client_key,
@@ -205,7 +197,6 @@ async fn cli_reaches_a_daemon_over_et() -> anyhow::Result<()> {
     let cached: Value = serde_json::from_slice(&std::fs::read(local.join("et-tokens.json"))?)?;
     assert!(cached.as_object().is_some_and(|m| m.len() == 1), "{cached}");
 
-    // The app's flow: issue its own token over SSH, then use it directly.
     let (ok, out, err) = paseo(
         &local,
         &fx.client_key,
@@ -218,7 +209,6 @@ async fn cli_reaches_a_daemon_over_et() -> anyhow::Result<()> {
     let c = paseo_core::client::Client::connect(&d.url, token).await?;
     assert_eq!(c.welcome.host, d.ctx.host_id);
 
-    // A changed host key is refused.
     let line = pins.lines().next().context("pin")?;
     let other = line.replace(
         line.split_whitespace().nth(2).context("b64")?,

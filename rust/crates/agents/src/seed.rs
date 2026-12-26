@@ -1,14 +1,3 @@
-//! Fork, seed and handoff (V2-SPEC V1) and conversation rewind (V3).
-//!
-//! A seeded agent starts from another agent's transcript: the daemon reads
-//! the source's timeline (along the cluster route when it lives on another
-//! host), renders it to Markdown and sends it as an ACP embedded resource in
-//! the new agent's first prompt, ahead of the user's text. The new agent gets
-//! the transcript, not the provider's internal state.
-//!
-//! The rendered transcript waits in `agent_seeds` until a prompt carrying it
-//! reaches the adapter, so a failed first start or a restart does not lose it.
-
 use std::sync::Arc;
 
 use paseo_core::Permission;
@@ -24,15 +13,10 @@ use crate::api::{check_descendant, scoped};
 use crate::providers::AgentsConfig;
 use crate::runtime::{Agents, Route};
 
-/// `[agents] seed_max_chars` default (about 50k tokens).
 pub const DEFAULT_SEED_MAX_CHARS: usize = 200_000;
-/// Tool output keeps this many lines from each end.
 const TOOL_OUTPUT_LINES: usize = 20;
-/// How many `seeded_from` links a transcript follows back.
 const MAX_ANCESTORS: usize = 8;
-/// `agent.timeline.page` size while reading a source.
 const PAGE: u64 = 1000;
-/// Room kept under the limit for the header and the earlier-items part.
 const RESERVE: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -59,10 +43,8 @@ pub struct SeedParams {
     pub mode: Option<SeedMode>,
 }
 
-/// A rendered transcript ready to attach to a new agent.
 #[derive(Debug, Clone)]
 pub struct Seed {
-    /// Host-qualified source agent.
     pub agent: String,
     pub rev: u64,
     pub mode: SeedMode,
@@ -87,13 +69,10 @@ pub enum TimelineGet {
     Markdown { markdown: String },
 }
 
-// ------------------------------------------------------------- rendering
-
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A code fence longer than any backtick run in `body`.
 fn fenced(body: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -109,7 +88,6 @@ fn fenced(body: &str) -> String {
     format!("{fence}\n{body}\n{fence}")
 }
 
-/// The first and last [`TOOL_OUTPUT_LINES`] lines, with a marker between.
 pub fn cut_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() <= 2 * TOOL_OUTPUT_LINES {
@@ -122,7 +100,6 @@ pub fn cut_lines(text: &str) -> String {
     out
 }
 
-/// The text a tool call produced: its ACP `content` blocks, else `output`.
 fn tool_output(data: &Value) -> String {
     let mut parts = vec![];
     for c in data
@@ -149,7 +126,6 @@ fn tool_output(data: &Value) -> String {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(v) => {
-            // Common shapes: `{output}`, `{stdout, stderr}`, `{content}`.
             let fields: Vec<&str> = ["output", "stdout", "stderr", "content", "text"]
                 .iter()
                 .filter_map(|k| v.get(*k).and_then(Value::as_str))
@@ -168,8 +144,6 @@ fn quote(text: &str) -> String {
     format!("> {}", text.trim_end().replace('\n', "\n> "))
 }
 
-/// One item as Markdown, or `None` for items a transcript leaves out
-/// (thoughts, ordinary turn ends).
 pub fn render_item(item: &TimelineItem) -> Option<String> {
     let d = &item.data;
     match item.kind {
@@ -242,7 +216,6 @@ fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or_default()
 }
 
-/// Items as one Markdown transcript, oldest first.
 pub fn render(items: &[TimelineItem]) -> String {
     items
         .iter()
@@ -251,7 +224,6 @@ pub fn render(items: &[TimelineItem]) -> String {
         .join("\n\n")
 }
 
-/// The longest suffix of `s` of at most `max` bytes, on a char boundary.
 fn tail(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -263,19 +235,13 @@ fn tail(s: &str, max: usize) -> &str {
     &s[start..]
 }
 
-/// The newest items that fit in `budget` characters, verbatim.
 #[derive(Debug, PartialEq)]
 pub struct Fitted {
-    /// Rendered newest items, oldest first.
     pub recent: String,
-    /// Rendered older items that did not fit, oldest first.
     pub older: Vec<String>,
-    /// How many timeline items `older` stands for (including unrendered ones).
     pub older_items: usize,
 }
 
-/// Keep the newest items whose rendering fits in `budget` bytes; the rest
-/// are `older`. A single newest item longer than the budget keeps its tail.
 pub fn fit(items: &[TimelineItem], budget: usize) -> Fitted {
     let rendered: Vec<Option<String>> = items.iter().map(render_item).collect();
     let mut used = 0;
@@ -293,7 +259,6 @@ pub fn fit(items: &[TimelineItem], budget: usize) -> Fitted {
     if recent.is_empty()
         && let Some(i) = rendered.iter().rposition(Option::is_some)
     {
-        // Nothing fits whole: the newest rendered item, cut from the front.
         let s = rendered[i].as_deref().unwrap_or_default();
         recent.push(format!("…{}", tail(s, budget.saturating_sub(4))));
         older_end = i;
@@ -305,9 +270,6 @@ pub fn fit(items: &[TimelineItem], budget: usize) -> Fitted {
     }
 }
 
-// ---------------------------------------------------------- reading a source
-
-/// `(host, id)` of a possibly host-qualified agent id.
 fn split_ref<'a>(ctx: &'a Ctx, r: &'a str) -> (&'a str, &'a str) {
     match r.split_once('/') {
         Some((h, id)) => (h, id),
@@ -315,9 +277,6 @@ fn split_ref<'a>(ctx: &'a Ctx, r: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-/// A source's items up to `up_to_rev`, oldest first, read newest first along
-/// the cluster route until `budget` rendered bytes. Also returns how many
-/// older items were not read, and the rev the transcript stands at.
 async fn read_items(
     ctx: &Ctx,
     caller: &Caller,
@@ -355,7 +314,6 @@ async fn read_items(
             let rev = item.rev.unwrap_or_default();
             latest = latest.max(rev);
             if !cut_found {
-                // Everything newer than the newest item at or before the rev is dropped.
                 if up_to_rev.is_some_and(|r| rev <= r) {
                     cut_found = true;
                 } else {
@@ -376,13 +334,10 @@ async fn read_items(
         )));
     }
     out.reverse();
-    // Indexes are dense from 0: the first one read is the count left unread.
     let unread = out.first().map_or(0, |i| i.index as usize);
     Ok((out, unread, up_to_rev.unwrap_or(latest)))
 }
 
-/// [`read_items`], with the transcripts of the agents it was seeded from
-/// (followed back through `seeded_from` items) in front, while they fit.
 async fn read_with_ancestors(
     ctx: &Ctx,
     caller: &Caller,
@@ -412,7 +367,6 @@ async fn read_with_ancestors(
                 items = older;
                 unread = older_unread;
             }
-            // Deleted, unreachable or out of scope: the link line stays.
             Err(e) => {
                 tracing::debug!("seed: ancestor {parent}: {}", e.message);
                 break;
@@ -422,8 +376,6 @@ async fn read_with_ancestors(
     Ok((items, unread, rev))
 }
 
-/// `agent`: run on that agent's provider when this host has no `[llm]` / Groq
-/// key (see `Ctx::generate_json`); `None` skips the provider.
 async fn summarize(
     ctx: &Ctx,
     agent: Option<&str>,
@@ -455,7 +407,6 @@ fn max_chars(ctx: &Ctx) -> usize {
         .max(RESERVE * 2)
 }
 
-/// Read and render a source's transcript for [`attach`].
 pub async fn build(ctx: &Ctx, caller: &Caller, p: SeedParams) -> ApiResult<Seed> {
     let source = p.agent.trim();
     if source.is_empty() {
@@ -483,7 +434,6 @@ pub async fn build(ctx: &Ctx, caller: &Caller, p: SeedParams) -> ApiResult<Seed>
     match mode {
         SeedMode::Full => {
             if older_items > 0 {
-                // Best effort, so no provider session: only a configured LLM or a peer's.
                 let summary = if ctx.can_generate(None) {
                     summarize(ctx, None, &fitted.older.join("\n\n"), budget / 4)
                         .await
@@ -523,21 +473,14 @@ pub async fn build(ctx: &Ctx, caller: &Caller, p: SeedParams) -> ApiResult<Seed>
     })
 }
 
-/// An agent's own transcript for the provider it moves to
-/// (`agent.provider.switch`), with what it holds for the switch marker.
 #[derive(Debug, Clone)]
 pub struct SwitchSeed {
     pub seed: Seed,
-    /// Timeline items the transcript carries verbatim.
     pub included_items: usize,
-    /// Older items were left out to fit `seed_max_chars`.
     pub truncated: bool,
     pub budget_chars: usize,
 }
 
-/// Render agent `agent_id`'s own timeline (with the agents it was seeded
-/// from) for the provider it moves to. `None` when there is nothing to
-/// carry. No summary: the switch should not wait on an LLM.
 pub async fn build_for_switch(
     ctx: &Ctx,
     agent_id: &str,
@@ -552,8 +495,6 @@ pub async fn build_for_switch(
     .await
 }
 
-/// The transcript a rewound agent's next session starts from: the rows that
-/// were left (retired rows are not read). `None` when none is left.
 pub async fn build_for_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<SwitchSeed>> {
     own_transcript(ctx, agent_id, |rev| {
         format!(
@@ -563,8 +504,6 @@ pub async fn build_for_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<Swi
     .await
 }
 
-/// The agent's active timeline with the agents it was seeded from, rendered
-/// under `intro(rev)`, the newest items verbatim within the size limit.
 async fn own_transcript(
     ctx: &Ctx,
     agent_id: &str,
@@ -602,8 +541,6 @@ async fn own_transcript(
     }))
 }
 
-// ------------------------------------------------------ the pending seed
-
 pub fn init_schema(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_seeds (
@@ -614,7 +551,6 @@ pub fn init_schema(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Keep `seed` for agent `agent_id`'s next prompt, replacing one still waiting.
 pub async fn store_pending(ctx: &Ctx, agent_id: &str, seed: &Seed) -> ApiResult<()> {
     let uri = format!("paseo://agent/{}/transcript?rev={}", seed.agent, seed.rev);
     let (id, md) = (agent_id.to_string(), seed.markdown.clone());
@@ -630,8 +566,6 @@ pub async fn store_pending(ctx: &Ctx, agent_id: &str, seed: &Seed) -> ApiResult<
         .map_err(internal)
 }
 
-/// The prompt block carrying the agent's waiting transcript, if any: an
-/// embedded resource, or a text block when the adapter does not take them.
 pub async fn pending_block(ctx: &Ctx, agent_id: &str, embedded: bool) -> Option<Value> {
     let id = agent_id.to_string();
     let row = ctx
@@ -655,7 +589,6 @@ pub async fn pending_block(ctx: &Ctx, agent_id: &str, embedded: bool) -> Option<
     })
 }
 
-/// Whether a transcript waits for the agent's next prompt.
 pub async fn pending(ctx: &Ctx, agent_id: &str) -> bool {
     let id = agent_id.to_string();
     ctx.db
@@ -670,7 +603,6 @@ pub async fn pending(ctx: &Ctx, agent_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The transcript reached the adapter: forget it.
 pub async fn sent(ctx: &Ctx, agent_id: &str) {
     let id = agent_id.to_string();
     if let Err(e) = ctx
@@ -684,8 +616,6 @@ pub async fn sent(ctx: &Ctx, agent_id: &str) {
         tracing::warn!("dropping the seed of {agent_id}: {e}");
     }
 }
-
-// --------------------------------------------------- fork, handoff, rewind
 
 #[derive(Deserialize, JsonSchema)]
 struct ForkParams {
@@ -789,9 +719,6 @@ struct TurnCheckpoint {
     op_id: Option<String>,
 }
 
-/// Restore `agent`'s workspace files to its last turn checkpoint at or before
-/// `rev`. Returns the restore's `before` operation id: restoring it undoes
-/// this.
 pub(crate) async fn restore_turn_files(
     ctx: &Ctx,
     workspace_id: &str,
@@ -834,9 +761,6 @@ struct NewFrom<'a> {
     title: String,
 }
 
-/// `agent.create` (on `host`) seeded from `source`, with its provider,
-/// model, mode and parent as defaults. Goes through `agent.create` so its
-/// scope and mode rules apply to the caller.
 async fn create_from(
     ctx: &Ctx,
     agents: &Agents,
@@ -859,8 +783,6 @@ async fn create_from(
     if let Some(m) = n.model.or_else(|| src.model.clone().filter(|_| same)) {
         p["model"] = json!(m);
     }
-    // The session options the source asked for (thinking level, ...) carry over on the same
-    // provider; another provider's option ids mean nothing to it. `mode` travels as its own param.
     if same {
         let mut options = agents.launch_options(&src.id).await?;
         options.remove("mode");
@@ -868,7 +790,6 @@ async fn create_from(
             p["options"] = json!(options);
         }
     }
-    // Without one, agents' children get the caller's mode from `agent.create` itself.
     let source_mode = || src.mode.clone().filter(|_| same && !caller.is_agent());
     if let Some(mode) = n.agent_mode.or_else(source_mode) {
         p["mode"] = json!(mode);
@@ -1104,7 +1025,6 @@ mod tests {
         assert!(md.contains("line 20\n… 60 lines omitted …\nline 81\n"));
         assert!(md.ends_with("line 100\n```"));
         assert!(!md.contains("line 21\n"));
-        // Exactly 40 lines stay whole.
         assert_eq!(cut_lines(&out[..40].join("\n")), out[..40].join("\n"));
     }
 
@@ -1124,13 +1044,11 @@ mod tests {
     #[test]
     fn fit_keeps_the_newest_items_under_the_limit() {
         let items: Vec<TimelineItem> = (0..10).map(|i| user(i, &"x".repeat(90))).collect();
-        // Each renders to 100 bytes, plus 2 for the separator.
         let f = fit(&items, 350);
         assert_eq!(f.older_items, 7);
         assert_eq!(f.older.len(), 7);
         assert_eq!(f.recent.matches("### User").count(), 3);
         assert!(f.recent.len() <= 350);
-        // Everything fits.
         let f = fit(&items, 10_000);
         assert_eq!(f.older_items, 0);
         assert!(f.older.is_empty());
@@ -1156,7 +1074,6 @@ mod tests {
             user(2, "new"),
         ];
         let f = fit(&items, 50);
-        // The thought renders to nothing, so it fits; the first item does not.
         assert_eq!(f.older_items, 1);
         assert_eq!(f.recent, "### User\n\nnew");
     }

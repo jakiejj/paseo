@@ -1,11 +1,3 @@
-//! `project.clone` and its `clone` progress topic. Git clones into a hidden
-//! staging directory next to the target (`git clone --progress`: jj's clone
-//! prints no parseable progress), jj colocates it (`jj git init --colocate`)
-//! and the result is renamed into place, so the target never holds a
-//! half-cloned repo or one without jj. A failed, timed-out or
-//! cancelled clone (the call's future is dropped) kills git's whole process
-//! group and deletes the staging directory.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,7 +16,6 @@ use crate::git::{self, Lane};
 use crate::{CloneParams, Opened, WorkspacesConfig, open_project};
 
 pub const TOPIC: &str = "clone";
-/// Stderr kept for the error message.
 const STDERR_TAIL: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -109,8 +100,6 @@ pub struct GithubCloneResult {
     pub error: Option<String>,
 }
 
-// Keep the existing RPC error code and git diagnostics for older callers. The app
-// can recover the resolved destination without parsing git's localized stderr.
 fn github_clone_failure(
     mut error: ApiError,
     request_id: &str,
@@ -139,10 +128,6 @@ struct NormalizedCloneRepo {
     name: String,
 }
 
-/// Whether `name` can be a checkout folder on this host (`windows` picks the
-/// rule set). A full remote URL checks out into its last path segment, which
-/// the forge mints: GitLab and Gitea allow `+`, `~` and non-ASCII where GitHub
-/// does not, so only what the filesystem refuses is rejected, as in TS.
 fn valid_checkout_dir_name(name: &str, windows: bool) -> bool {
     if matches!(name, "" | "." | "..")
         || name
@@ -154,8 +139,6 @@ fn valid_checkout_dir_name(name: &str, windows: bool) -> bool {
     if !windows {
         return true;
     }
-    // Windows forbids these characters, strips trailing dots and spaces, and
-    // reserves device names with or without an extension.
     if name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.ends_with(['.', ' ']) {
         return false;
     }
@@ -183,9 +166,6 @@ fn valid_repo_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Mirrors `normalizeCloneRepository` in the shared TS daemon. Complete git
-/// remotes retain their URL for cloning, while their public label omits user
-/// info and credentials. Shorthand is GitHub-only and needs an explicit scheme.
 fn normalize_github_clone_repo(
     repo: &str,
     protocol: Option<GithubCloneProtocol>,
@@ -313,8 +293,6 @@ struct Entry {
     running: bool,
 }
 
-/// Progress channels by `clone_id`. An entry lives while a clone runs or a
-/// subscriber holds it.
 #[derive(Default)]
 pub(crate) struct Clones {
     active: Mutex<HashMap<String, Entry>>,
@@ -329,7 +307,6 @@ impl Clones {
         })
     }
 
-    /// Claim `id` for a clone; `conflict` if one already runs under it.
     pub(crate) fn start(self: &Arc<Self>, id: &str) -> ApiResult<RunGuard> {
         let mut m = lock(&self.active);
         let e = Self::entry(&mut m, id);
@@ -373,8 +350,6 @@ impl Clones {
     }
 }
 
-/// Publishes progress for one clone; marks it `failed` if dropped unfinished
-/// (the call was cancelled).
 pub(crate) struct RunGuard {
     clones: Arc<Clones>,
     id: String,
@@ -418,9 +393,6 @@ impl Drop for SubGuard {
     }
 }
 
-/// Owns the staging directory until it is renamed into place. Dropped while
-/// armed, it kills git's process group (clone spawns `git-remote-*` and
-/// `index-pack`, which would keep writing) and deletes the directory.
 struct Staging {
     path: PathBuf,
     pgid: Option<u32>,
@@ -441,7 +413,6 @@ impl Drop for Staging {
                 .status();
         }
         let path = std::mem::take(&mut self.path);
-        // Killed processes may still be exiting; retry until the tree stays gone.
         std::thread::spawn(move || {
             for _ in 0..20 {
                 match std::fs::remove_dir_all(&path) {
@@ -456,13 +427,10 @@ impl Drop for Staging {
     }
 }
 
-/// `scheme://user:token@host/...` -> `scheme://***@host/...` for every URL in
-/// `s`, so logs never carry clone credentials (git errors echo the URL).
 pub(crate) fn redact_userinfo(s: &str) -> String {
     crate::git::redact(s)
 }
 
-/// `owner/repo.git`, `git@host:owner/repo`, `https://host/owner/repo/` -> `repo`.
 pub(crate) fn repo_name(url: &str) -> Option<String> {
     let last = url
         .trim_end_matches(['/', '\\'])
@@ -483,11 +451,8 @@ fn target_exists(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok()
 }
 
-/// `(phase, percent, current, total)`.
 pub type Progress = (String, Option<u32>, Option<u64>, Option<u64>);
 
-/// One `--progress` line: `Receiving objects:  45% (450/1000), 1.2 MiB | ...`,
-/// `remote: Counting objects: 100% (5/5), done.`, `remote: Enumerating objects: 5, done.`
 pub fn parse_progress(line: &str) -> Option<Progress> {
     let line = line.trim();
     let line = line.strip_prefix("remote:").map_or(line, str::trim_start);
@@ -555,8 +520,6 @@ async fn clone_project(
         }
     }
     if let Some(run) = &run {
-        // The last phase stays: a subscriber that only sees the end still
-        // learns how far git got.
         run.update(|s| match &res {
             Ok(_) => s.state = "done".into(),
             Err(e) => {
@@ -568,8 +531,6 @@ async fn clone_project(
     res
 }
 
-/// Where a clone lands: `dir` (a leading `~` is `$HOME`), else
-/// `<clone_root>/<repo name>`.
 pub(crate) fn target_dir(cfg: &WorkspacesConfig, p: &CloneParams) -> ApiResult<PathBuf> {
     if let Some(d) = &p.dir {
         return Ok(crate::expand_home(Path::new(d)));
@@ -586,7 +547,6 @@ pub(crate) fn target_dir(cfg: &WorkspacesConfig, p: &CloneParams) -> ApiResult<P
         .join(name))
 }
 
-/// `timeout` bounds the whole `git clone` (tests shorten it).
 pub(crate) async fn clone_into(
     ctx: &Ctx,
     cfg: &WorkspacesConfig,
@@ -606,7 +566,6 @@ async fn clone_into_with_policy(
     reject_existing_empty: bool,
 ) -> ApiResult<Opened> {
     let dir = target_dir(cfg, p)?;
-    // Before the download: a clone jj can't open is no use.
     let jj = crate::vcs::host_jj().await?;
     let exists = || ApiError::conflict(format!("{} already exists", dir.display()));
     if non_empty(&dir) || (reject_existing_empty && target_exists(&dir)) {
@@ -683,10 +642,8 @@ async fn clone_into_with_policy(
     let (status, tail) = tokio::time::timeout(timeout, work)
         .await
         .map_err(|_| git::git_error(&args, None, "timed out"))??;
-    // The leader exited; its group may still hold stragglers until cleanup.
     if !status.success() {
         let text = String::from_utf8_lossy(&tail);
-        // Progress lines are noise in an error; keep git's messages.
         let msg: Vec<&str> = text
             .split(['\r', '\n'])
             .filter(|l| !l.trim().is_empty() && parse_progress(l).is_none())
@@ -694,15 +651,12 @@ async fn clone_into_with_policy(
         return Err(git::git_error(&args, status.code(), msg.join("\n").trim()));
     }
     staging.pgid = None;
-    // jj records the workspace root; it follows the rename on its next command.
     jj.git_init(&staging.path, true).await?;
     publish_clone(&staging.path, &dir, reject_existing_empty)?;
     staging.armed = false;
     open_project(ctx, &dir.to_string_lossy()).await
 }
 
-/// Strict callers must not replace a destination created after the preflight.
-/// The kernel arbitrates publication; an existence check cannot reserve a path.
 fn publish_clone(staging: &Path, dir: &Path, reject_existing_empty: bool) -> ApiResult<()> {
     let exists = || ApiError::conflict(format!("{} already exists", dir.display()));
     let result = if reject_existing_empty {
@@ -720,7 +674,6 @@ fn publish_clone(staging: &Path, dir: &Path, reject_existing_empty: bool) -> Api
         )
         .map_err(std::io::Error::from)
     } else {
-        // Legacy clones may replace an empty target directory.
         if non_empty(dir) {
             return Err(exists());
         }
@@ -738,7 +691,6 @@ fn publish_clone(staging: &Path, dir: &Path, reject_existing_empty: bool) -> Api
     })
 }
 
-/// `clones` is shared with `workspace.move`, which reports on the same topic.
 pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: Arc<Clones>) {
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     reg.capability("project_clone_github");
@@ -862,7 +814,6 @@ mod tests {
         std::fs::create_dir(&staging)?;
         std::fs::write(staging.join("clone.txt"), "cloned")?;
         assert!(!target_exists(&target));
-        // Another process wins the destination after preflight but before publish.
         std::fs::create_dir(&target)?;
         let error =
             publish_clone(&staging, &target, true).expect_err("must not replace the winner");
@@ -871,7 +822,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&target)?.count(), 0);
         assert!(staging.join("clone.txt").exists());
 
-        // The legacy operation retains its empty-directory replacement policy.
         publish_clone(&staging, &target, false)?;
         assert!(target.join("clone.txt").exists());
         assert!(!staging.exists());
@@ -901,8 +851,6 @@ mod tests {
         );
     }
 
-    /// `project.clone` waits for a network-lane slot: with every slot held it
-    /// stays pending, and it clones once one is released.
     #[tokio::test]
     async fn clone_waits_for_a_network_slot() -> anyhow::Result<()> {
         use std::time::Duration;
@@ -935,7 +883,6 @@ mod tests {
         );
         let target = tmp.path().join("copy");
 
-        // Other tests in this binary share the lane; wait for their slots.
         let mut held = vec![];
         for _ in 0..git::LANE_SLOTS[Lane::Network as usize] {
             held.push(
@@ -1070,7 +1017,6 @@ mod tests {
             github_clone_dir("~/repos/", "repo")?,
             crate::expand_home(Path::new("~/repos/repo")).to_string_lossy()
         );
-        // A full URL's name only has to be a directory name (upstream #13010).
         for (url, name) in [
             ("https://git.example/o/bad%20name", "bad name"),
             ("http://127.0.0.1:8080/weird+name.git", "weird+name"),
@@ -1097,7 +1043,6 @@ mod tests {
                 "{url}"
             );
         }
-        // Shorthand builds a GitHub URL, so it keeps GitHub's character class.
         assert!(
             normalize_github_clone_repo("owner/weird+name", Some(GithubCloneProtocol::Https))
                 .is_err()

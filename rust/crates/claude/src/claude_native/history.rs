@@ -1,11 +1,3 @@
-//! The subagents and workflows a session's transcripts hold, for a session opened
-//! again and for one no process runs. Port of `subagents/replay-source.ts`,
-//! `subagents/workflow-replay-source.ts`, and `readClaudeReplayParentFacts` with its
-//! helpers in `agent.ts`. Pure: `crate::subagents` reads the files.
-//!
-//! TypeScript reads every transcript twice per open. Here a [`Digest`] keeps what one
-//! transcript says, so a list asked for again reads only the files that changed.
-
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -15,19 +7,15 @@ use super::js::{self, trim, trimmed};
 use super::notification;
 use super::presentation::{Facts, resolve_observed_model, subtitle};
 
-/// Port of `ClaudeSubagentMeta`: a child's `agent-<id>.meta.json`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Meta {
     agent_type: Option<String>,
     description: Option<String>,
     tool_use_id: Option<String>,
     spawn_depth: Option<f64>,
-    /// Claude Code sets this once the child's run has ended.
     finished: Option<bool>,
 }
 
-/// Port of `parseClaudeSubagentMeta`. The file is undocumented, so a field of another
-/// type reads as absent and a malformed file as no file.
 pub(crate) fn parse_meta(contents: &str) -> Option<Meta> {
     let parsed: Value = serde_json::from_str(contents).ok()?;
     let o = parsed.as_object()?;
@@ -47,7 +35,6 @@ pub(crate) fn parse_meta(contents: &str) -> Option<Meta> {
     any.then_some(meta)
 }
 
-/// Port of `ClaudeWorkflowRun`: a run's summary, `<session>/workflows/<run>.json`.
 #[derive(Clone, Debug)]
 pub struct Workflow {
     pub run_id: String,
@@ -61,7 +48,6 @@ pub struct Workflow {
     pub result: Value,
 }
 
-/// Port of `parseClaudeWorkflowRun`.
 pub(crate) fn parse_workflow(contents: &str) -> Option<Workflow> {
     let parsed: Value = serde_json::from_str(contents).ok()?;
     let o = parsed.as_object()?;
@@ -80,14 +66,12 @@ pub(crate) fn parse_workflow(contents: &str) -> Option<Workflow> {
     })
 }
 
-/// What a tool call named the child.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Identity {
     pub(crate) title: Option<String>,
     pub(crate) description: Option<String>,
 }
 
-/// One thing a transcript says about the tasks it launched, in transcript order.
 #[derive(Clone, Debug)]
 enum Fact {
     Declared(String, Identity),
@@ -98,7 +82,6 @@ enum Fact {
     Result {
         id: String,
         failed: bool,
-        /// Claude moved the task to the background: the result is not its outcome.
         launched: bool,
         resumed: Option<String>,
         legacy_agent: Option<String>,
@@ -111,27 +94,20 @@ enum Fact {
     },
 }
 
-/// A notification whose status is one Paseo knows.
 #[derive(Clone, Debug)]
 struct Notice {
     tool_use_id: Option<String>,
     task_ids: Vec<String>,
     status: &'static str,
-    /// Claude inferred this stop because the previous session ended.
     restart_stop: bool,
 }
 
-/// What a child's transcript ends on (`ChildTail`). `handback` is set while its last act was
-/// a `SubagentHandback` call: Claude Code ends an auto-mode child's run with that call, so
-/// its last assistant entry stops on `tool_use`, never on `end_turn`.
 #[derive(Clone, Debug, Default)]
 struct Tail {
     status: Option<&'static str>,
-    /// The call, and whether a successful result delivered it.
     handback: Option<(String, bool)>,
 }
 
-/// What one transcript says: about itself as a child, and about the tasks it launched.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Digest {
     facts: Vec<Fact>,
@@ -142,11 +118,9 @@ pub(crate) struct Digest {
     effort: Option<String>,
     tokens: Option<f64>,
     tail: Tail,
-    /// Every tool call it made (`recordReplayToolOwners`).
     tools: Vec<String>,
 }
 
-/// `normalizeProviderReplayTimestamp`, as the milliseconds the worker reads from it.
 fn timestamp(value: &Value) -> Option<i64> {
     match value {
         Value::String(s) => js::date_parse(trim(s)),
@@ -158,12 +132,10 @@ fn timestamp(value: &Value) -> Option<i64> {
     }
 }
 
-/// `new Date(ms)`: whole milliseconds, up to the last date JavaScript has.
 fn epoch(ms: f64) -> Option<i64> {
     (ms.abs() <= 8.64e15).then_some(ms as i64)
 }
 
-/// `readNonEmptyString` (agent.ts): not blank, and not trimmed.
 fn non_blank(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -186,7 +158,6 @@ impl Digest {
         self.read_facts(entry);
     }
 
-    /// The same child's records in another file.
     pub(crate) fn append(&mut self, next: Digest) {
         if !next.seen {
             return;
@@ -204,8 +175,6 @@ impl Digest {
         self.tail = next.tail;
     }
 
-    /// Port of `readRuntime` and `readUsage` (replay-source.ts). The total is the last
-    /// message's usage: Claude Code counts a child's tokens so, not per message.
     fn read_runtime(&mut self, entry: &Value) {
         let message = &entry["message"];
         if let Some(effort) = trimmed(&entry["effort"]) {
@@ -226,7 +195,6 @@ impl Digest {
         }
     }
 
-    /// Port of `readChildTail` (replay-source.ts).
     fn read_tail(&mut self, entry: &Value) {
         let message = &entry["message"];
         let blocks = message["content"].as_array().map_or(&[][..], Vec::as_slice);
@@ -270,13 +238,10 @@ impl Digest {
                 .iter()
                 .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == call.as_str())
         {
-            // A handback whose result is an error did not hand anything back.
             *delivered = result["is_error"] != true;
         }
     }
 
-    /// The per-record half of `readClaudeReplayParentFacts` (agent.ts), and of
-    /// `readWorkflowLinks` (workflow-replay-source.ts).
     fn read_facts(&mut self, entry: &Value) {
         if let Some(notice) = read_notice(entry) {
             self.facts.push(Fact::Notification(notice));
@@ -293,7 +258,6 @@ impl Digest {
                 self.tools.push(id.into());
                 let input = &block["input"];
                 match block["name"].as_str() {
-                    // Port of `readClaudeReplayTaskDeclaration`.
                     Some("Task" | "Agent") => self.facts.push(Fact::Declared(
                         id.into(),
                         Identity {
@@ -302,7 +266,6 @@ impl Digest {
                             description: non_blank(&input["description"]),
                         },
                     )),
-                    // Port of `readClaudeReplayResume`.
                     Some("SendMessage") => {
                         if let Some(target) = non_blank(&input["to"]) {
                             self.facts.push(Fact::Resume {
@@ -337,7 +300,6 @@ impl Digest {
                     id: id.into(),
                     failed,
                     launched: result["status"] == "async_launched",
-                    // Port of `readClaudeReplayResumedTaskId`.
                     resumed: (!failed && result["success"] == true)
                         .then(|| non_blank(&result["resumedAgentId"]))
                         .flatten(),
@@ -348,7 +310,6 @@ impl Digest {
     }
 }
 
-/// Port of `isClaudeInterruptPlaceholderText` (interrupt-placeholder.ts).
 fn interrupted(text: &str) -> bool {
     trim(text)
         .strip_prefix("[Request interrupted by user")
@@ -356,11 +317,9 @@ fn interrupted(text: &str) -> bool {
         .is_some_and(|t| !t.contains(']'))
 }
 
-/// The record half of `readClaudeReplayNotificationOutcomes` (agent.ts).
 fn read_notice(entry: &Value) -> Option<Notice> {
     let e = notification::outcome(entry)?;
     let status = task_status(e.status.as_deref())?;
-    // Claude uses this summary for stops it infers when the previous session ended.
     let restart_stop = status == "canceled"
         && e.summary.is_some_and(|s| {
             s.starts_with("Background agent \"")
@@ -374,7 +333,6 @@ fn read_notice(entry: &Value) -> Option<Notice> {
     })
 }
 
-/// Port of `readLegacyClaudeSubagentId` (agent.ts): `/agentId:\s*([\w-]+)/` on the JSON.
 fn legacy_agent_id(content: &Value) -> Option<String> {
     let json = content.to_string();
     json.match_indices("agentId:").find_map(|(at, tag)| {
@@ -387,11 +345,9 @@ fn legacy_agent_id(content: &Value) -> Option<String> {
     })
 }
 
-/// Port of `readRunId` (workflow-replay-source.ts): `/(?:^|\n)Run ID:\s*(wf_[A-Za-z0-9-]+)/u`.
 fn read_run_id(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(s) => s.clone(),
-        // Port of `readResultText`.
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
@@ -415,7 +371,6 @@ fn read_run_id(content: &Value) -> Option<String> {
     })
 }
 
-/// Port of `ClaudeReplayParentFacts`: the children one transcript declares.
 #[derive(Default)]
 struct ParentFacts {
     calls: HashMap<String, Identity>,
@@ -423,12 +378,9 @@ struct ParentFacts {
     outcomes: HashMap<String, &'static str>,
 }
 
-/// The fold of `readClaudeReplayParentFacts` (agent.ts). `sidecars` maps a child's agent id
-/// to the call its meta file names.
 fn parent_facts(facts: &[Fact], sidecars: &HashMap<&str, String>) -> ParentFacts {
     struct Outcome {
         status: &'static str,
-        /// The resume that reported it.
         resume: Option<String>,
     }
     let mut out = ParentFacts::default();
@@ -472,11 +424,8 @@ fn parent_facts(facts: &[Fact], sidecars: &HashMap<&str, String>) -> ParentFacts
                     out.links.insert(agent.clone(), id.clone());
                 }
             }
-            // Port of `readClaudeReplayNotificationOutcomes` and `recordClaudeReplayOutcome`.
             Fact::Notification(n) => {
                 if let Some(call) = &n.tool_use_id {
-                    // A resumed child keeps its task id, but Claude reports its outcome
-                    // under the SendMessage call.
                     let launch = resumes
                         .get(call.as_str())
                         .filter(|task| n.task_ids.first().map(String::as_str) == Some(**task))
@@ -494,13 +443,10 @@ fn parent_facts(facts: &[Fact], sidecars: &HashMap<&str, String>) -> ParentFacts
                     outcomes.insert(id.clone(), Outcome { status, resume });
                     continue;
                 }
-                // Stopped tasks can omit the call; their launch results already link them.
                 for task in &n.task_ids {
                     let Some(call) = out.links.get(task) else {
                         continue;
                     };
-                    // Claude infers this stop when it cannot find delivery of a completion. A
-                    // queued completion for the latest resume is direct evidence of its outcome.
                     let resumed = n.restart_stop
                         && outcomes.get(call).is_some_and(|previous| {
                             previous.status == "completed"
@@ -531,15 +477,12 @@ fn parent_facts(facts: &[Fact], sidecars: &HashMap<&str, String>) -> ParentFacts
     out
 }
 
-/// A child's transcript, in the order the files were found.
 pub(crate) struct Source<'a> {
     pub(crate) agent_id: &'a str,
     pub(crate) meta: Option<&'a Meta>,
     pub(crate) digest: &'a Digest,
 }
 
-/// A child the transcripts name, as `ClaudeRestoredSubagent`: Claude resumes it under its
-/// agent id, which is its task id.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Task {
     pub(crate) task_id: String,
@@ -547,28 +490,20 @@ pub(crate) struct Task {
     pub(crate) facts: Facts,
 }
 
-/// What a session's transcripts hold.
 #[derive(Debug, Default, PartialEq)]
 pub struct Replay {
-    /// Subagents, then workflows. One that reached no outcome is `running`.
     pub children: Vec<Child>,
     pub(crate) tasks: Vec<Task>,
-    /// Workflow rows' run ids, by row id.
     pub runs: HashMap<String, String>,
-    /// The main conversation's calls that launched a subagent.
     pub(crate) launches: HashMap<String, Identity>,
-    /// The calls the listed subagents made.
     pub(crate) owned: HashSet<String>,
 }
 
 impl Replay {
-    /// The task launched by `call` reports to a subagent or is one, not to the conversation.
     pub(crate) fn owns(&self, call: &str) -> bool {
         self.owned.contains(call) || self.children.iter().any(|c| c.id == call)
     }
 
-    /// An observation, folded and applied as `foldSubagentObservations` and
-    /// `ClaudeWorkerEvents.applyChild` do: an absent field keeps its value.
     fn upsert(&mut self, id: &str, at: Option<i64>, now: i64, set: impl FnOnce(&mut Child)) {
         let at = at.unwrap_or(now);
         let i = self
@@ -593,7 +528,6 @@ impl Replay {
         self.children[i].updated_at = at;
     }
 
-    /// The `declared` observation.
     fn declare(&mut self, id: &str, at: Option<i64>, now: i64, identity: Identity) {
         self.upsert(id, at, now, |c| {
             c.status = RUNNING;
@@ -604,14 +538,10 @@ impl Replay {
     }
 }
 
-/// `value ? value : undefined`
 fn truthy(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
-/// Port of `resolveParentLink` (replay-source.ts): the call that launched the child. The meta
-/// file's id wins; the scraped link is for sessions from before that file. A child no
-/// transcript declares was not one live either.
 fn resolve_link(source: &Source, parent: &ParentFacts) -> Option<String> {
     let meta = source
         .meta
@@ -622,8 +552,6 @@ fn resolve_link(source: &Source, parent: &ParentFacts) -> Option<String> {
     (!link.is_empty() && parent.calls.contains_key(link)).then(|| link.into())
 }
 
-/// Port of `observeReplaySubagents` and `observeReplayWorkflows`, folded into the rows the
-/// worker lists. `now` dates a child whose transcript has no time.
 pub(crate) fn replay(
     parent: &Digest,
     sources: &[Source],
@@ -642,15 +570,12 @@ pub(crate) fn replay(
     let mut unresolved: Vec<&Source> = sources.iter().collect();
     let depth = |s: &Source| s.meta.and_then(|m| m.spawn_depth).unwrap_or(1.0);
     unresolved.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
-    // Claude stores every descendant beside the root transcript. A child is admitted only when
-    // its call is declared by a transcript whose own parent was, one generation at a time.
     let mut owners: Vec<(String, ParentFacts)> = vec![];
     let mut progress = true;
     while progress {
         progress = false;
         for i in (0..unresolved.len()).rev() {
             let source = unresolved[i];
-            // Port of `resolveReplayOwner`.
             let resolved = resolve_link(source, &root)
                 .map(|link| (None, &root, link))
                 .or_else(|| {
@@ -676,7 +601,6 @@ pub(crate) fn replay(
     out
 }
 
-/// Port of `observeSubagent` (replay-source.ts).
 fn observe_subagent(
     out: &mut Replay,
     source: &Source,
@@ -710,7 +634,6 @@ fn observe_subagent(
         effort: digest.effort.clone(),
         total_tokens: digest.tokens,
     };
-    // Port of `observeSubtitle`: a title alone is no label.
     let details = facts.model.is_some()
         || facts.effort.is_some()
         || facts.total_tokens.is_some_and(|t| t > 0.0);
@@ -722,9 +645,6 @@ fn observe_subagent(
         id: id.into(),
         facts,
     });
-    // Port of `readChildOutcome`: a run that ended on a delivered handback is complete once
-    // its meta file says it finished. The parent has no notification of that when its session
-    // ended first.
     let own = digest.tail.status.or_else(|| {
         let finished = source.meta.and_then(|m| m.finished) == Some(true);
         (finished && matches!(digest.tail.handback, Some((_, true)))).then_some("completed")
@@ -734,10 +654,7 @@ fn observe_subagent(
     }
 }
 
-/// Port of `observeReplayWorkflows` (workflow-replay-source.ts). A run its summary does not
-/// end cannot still be live, so it reads as failed.
 fn observe_workflows(out: &mut Replay, parent: &Digest, workflows: &[Workflow], now: i64) {
-    // Port of `readWorkflowLinks`: a result can precede its call.
     let calls: HashSet<&str> = parent
         .facts
         .iter()
@@ -783,7 +700,6 @@ fn observe_workflows(out: &mut Replay, parent: &Digest, workflows: &[Workflow], 
 }
 
 impl Workflow {
-    /// What the run was asked to do, which its panel shows as the prompt.
     pub fn description(&self) -> Option<String> {
         [&self.summary, &self.workflow_name]
             .into_iter()
@@ -791,7 +707,6 @@ impl Workflow {
             .find_map(|s| truthy(Some(trim(s).into())))
     }
 
-    /// Port of `replayWorkflowStatus`.
     fn outcome(&self) -> &'static str {
         let status = self.status.as_deref().map(|s| trim(s).to_lowercase());
         match status.as_deref() {
@@ -810,12 +725,9 @@ impl Workflow {
     }
 }
 
-/// `MAX_WORKFLOW_RESULT_CHARS` (workflow-output.ts), in UTF-16 units.
 const MAX_WORKFLOW_RESULT: usize = 100_000;
 
-/// Port of `formatClaudeWorkflowResult` (workflow-output.ts): a run's result as its last message.
 pub fn workflow_result(result: &Value) -> Option<String> {
-    // Port of `unwrapSingleValue`.
     let mut value = result;
     for _ in 0..8 {
         match value.as_object().map(Map::values) {

@@ -1,26 +1,11 @@
-//! The `terminals` table (V6): what the daemon knows about a terminal that
-//! its pty-holder does not (title, workspace, script, size), so a restarted
-//! daemon can put the holder's terminals back as they were.
-
 use paseo_core::Ctx;
 use paseo_core::db::Migrations;
 use paseo_core::protocol::types::Terminal;
 use rusqlite::{Connection, params};
 
-/// This crate's tables (W2): `terminals`. Append steps; never edit a released
-/// one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "terminals",
-    steps: &[
-        // 1: the v3.0 baseline.
-        baseline,
-        // 2: the agent hooks' token (`PASEO_ACTIVITY_TOKEN`), so a restarted
-        // daemon still accepts a held terminal's reports.
-        activity_token,
-        // 3: the account that opened the terminal, so revoking it stops the
-        // terminal after a restart too.
-        account,
-    ],
+    steps: &[baseline, activity_token, account],
 };
 
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
@@ -60,9 +45,7 @@ pub struct Row {
     pub info: Terminal,
     pub holder: String,
     pub auto_title: Option<String>,
-    /// NULL for a row saved before step 2.
     pub activity_token: Option<String>,
-    /// The account that opened it ([`crate::manager::Spec::account`]).
     pub account: Option<String>,
 }
 
@@ -93,7 +76,6 @@ fn save_with(
     Ok(())
 }
 
-/// Insert or update a terminal's row.
 pub async fn save(
     ctx: &Ctx,
     info: Terminal,
@@ -125,7 +107,6 @@ pub async fn delete(ctx: &Ctx, id: String) -> anyhow::Result<()> {
         .await
 }
 
-/// Every row, oldest first. A row that no longer parses is dropped.
 pub async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Row>> {
     ctx.db
         .call(|c| {

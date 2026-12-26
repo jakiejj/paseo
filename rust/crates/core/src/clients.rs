@@ -1,6 +1,3 @@
-//! Connected clients as the Devices view shows them: who is connected, from where, and with
-//! which identity. Client-claimed strings are display text only, so they are cleaned here.
-
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,8 +13,6 @@ use crate::access::session_scope::{LiveScope, SessionScope};
 use crate::registry::{Empty, MethodOpts, Registry};
 use crate::{ApiError, ApiResult};
 
-/// Cleans a client-claimed display string: control characters and bidi overrides are dropped,
-/// line and tab breaks become spaces, runs of spaces collapse, and the ends are trimmed.
 pub fn sanitize_display(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
@@ -38,8 +33,6 @@ pub fn sanitize_display(raw: &str) -> String {
         .join(" ")
 }
 
-/// The address a client was observed from, as text. IPv4-mapped IPv6 (`::ffff:a.b.c.d`) reads
-/// as the IPv4 address it carries. `None` when the peer address is not an IP address.
 pub fn observed_ip(peer: &str) -> Option<String> {
     let host = match peer.rsplit_once(':') {
         Some((host, port)) if port.parse::<u16>().is_ok() => {
@@ -115,27 +108,20 @@ pub struct ClientSession {
 #[derive(Debug, Clone)]
 struct Live {
     session: ClientSession,
-    /// Fires when `access.session.evict` closes this connection.
     evict: CancellationToken,
     scope: LiveScope,
 }
 
-/// Who a connection authenticated as, for [`ClientRegistry::register_as`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Identity<'a> {
-    /// The token name.
     pub principal: &'a str,
     pub account_id: Option<&'a str>,
-    /// The token id.
     pub credential_id: Option<&'a str>,
 }
 
-/// The connections open now, by session id. A connection is registered once its hello is in and
-/// leaves when its [`ConnectionGuard`] drops.
 pub struct ClientRegistry {
     next: AtomicU64,
     live: Mutex<BTreeMap<u64, Live>>,
-    /// One message per change to the list, numbered; `daemon.clients` subscribers read these.
     changes: tokio::sync::broadcast::Sender<u64>,
     changed: AtomicU64,
 }
@@ -151,7 +137,6 @@ impl Default for ClientRegistry {
     }
 }
 
-/// Keeps one connection listed; dropping it removes the connection.
 pub struct ConnectionGuard {
     registry: Arc<ClientRegistry>,
     id: u64,
@@ -160,7 +145,6 @@ pub struct ConnectionGuard {
 }
 
 impl ConnectionGuard {
-    /// Cancelled when the connection is evicted; the server then closes it with 4401.
     pub fn evicted(&self) -> CancellationToken {
         self.evict.clone()
     }
@@ -176,13 +160,10 @@ impl Drop for ConnectionGuard {
 }
 
 impl ClientRegistry {
-    /// List a connection that completed its hello. `peer` is the address the socket reports.
-    /// A session id for a connection about to say hello; the welcome names it.
     pub fn allocate(&self) -> u64 {
         self.next.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// List a connection that completed its hello. `peer` is the address the socket reports.
     pub fn register(
         self: &Arc<Self>,
         principal: &str,
@@ -196,7 +177,6 @@ impl ClientRegistry {
         self.register_as(self.allocate(), identity, hello, peer)
     }
 
-    /// List a connection under the id it was allocated (see [`Self::allocate`]).
     pub fn register_as(
         self: &Arc<Self>,
         id: u64,
@@ -252,7 +232,6 @@ impl ClientRegistry {
         }
     }
 
-    /// Check and replace under one lock so racing managers cannot widen a scope.
     pub(crate) fn set_scope(
         &self,
         id: &str,
@@ -277,8 +256,6 @@ impl ClientRegistry {
         Ok(true)
     }
 
-    /// Close every connection `select` picks with 4401 (`access.session.evict`). Nothing is
-    /// revoked, so the device can connect again. Returns how many were evicted.
     pub fn evict(&self, select: impl Fn(&ClientSession) -> bool) -> usize {
         let Ok(live) = self.live.lock() else {
             return 0;
@@ -293,13 +270,11 @@ impl ClientRegistry {
         evicted
     }
 
-    /// Tell live subscribers the list changed.
     fn announce(&self) {
         let seq = self.changed.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.changes.send(seq);
     }
 
-    /// The connections open now, oldest first.
     pub fn list(&self) -> Vec<ClientSession> {
         self.live
             .lock()
@@ -313,8 +288,6 @@ pub struct ClientsList {
     pub sessions: Vec<ClientSession>,
 }
 
-/// `daemon.clients`: the connections, live. Each subscriber gets the list, then the whole list
-/// again after every change, so a reader never has to merge deltas.
 pub fn register_topic(reg: &mut Registry) {
     reg.topic::<Empty, _, _>(
         "daemon.clients",
@@ -350,7 +323,6 @@ pub fn register_topic(reg: &mut Registry) {
     );
 }
 
-/// `daemon.clients.list`: the connections the Devices view shows.
 pub fn register_list(reg: &mut Registry) {
     register_topic(reg);
     reg.method(

@@ -1,6 +1,3 @@
-//! Acknowledge a lifecycle event only after saving the exact prompt, including
-//! its operation key. Retrying with a new title or a newer reply would conflict
-//! with a prompt that was accepted but whose acknowledgment was lost.
 use super::*;
 use paseo_core::ids::now_ms;
 use rusqlite::OptionalExtension;
@@ -27,7 +24,6 @@ pub(super) async fn enqueue(
         let to = subscriber.to_owned();
         let msg = message.clone();
         let saved = ctx.db.call(move |c| {
-            // Leave the initial attempt time to finish before a retry.
             let sql = "INSERT INTO agent_subscription_outbox(op, subscription_id, subscriber, payload, retry_at)
                  SELECT ?1, ?2, ?3, ?4, ?5 WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM agent_subscriptions WHERE id=?2)
                  ON CONFLICT(op) DO NOTHING";
@@ -139,8 +135,6 @@ async fn retry(agents: &Agents, ctx: &Ctx) -> anyhow::Result<()> {
         return Ok(());
     }
     for op in due {
-        // A prior network attempt can take seconds. An unsubscribe in
-        // the meantime deletes its pending notices through the trigger.
         let entry = ctx
             .db
             .call(move |c| {

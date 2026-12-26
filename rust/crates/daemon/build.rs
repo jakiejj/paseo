@@ -1,5 +1,3 @@
-// Sets PASEO_HOLDER_CODE, the agent session holder's code id (src/holder_code.rs): an upgrade
-// refreshes the holder only when the candidate's id differs from the running holder's.
 #[path = "src/holder_code.rs"]
 mod holder_code;
 
@@ -14,7 +12,6 @@ fn main() {
     for input in &inputs {
         println!("cargo:rerun-if-changed={}", workspace.join(input).display());
     }
-    // The daemon's features decide what its dependencies compile in.
     let mut features: Vec<String> = std::env::vars()
         .filter_map(|(k, _)| k.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
         .collect();

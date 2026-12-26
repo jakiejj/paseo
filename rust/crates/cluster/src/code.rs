@@ -1,12 +1,7 @@
-//! Join codes and member addresses.
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
-/// What `cluster.invite` hands out: base64url of this JSON. `secret` is a
-/// one-time invite (not a token), kept hashed on the inviting host, valid for
-/// 24h and accepted only by its `POST /cluster/accept`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JoinCode {
     pub cluster: String,
@@ -27,15 +22,8 @@ impl JoinCode {
     }
 }
 
-/// Normalize a member address to the WebSocket URL a link dials:
-/// `host:port`, `ws://host:port` and `ws://host:port/ws` all become the last.
-/// The address a host advertises when it cannot be dialed (behind NAT, say):
-/// `[cluster] address = "none"` or `--self-address none`. Members then never
-/// dial it; it dials them, and they use that connection both ways.
 pub const NO_ADDRESS: &str = "none";
 
-/// The address to advertise: `given` (as [`ws_url`], or nothing for
-/// [`NO_ADDRESS`]), else `default`.
 pub fn advertised(given: Option<&str>, default: Option<String>) -> Option<String> {
     match given.map(str::trim) {
         Some(a) if a.eq_ignore_ascii_case(NO_ADDRESS) => None,
@@ -44,8 +32,6 @@ pub fn advertised(given: Option<&str>, default: Option<String>) -> Option<String
     }
 }
 
-/// Whether `address` names this host's own listener: the same port, on this host. Loopback and
-/// wildcard hosts all count as this host. Members recorded at such an address dial themselves.
 pub fn is_listen_address(address: &str, listen: &str) -> bool {
     fn split(a: &str) -> Option<(String, u16)> {
         let rest = a.trim().trim_end_matches('/');
@@ -71,7 +57,6 @@ pub fn is_listen_address(address: &str, listen: &str) -> bool {
 }
 
 pub fn ws_url(address: &str) -> String {
-    // `et://` addresses are dialed as they are (see [`crate::et`]).
     if address.starts_with("lan://") {
         return address.to_owned();
     }
@@ -91,13 +76,10 @@ pub fn ws_url(address: &str) -> String {
     }
 }
 
-/// The inviting member's join endpoint for its WebSocket address:
-/// `ws://h:p/ws` becomes `http://h:p/cluster/accept` (`wss` → `https`).
 pub fn accept_url(address: &str) -> String {
     http_url(address, crate::api::ACCEPT_PATH)
 }
 
-/// A member's `POST /cluster/removed` endpoint, like [`accept_url`].
 pub fn removed_url(address: &str) -> String {
     http_url(address, crate::api::REMOVED_PATH)
 }
@@ -140,7 +122,6 @@ mod tests {
 
     #[test]
     fn a_member_address_on_this_hosts_own_listener_is_refused() {
-        // bakery's listener is 127.0.0.1:7767: a member recorded there dials bakery itself.
         assert!(is_listen_address(
             "ws://127.0.0.1:7767/ws",
             "127.0.0.1:7767"
@@ -150,12 +131,10 @@ mod tests {
             "ws://127.0.0.1:7767/ws"
         ));
         assert!(is_listen_address("ws://localhost:7767/ws", "0.0.0.0:7767"));
-        // Another port on this host is a tunnel, not the listener.
         assert!(!is_listen_address(
             "ws://127.0.0.1:7768/ws",
             "127.0.0.1:7767"
         ));
-        // Another host with the same port is a different machine.
         assert!(!is_listen_address(
             "ws://10.0.0.142:7767/ws",
             "127.0.0.1:7767"

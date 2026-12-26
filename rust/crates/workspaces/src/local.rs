@@ -1,4 +1,3 @@
-//! Logical workspaces sharing a checkout. project.open still reopens its original row.
 use super::*;
 
 #[derive(Deserialize, JsonSchema)]

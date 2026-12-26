@@ -1,6 +1,3 @@
-//! The `openai` engine: speech-to-text and text-to-speech over the OpenAI audio API
-//! (`openai/stt.ts`, `openai/tts.ts`). `baseUrl` points it at any compatible service.
-
 use std::sync::Arc;
 
 use paseo_plugin::{SpeechAudio, SpeechEngine, SpeechSite, SpeechToText, TextToSpeech, Transcript};
@@ -87,12 +84,10 @@ struct TranscriptionResponse {
     logprobs: Option<Vec<Logprob>>,
 }
 
-/// gpt-4o transcription models return token log-probabilities when asked.
 fn supports_logprobs(model: &str) -> bool {
     matches!(model, "gpt-4o-transcribe" | "gpt-4o-mini-transcribe")
 }
 
-/// A PCM16 mono WAV file around `pcm`.
 pub fn wav(pcm: &[u8], rate: u32) -> Vec<u8> {
     let len = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(44 + pcm.len());
@@ -189,7 +184,6 @@ struct OpenAiTts {
     voice: String,
 }
 
-/// `pcm;rate=N` when the response names its rate; the app reads plain `pcm` as 24 kHz.
 fn pcm_format(content_type: Option<&str>) -> String {
     let rate = content_type.and_then(|ct| {
         ct.split(';').find_map(|p| {

@@ -1,5 +1,3 @@
-//! Keep the destination fixed while replacing the daemon, then losing and
-//! restoring the app's entry point. Only the client remembers the cursors.
 use super::super::{holder_boot, holder_prompt, holder_upgrade, workspace};
 use super::{Member, TIMEOUT, local, until_reaches};
 use anyhow::{Context, ensure};
@@ -235,8 +233,6 @@ pub(super) async fn run(
         )
         .await?;
     ensure!(resized["cols"] == 50 && resized["rows"] == 10);
-    // App-generated SGR travels as ordinary terminal input. A newline
-    // flushes the canonical PTY line so cat echoes those bytes verbatim.
     const MOUSE: &str = "\x1b[<0;1;1M\x1b[<32;1;1M\x1b[<0;1;1m";
     backup
         .call(

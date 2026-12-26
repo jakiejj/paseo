@@ -1,11 +1,3 @@
-//! Skills (spec 2.16): Paseo's orchestration skills, installed into the
-//! agents' skill roots so every provider can drive other agents through the
-//! Paseo MCP tools. Method names: API.md.
-//!
-//! The catalog is the compiled-in bundle plus `[skills] source`. Nothing is
-//! installed until the user picks a selection with `skill.select`; after
-//! that every daemon start brings the installed copies up to date.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,24 +10,16 @@ use serde::{Deserialize, Serialize};
 pub mod catalog;
 pub mod disk;
 
-/// `[skills]` config section.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SkillsConfig {
-    /// Skill roots to install into (`~` expands). Default: `~/.agents/skills`
-    /// (Codex, and other agents reading the shared location), `~/.claude/skills`,
-    /// `~/.gemini/config/skills`.
     pub targets: Option<Vec<PathBuf>>,
-    /// A directory of extra skills (one subdirectory with a `SKILL.md` each);
-    /// a name here replaces the bundled skill of that name. `skill.add`
-    /// clones into it. Default: `$PASEO_RS_HOME/skills`.
     pub source: Option<PathBuf>,
 }
 
 impl SkillsConfig {
     fn retirement_roots(&self) -> Vec<PathBuf> {
         let mut roots = self.targets();
-        // Older TS versions also installed into the dedicated Codex root.
         if self.targets.is_none()
             && let Some(home) = dirs::home_dir()
         {
@@ -72,7 +56,6 @@ pub enum Selection {
 }
 
 impl Selection {
-    /// The session holder shares the host database but does not run the skill installer.
     pub async fn load(ctx: &Ctx) -> anyhow::Result<Option<Self>> {
         let raw = ctx.db.kv_get(SELECTION_KEY).await?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
@@ -145,19 +128,15 @@ struct AddParams {
     name: Option<String>,
 }
 
-/// The skills service, kept in `ctx.services` so `start` finds it.
 pub struct Skills {
     ctx: Ctx,
     cfg: SkillsConfig,
-    /// `[skills] source`, or `$PASEO_RS_HOME/skills`.
     source: PathBuf,
-    /// Serializes applies; the filesystem is the shared state.
     lock: tokio::sync::Mutex<()>,
 }
 
 const SELECTION_KEY: &str = "skills.selection";
 
-/// TS LEGACY_SKILL_NAMES. Older installs can predate both daemons' manifests.
 const RETIRED: &[&str] = &[
     "paseo-chat",
     "paseo-epic",
@@ -166,7 +145,6 @@ const RETIRED: &[&str] = &[
     "paseo-orchestrator",
 ];
 
-/// Register methods, store the service.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let cfg: SkillsConfig = ctx.config.section("skills")?;
     let home = dirs::home_dir().unwrap_or_default();
@@ -226,7 +204,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Bring installed skills up to date in the background when a selection is saved.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(s) = ctx.services.get::<Skills>() else {
         tracing::warn!("skills::start called without init");
@@ -235,7 +212,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     tokio::spawn(async move {
         match s.selection().await {
             Ok(Some(sel)) => match s.apply(Some(sel)).await {
-                // converge logs each failure.
                 Ok(_) => {}
                 Err(e) => tracing::warn!("skills update: {e}"),
             },
@@ -320,7 +296,6 @@ impl Skills {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            // Redacted first: `https://user:token@host` would name it `token@host`.
             (None, None) => repo_name(&redact_userinfo(&url)),
         };
         if !disk::valid_name(&name) {
@@ -336,8 +311,6 @@ impl Skills {
             )));
         }
         std::fs::create_dir_all(&self.source).map_err(internal)?;
-        // Cloned unlocked into a hidden sibling (the catalog skips dot names),
-        // then moved into place under the lock.
         let stage = Stage(paseo_core::fsutil::temp_path(&dest));
         let shown = redact_userinfo(&url);
         tracing::info!(skill = %name, url = %shown, path = ?sub, "skill add started");
@@ -385,8 +358,6 @@ impl Skills {
         self.status(errors).await
     }
 
-    /// Converge the targets on `sel` (`None` = nothing installed). Returns per-item failures.
-    /// Retired skills' copies are left for the user to confirm removing.
     pub async fn apply(&self, sel: Option<Selection>) -> ApiResult<Vec<String>> {
         let _g = self.lock.lock().await;
         self.apply_locked(sel, vec![]).await
@@ -467,15 +438,12 @@ impl Skills {
     }
 }
 
-/// `https://host/o/my-skill.git` → `my-skill`.
 fn repo_name(url: &str) -> String {
     let url = url.trim_end_matches('/');
     let last = url.rsplit(['/', ':']).next().unwrap_or(url);
     last.strip_suffix(".git").unwrap_or(last).to_string()
 }
 
-/// The `git clone` for [`clone_into`]. `GIT_TERMINAL_PROMPT=0` and a null
-/// stdin: a URL that needs credentials fails instead of waiting on a prompt.
 fn clone_command(url: &str, clone: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["clone", "--quiet", "--depth", "1", "--"])
@@ -489,7 +457,6 @@ fn clone_command(url: &str, clone: &Path) -> tokio::process::Command {
 
 const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Removes a staging directory when dropped.
 struct Stage(PathBuf);
 
 impl Drop for Stage {
@@ -498,9 +465,6 @@ impl Drop for Stage {
     }
 }
 
-/// Run `cmd` to completion within `timeout`, capturing its output. git runs
-/// in its own process group so a timeout also kills its helpers
-/// (`git-remote-https`, ssh), not only git itself.
 async fn run_git(
     mut cmd: tokio::process::Command,
     timeout: std::time::Duration,
@@ -532,25 +496,19 @@ async fn run_git(
     }
 }
 
-/// `scheme://user:token@host/...` → `scheme://***@host/...`, for every URL in
-/// `s`. Errors carry git's stderr, which can echo the URL with its credentials.
 pub fn redact_userinfo(s: &str) -> String {
     replace_userinfo(s, "***@", true)
 }
 
-/// Replaces `user:token@` in every URL in `s` with `mask`.
-/// `lenient`: also treat `user:pa/ss@host` as userinfo (see [`userinfo_end`]).
 fn replace_userinfo(s: &str, mask: &str, lenient: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
-        // The URL runs to whitespace or a quote.
         let url_end = tail
             .find(|c: char| matches!(c, '\'' | '"' | '<' | '>') || c.is_whitespace())
             .unwrap_or(tail.len());
-        // A nested URL in the rest is found by the next iteration.
         rest = match userinfo_end(&tail[..url_end], lenient) {
             Some(at) => {
                 out.push_str(mask);
@@ -563,12 +521,6 @@ fn replace_userinfo(s: &str, mask: &str, lenient: bool) -> String {
     out
 }
 
-/// The index of the `@` that ends the userinfo of `url` (scheme already cut
-/// off), or `None`. A well-formed authority ends at the first `/`, `?` or
-/// `#`. When that authority holds no `@` but has a `user:` prefix, the
-/// password itself may hold `/`, `?` or `#` (git and curl accept such URLs
-/// unencoded), so with `lenient` the userinfo runs to the last `@` of the
-/// URL. That over-masks `https://host:8080/path@v1`, which is harmless in a log.
 fn userinfo_end(url: &str, lenient: bool) -> Option<usize> {
     let naive = url.find(['/', '?', '#']).unwrap_or(url.len());
     if let Some(at) = url[..naive].rfind('@') {
@@ -580,18 +532,12 @@ fn userinfo_end(url: &str, lenient: bool) -> Option<usize> {
     None
 }
 
-/// The remote URL to keep in a clone's `.git/config`: `url` without its
-/// userinfo. `None` when that is ambiguous (an `@` past the authority, or
-/// the strict and lenient parses disagree), so a credential could be left in
-/// it; the remote is then removed.
 fn credential_free_remote(url: &str) -> Option<String> {
     let bare = replace_userinfo(url, "", true);
     let after_scheme = bare.split_once("://").map_or("", |(_, r)| r);
     (!after_scheme.contains('@') && bare == replace_userinfo(url, "", false)).then_some(bare)
 }
 
-/// `git clone --depth 1` into `clone`. Returns the skill directory: `clone`,
-/// or its `sub` directory. It must hold a regular `SKILL.md`.
 async fn clone_into(
     url: &str,
     clone: &Path,
@@ -604,9 +550,6 @@ async fn clone_into(
         tracing::warn!("git clone {} failed: {stderr}", redact_userinfo(url));
         return Err(ApiError::bad_request(format!("git clone failed: {stderr}")));
     }
-    // git stores the clone URL in `.git/config`; keep the credentials out of
-    // it. A URL whose userinfo cannot be told apart from its path loses the
-    // remote altogether: nothing fetches from it later.
     let remote = credential_free_remote(url);
     if remote.as_deref() != Some(url) {
         let mut git = tokio::process::Command::new("git");
@@ -646,7 +589,6 @@ async fn clone_into(
     }
 }
 
-/// [`RETIRED`] names outside the current catalog.
 fn retired_names<'a>(catalog: &'a [catalog::Skill]) -> impl Iterator<Item = &'static str> + 'a {
     RETIRED
         .iter()
@@ -665,8 +607,6 @@ fn retired_copies(targets: &[PathBuf], catalog: &[catalog::Skill]) -> Vec<String
         .collect()
 }
 
-// An explicit deletion of a retired name covers the whole directory, including
-// unmanifested TS copies. Never use caller-provided names as paths.
 fn remove_confirmed(
     roots: &[PathBuf],
     catalog: &[catalog::Skill],
@@ -709,10 +649,6 @@ fn state(targets: &[PathBuf], skill: &catalog::Skill) -> SkillState {
     }
 }
 
-/// Install every selected catalog skill into every target and remove Paseo's
-/// copies of everything else (deselected, or dropped from the catalog).
-/// When part of the catalog could not be read nothing is removed: a skill
-/// missing from a partial catalog has not been dropped. Retired names require separate confirmation.
 fn converge(
     targets: &[PathBuf],
     source: Option<&Path>,
@@ -802,7 +738,6 @@ mod tests {
                 home.join(".gemini/config/skills"),
             ]
         );
-        // Configured targets replace the defaults; `~` expands.
         let cfg = SkillsConfig {
             targets: Some(vec![PathBuf::from("~/x"), PathBuf::from("/abs")]),
             source: None,
@@ -822,7 +757,6 @@ mod tests {
             redact_userinfo("a http://tok@h:8080?x b ssh://u:p@h2/p c"),
             "a http://***@h:8080?x b ssh://***@h2/p c"
         );
-        // No userinfo: unchanged.
         for s in [
             "https://github.com/o/r.git",
             "git@github.com:o/r.git",
@@ -831,7 +765,6 @@ mod tests {
         ] {
             assert_eq!(redact_userinfo(s), s);
         }
-        // An `@` in the path is not userinfo.
         assert_eq!(redact_userinfo("https://h/o/r@v1"), "https://h/o/r@v1");
         assert_eq!(
             replace_userinfo("https://u:tok@github.com/o/r.git", "", true),
@@ -870,7 +803,6 @@ mod tests {
         ] {
             assert_eq!(redact_userinfo(url), want, "{url}");
         }
-        // Nested URLs are still found.
         assert_eq!(
             redact_userinfo("https://h/?next=https://u:p@h2/x"),
             "https://h/?next=https://***@h2/x"
@@ -893,7 +825,6 @@ mod tests {
             remote("git@github.com:o/r.git").as_deref(),
             Some("git@github.com:o/r.git")
         );
-        // Ambiguous: the remote is dropped rather than risk keeping a secret.
         for u in [
             "https://u:a/b@host/x",
             "https://u:a?b@host",
@@ -904,7 +835,6 @@ mod tests {
         }
     }
 
-    /// A one-commit repository at `dir`; `setup` fills the work tree first.
     fn git_repo(
         dir: &Path,
         setup: impl FnOnce(&Path) -> std::io::Result<()>,
@@ -976,7 +906,6 @@ mod tests {
         assert!(err.message.contains("timed out"), "{}", err.message);
         let pid: i32 = std::fs::read_to_string(&pidfile)?.trim().parse()?;
         let pid = rustix::process::Pid::from_raw(pid).expect("pid");
-        // The orphaned helper is reaped by init once killed.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while rustix::process::test_kill_process(pid).is_ok() {
             assert!(
@@ -1019,7 +948,6 @@ mod tests {
             })
             .await
         });
-        // The clone completes into a staging dir while someone else holds the lock.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let staged = std::fs::read_dir(&source)
@@ -1075,7 +1003,6 @@ mod tests {
             }
         }
 
-        // One skill grows past the file cap, another becomes unreadable.
         for i in 0..1000 {
             std::fs::write(src.join(format!("many/f{i}")), "")?;
         }
@@ -1094,7 +1021,6 @@ mod tests {
             }
         }
 
-        // Once the catalog reads whole again, deselected skills do go.
         std::fs::remove_dir_all(src.join("many"))?;
         let errors = converge(&targets, Some(&src), Some(&sel), &[], &[]);
         assert!(errors.is_empty(), "{errors:?}");
@@ -1126,7 +1052,6 @@ mod tests {
         Ok(())
     }
 
-    /// A catalog skill that reuses a retired name is an ordinary skill.
     #[test]
     fn a_catalog_skill_is_never_retired() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

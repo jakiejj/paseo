@@ -1,20 +1,12 @@
-//! Pairing offer for the relay route: the encoding half of
-//! `packages/protocol/src/connection-offer-wire.ts` (`buildConnectionOffer`,
-//! `encodeConnectionOffer`) for a `ConnectionOfferV2`, plus the `runtime` tag that
-//! tells the RS app to accept it. The daemon only mints offers; parsing is the app's job.
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
-/// Scheme and path of the RS pairing link. The fragment carries the offer.
 const PAIR_URL_PREFIX: &str = "paseo-rs://pair#offer=";
 
-/// The relay route to this daemon, as an app pairs with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
-    /// Always 2: the TS parser rejects any other version without a relay routeId.
     v: u8,
     server_id: String,
     daemon_public_key_b64: String,
@@ -45,8 +37,6 @@ enum Runtime {
 }
 
 impl Offer {
-    /// `endpoint` is the relay's `host:port`, as in `RelayConfig`. An empty `invite`
-    /// is dropped, as `buildConnectionOffer` drops it.
     pub fn new(
         server_id: &str,
         daemon_public_key_b64: &str,
@@ -68,10 +58,7 @@ impl Offer {
         }
     }
 
-    /// `paseo-rs://pair#offer=<base64url JSON>`, base64url without padding, as
-    /// `encodeConnectionOffer` writes it.
     pub fn to_url(&self) -> String {
-        // The fields are strings, bools and unit enums: serialization cannot fail.
         let json = serde_json::to_string(self).expect("offer fields always serialize");
         format!(
             "{PAIR_URL_PREFIX}{}",

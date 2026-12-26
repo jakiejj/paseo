@@ -1,5 +1,3 @@
-//! Providers, models, modes and the probes behind them.
-
 use super::*;
 
 #[tokio::test]
@@ -15,7 +13,6 @@ async fn modes_models_and_provider_list() -> anyhow::Result<()> {
     assert_eq!(fake["name"], "Fake");
 
     let a = e.create(None).await?;
-    // Before any session: remembered and applied at session start.
     let set: Agent = serde_json::from_value(
         e.call("agent.set_mode", json!({"id": a.id, "mode": "plan"}))
             .await?,
@@ -59,9 +56,6 @@ async fn modes_models_and_provider_list() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adapters don't inherit the daemon's `PASEO_*` variables; the provider's
-/// own `env` still reaches them. Reruns this test binary with a `PASEO_*`
-/// variable set (the environment of this process can't be changed safely).
 #[test]
 fn adapters_do_not_inherit_paseo_env() -> anyhow::Result<()> {
     let out = std::process::Command::new(std::env::current_exe()?)
@@ -78,7 +72,6 @@ fn adapters_do_not_inherit_paseo_env() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run by [`adapters_do_not_inherit_paseo_env`]; does nothing on its own.
 #[tokio::test]
 async fn paseo_env_is_stripped() -> anyhow::Result<()> {
     if std::env::var_os("PASEO_RS_LEAK_TEST").is_none() {
@@ -110,7 +103,6 @@ async fn paseo_env_is_stripped() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A model the adapter doesn't offer fails before the agent can run on its default.
 #[tokio::test]
 async fn unknown_model_is_reported() -> anyhow::Result<()> {
     let e = env().await?;
@@ -137,8 +129,6 @@ async fn unknown_model_is_reported() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Claude runs models its list leaves out, such as an older one (TS passes any id to the SDK): at
-/// create, on resume and after a provider switch. One the adapter refuses is an error.
 #[tokio::test]
 async fn claude_runs_a_model_it_does_not_list() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -212,7 +202,6 @@ async fn claude_runs_a_model_it_does_not_list() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// claude-agent-acp reports models only as a `model` config option.
 #[tokio::test]
 async fn models_from_config_options() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -265,8 +254,6 @@ async fn models_from_config_options() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `session/set_config_option` calls of the structured-generation
-/// session that started last: `(configId, value)`, up to its prompt.
 fn generation_sets(log: &[Value]) -> Vec<(String, String)> {
     let start = log
         .iter()
@@ -289,9 +276,6 @@ fn generation_sets(log: &[Value]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// TS names a workspace with the launched agent's model and thinking
-/// option (#13752): generation on the agent's provider runs on the agent's
-/// model and its current thinking level, else the one it was created with.
 #[tokio::test]
 async fn generation_on_the_agents_provider_uses_its_model_and_thinking_level() -> anyhow::Result<()>
 {
@@ -309,7 +293,6 @@ async fn generation_on_the_agents_provider_uses_its_model_and_thinking_level() -
     };
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
 
-    // Created with a model and a thinking level; its session has not run.
     let fresh: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -324,7 +307,6 @@ async fn generation_on_the_agents_provider_uses_its_model_and_thinking_level() -
         [pair("model", "m2"), pair("effort", "high")]
     );
 
-    // A running session's level wins over the one it was created with.
     let a: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -345,15 +327,12 @@ async fn generation_on_the_agents_provider_uses_its_model_and_thinking_level() -
         [pair("model", "m2"), pair("effort", "low")]
     );
 
-    // Already on the defaults: nothing to set.
     let plain = e.create(None).await?;
     generate(plain.id.clone()).await?;
     assert!(generation_sets(&e.log()).is_empty());
     Ok(())
 }
 
-/// The session's `available_commands_update` is served by
-/// `agent.commands.list`, and to drafts of the same provider.
 #[tokio::test]
 async fn slash_commands_from_the_session() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -371,7 +350,6 @@ async fn slash_commands_from_the_session() -> anyhow::Result<()> {
         {"name": "review", "description": "Review a change", "argument_hint": "<pr>", "kind": "command"},
         {"name": "paseo", "description": "Paseo reference", "argument_hint": "", "kind": "skill"},
     ]});
-    // The update follows the `session/new` reply, so it may land after the turn.
     let mut listed = Value::Null;
     for _ in 0..200 {
         listed = e.call("agent.commands.list", json!({"id": a.id})).await?;
@@ -406,7 +384,6 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     )?;
     let cfg = dir.path().join("config.toml");
     let toml = std::fs::read_to_string(&cfg)?;
-    // Probe on; the built-ins point at nothing installed, so only `fake` runs.
     std::fs::write(
         &cfg,
         toml.replacen("probe = false", "probe = true", 1)
@@ -421,7 +398,6 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
             .cloned()
             .unwrap_or_default()
     };
-    // No agent ever ran.
     let p = fake(e.call("provider.list", Value::Null).await?);
     assert_eq!(p["models"].as_array().map(Vec::len), Some(2), "{p}");
     assert_eq!(p["modes"].as_array().map(Vec::len), Some(2), "{p}");
@@ -432,7 +408,6 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
             .count()
     };
     assert_eq!(started(&e), 1);
-    // Cached now: no second probe.
     e.call("provider.list", Value::Null).await?;
     assert_eq!(started(&e), 1);
     std::fs::write(&model_file, "m3")?;
@@ -501,9 +476,6 @@ async fn workspace_probe_preserves_existing_project_transcripts() -> anyhow::Res
     Ok(())
 }
 
-/// TS `list_models uses the caller's workspace and keeps top-level discovery
-/// global` (#13728): an agent's `provider.list` reads the catalog of a session
-/// opened in its own folder; a client's stays host-wide.
 #[tokio::test]
 async fn provider_list_shows_an_agent_the_models_of_its_workspace() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -554,7 +526,6 @@ async fn provider_list_shows_an_agent_the_models_of_its_workspace() -> anyhow::R
         global[1].starts_with("model-for-paseo-probe-"),
         "{global:?}"
     );
-    // The workspace probes became no agents.
     assert_eq!(
         e.call("agent.list", json!({}))
             .await?
@@ -620,8 +591,6 @@ async fn draft_controls_follow_model_and_launch_without_changing_defaults() -> a
     Ok(())
 }
 
-/// A plugin's provider (Antigravity) starts disabled until the user turns it on; the built-in
-/// providers and ones written into `[agents.providers]` start enabled.
 #[tokio::test]
 async fn plugin_providers_start_disabled_and_enabling_one_persists() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -721,7 +690,6 @@ async fn thinking_level_from_config_options() -> anyhow::Result<()> {
     write_config_with(dir.path(), ", FAKE_ACP_CONFIG_MODELS = \"1\"")?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     let e = Env { dir, ctx };
-    // Asked for at create, by category: applied at session start.
     let a: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -753,7 +721,6 @@ async fn thinking_level_from_config_options() -> anyhow::Result<()> {
         effort(json!({"options":initial[0]["controls"]}))["current"],
         "high"
     );
-    // Changed later, by id.
     e.call(
         "agent.set_option",
         json!({"id": a.id, "key": "effort", "value": "low"}),
@@ -786,7 +753,6 @@ async fn thinking_level_from_config_options() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Probe on, with only `fake` installed; `extra_env` for the fake agent.
 fn write_probe_config(home: &Path, extra_env: &str) -> anyhow::Result<()> {
     write_config_with(home, extra_env)?;
     let cfg = home.join("config.toml");
@@ -816,12 +782,10 @@ async fn startup_probe_fills_the_catalog_in_a_temp_dir() -> anyhow::Result<()> {
     )?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     let e = Env { dir, ctx };
-    // `probe: false` answers from the cache at once.
     let t = std::time::Instant::now();
     let p = fake_provider(&e.call("provider.list", json!({"probe": false})).await?);
     assert!(t.elapsed() < Duration::from_secs(1));
     assert_eq!(p["models"].as_array().map(Vec::len).unwrap_or(0), 0, "{p}");
-    // The probe started with the daemon.
     let mut models = 0;
     for _ in 0..200 {
         let p = fake_provider(&e.call("provider.list", json!({"probe": false})).await?);
@@ -838,7 +802,6 @@ async fn startup_probe_fills_the_catalog_in_a_temp_dir() -> anyhow::Result<()> {
         .filter(|m| m["method"] == "session/new")
         .collect();
     assert_eq!(news.len(), 1);
-    // In an empty temp dir, not the Paseo home, removed afterwards.
     let cwd = PathBuf::from(news[0]["params"]["cwd"].as_str().unwrap_or_default());
     assert!(!cwd.starts_with(e.dir.path()), "{cwd:?}");
     assert!(
@@ -847,7 +810,6 @@ async fn startup_probe_fills_the_catalog_in_a_temp_dir() -> anyhow::Result<()> {
         "{cwd:?}"
     );
     until("probe dir removed", || !cwd.exists()).await?;
-    // Cached: probing again starts nothing.
     e.call("provider.list", Value::Null).await?;
     let news = e
         .log()
@@ -858,8 +820,6 @@ async fn startup_probe_fills_the_catalog_in_a_temp_dir() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A host that already saved a model list for each of `ids`, whose CLI is
-/// `<home>/<id>.sh` (run by `sh`, see [`install_cli`]).
 #[cfg(unix)]
 async fn boot_saved(ids: &[&str], cli: &str) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
@@ -904,9 +864,6 @@ async fn boot_saved(ids: &[&str], cli: &str) -> anyhow::Result<Env> {
     Ok(Env { dir, ctx })
 }
 
-/// Installs provider `id`'s CLI: `body`, a shell script that sees the fake
-/// agent as `$FAKE`. The agent logs to `<id>.log` and takes its second model's
-/// name from the file `models`.
 #[cfg(unix)]
 fn install_cli(home: &Path, id: &str, body: &str) -> anyhow::Result<()> {
     let script = format!(
@@ -915,20 +872,17 @@ fn install_cli(home: &Path, id: &str, body: &str) -> anyhow::Result<()> {
         home.join(format!("{id}.log")),
         home.join("models"),
     );
-    // Renamed into place: a probe never reads half a script.
     let next = home.join(format!("{id}.next"));
     std::fs::write(&next, script)?;
     Ok(std::fs::rename(next, home.join(format!("{id}.sh")))?)
 }
 
-/// A saved list goes stale: every provider's is read again once per run.
 #[cfg(unix)]
 #[tokio::test]
 async fn startup_refreshes_saved_catalogs_of_every_provider() -> anyhow::Result<()> {
     let ids = ["claude", "codex", "fake"];
     let e = boot_saved(&ids, "exec \"$FAKE\"").await?;
     for id in ids {
-        // `gone` left the list and `m2` joined it.
         e.until_models(id, ["m1", "m2"]).await?;
     }
     for id in ids {
@@ -943,16 +897,12 @@ async fn startup_refreshes_saved_catalogs_of_every_provider() -> anyhow::Result<
 async fn a_saved_catalog_is_served_while_its_probe_runs() -> anyhow::Result<()> {
     let gated = "FAKE_ACP_INIT_GATE=\"$FAKE_ACP_MODEL_FILE.go\" exec \"$FAKE\"";
     let e = boot_saved(&["fake"], gated).await?;
-    // The probe cannot answer before the gate opens, so this read did not wait for it.
     let read = tokio::time::timeout(Duration::from_secs(30), e.models("fake", json!({})));
     assert_eq!(read.await??, ["gone", "m1"]);
     std::fs::write(e.dir.path().join("models.go"), "")?;
     e.until_models("fake", ["m1", "m2"]).await
 }
 
-/// Upgrading a provider's CLI while the daemon runs: the next read probes
-/// again, reads that share the change share the probe, and an unchanged CLI is
-/// left alone.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_changed_cli_is_probed_again() -> anyhow::Result<()> {
@@ -973,8 +923,6 @@ async fn a_changed_cli_is_probed_again() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The workspace catalogs of a changed CLI go with it: the folder shows the
-/// host catalog until its own probe answers, and nothing waits.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_changed_cli_outdates_its_workspace_catalogs() -> anyhow::Result<()> {
@@ -1000,7 +948,6 @@ async fn a_changed_cli_outdates_its_workspace_catalogs() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     assert_eq!(list(json!({})).await?, "m2");
     assert!(started.elapsed() < Duration::from_millis(1500), "waited");
-    // The host's probe and the folder's.
     until("both probes", || e.sessions("fake") == before + 2).await?;
     for _ in 0..200 {
         if list(json!({"probe": false})).await? == "m3" {
@@ -1011,8 +958,6 @@ async fn a_changed_cli_outdates_its_workspace_catalogs() -> anyhow::Result<()> {
     anyhow::bail!("the workspace kept the old CLI's models")
 }
 
-/// A probe that fails keeps the saved list, and reads do not start it over at
-/// once. A fixed CLI is a changed one.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_refresh_keeps_the_saved_catalog() -> anyhow::Result<()> {
@@ -1031,8 +976,6 @@ async fn a_failed_refresh_keeps_the_saved_catalog() -> anyhow::Result<()> {
     e.until_models("fake", ["m1", "m2"]).await
 }
 
-/// The CLI changes while its old version is still being probed: the new
-/// version's probe does not wait for the old one, and the old answer is dropped.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_older_probe_never_replaces_a_newer_catalog() -> anyhow::Result<()> {
@@ -1114,7 +1057,6 @@ async fn options_survive_a_restart() -> anyhow::Result<()> {
         list["options"].as_array().is_some_and(|o| !o.is_empty()),
         "{list}"
     );
-    // Known while no process runs: checked, and stored by option id.
     let set = |key: &str, value: &str| {
         e.call(
             "agent.set_option",
@@ -1166,7 +1108,6 @@ async fn trusted_project_mcp_servers_reach_the_session() -> anyhow::Result<()> {
             .map(|m| m["params"]["mcpServers"].clone())
             .collect()
     };
-    // Untrusted: dropped.
     let a = e.create(Some("hi")).await?;
     e.wait(&a.id).await?;
     let first = servers(&e);
@@ -1206,9 +1147,6 @@ async fn trusted_project_mcp_servers_reach_the_session() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An adapter without `mcpCapabilities.http` gets no HTTP MCP servers: not
-/// Paseo's, not the project's `url` ones. Its stdio servers still go, and the
-/// agent runs.
 #[tokio::test]
 async fn adapter_without_http_mcp_gets_only_stdio_servers() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1238,8 +1176,6 @@ async fn adapter_without_http_mcp_gets_only_stdio_servers() -> anyhow::Result<()
     Ok(())
 }
 
-/// A provider whose adapter is not installed: the turn fails with
-/// `unavailable` (the agent is `error`), and `agent.import` is refused with it.
 #[tokio::test]
 async fn missing_adapter_is_unavailable() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1337,7 +1273,6 @@ async fn side_chat_capability_follows_the_provider_without_an_adapter_restart() 
     let dir = tempfile::tempdir()?;
     write_config(dir.path())?;
     let db_path = dir.path().join("paseo.db");
-    // A daemon whose `fake` provider has no side chats starts the session.
     let (ctx1, _) = boot_with(dir.path(), Db::open(&db_path)?, vec![]).await?;
     let a: Agent = serde_json::from_value(
         ctx1.call_local(
@@ -1377,8 +1312,6 @@ async fn side_chat_capability_follows_the_provider_without_an_adapter_restart() 
         }
     };
 
-    // The next daemon's provider has them: the agent lists `btw` before its adapter starts,
-    // the rest of its capabilities unchanged.
     let sides = Arc::new(FakeSides::default());
     let (ctx2, _) = boot_with(
         dir.path(),
@@ -1409,7 +1342,6 @@ async fn side_chat_capability_follows_the_provider_without_an_adapter_restart() 
     paseo_agents::shutdown(&ctx2).await;
     drop(ctx2);
 
-    // And without them again, it no longer lists `btw`.
     let (ctx3, _) = boot_with(dir.path(), Db::open(&db_path)?, vec![]).await?;
     assert_eq!(get(&ctx3).await?.capabilities, caps);
     assert_eq!(starts(dir.path()), started, "an adapter started");

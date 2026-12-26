@@ -7,8 +7,6 @@ use serde_json::json;
 use super::*;
 use crate::providers::{Catalog, Choice};
 
-/// The real hooks over a user folder that does not exist, and without the Keychain: no test may
-/// reach this machine's logins.
 fn test_hooks(base: &str) -> Option<Arc<dyn InstanceHooks>> {
     let nowhere = PathBuf::from("/nonexistent-paseo-test-home");
     match base {
@@ -31,7 +29,6 @@ fn open(dir: &Path) -> anyhow::Result<(Ctx, Arc<Providers>)> {
 }
 
 impl Host {
-    /// `claude` and `codex` run a command every machine has, natively.
     fn new(config: &str) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         std::fs::write(
@@ -115,7 +112,6 @@ async fn an_account_starts_from_its_base_and_adds_its_own() -> anyhow::Result<()
     assert_eq!(host.providers.base("work"), "claude");
     assert_eq!(host.providers.base("claude"), "claude");
 
-    // Codex reads no OPENAI_BASE_URL, so the endpoint goes in arguments, and the key does not.
     let gateway = host.providers.launch("gateway").await?;
     assert!(
         gateway
@@ -144,7 +140,6 @@ impl paseo_plugin::ProviderPlugin for Acme {
     }
 }
 
-/// A mistake in one account must not keep the daemon from starting.
 #[tokio::test]
 async fn an_account_that_cannot_be_used_is_listed_with_the_reason() -> anyhow::Result<()> {
     let host = Host::new(
@@ -164,7 +159,6 @@ async fn an_account_that_cannot_be_used_is_listed_with_the_reason() -> anyhow::R
         assert!(error.contains(expected), "{id}: {error}");
         assert!(message(host.providers.launch(id).await).contains(expected));
     }
-    // A plugin enabled later takes its id over an account's.
     assert_eq!(host.providers.base("acme"), "claude");
     host.providers.set_plugins(&[Arc::new(Acme)])?;
     assert_eq!(host.providers.base("acme"), "acme");
@@ -227,7 +221,6 @@ async fn an_account_made_in_the_app_survives_a_restart_and_leaves_nothing_when_r
     host.restart()?;
     assert!(!host.providers.exists("claude-work"));
 
-    // One made anew under the id starts clean.
     host.patch(json!({"providers": {"claude-work": {"extends": "claude", "name": "Again"}}}))
         .await?;
     assert!(host.providers.enabled("claude-work"));
@@ -274,7 +267,6 @@ async fn a_patch_that_cannot_apply_changes_nothing() -> anyhow::Result<()> {
         assert!(error.contains(expected), "{patch}: {error}");
         assert!(!host.providers.exists("fine"), "{patch}");
     }
-    // One in config.toml can still be edited.
     host.patch(json!({"providers": {"mine": {"name": "Renamed"}}}))
         .await?;
     assert_eq!(host.account("mine").await.unwrap().name, "Renamed");
@@ -326,7 +318,6 @@ async fn a_secret_reaches_the_launch_and_nothing_that_is_returned() -> anyhow::R
     Ok(())
 }
 
-/// An account that uses its base's folder has the same sessions, which must not be listed twice.
 #[tokio::test]
 async fn accounts_that_share_a_folder_share_its_sessions() -> anyhow::Result<()> {
     let host = Host::new(
@@ -344,7 +335,6 @@ async fn accounts_that_share_a_folder_share_its_sessions() -> anyhow::Result<()>
     Ok(())
 }
 
-/// TS "Provider lists follow your order, with duplicates after their original".
 #[tokio::test]
 async fn providers_are_listed_in_their_order_and_accounts_after_their_original()
 -> anyhow::Result<()> {
@@ -368,8 +358,6 @@ async fn providers_are_listed_in_their_order_and_accounts_after_their_original()
             "claude", "b-claude", "c-claude", "codex", "a-codex", "aider"
         ]
     );
-    // An account with its own place leaves its original. Its siblings stay.
-    // `Host::new` ends its own config inside codex's table.
     let placed = account("c-claude", "claude", "order = 1");
     assert_eq!(
         listed(format!("order = 0.5\n{custom}{accounts}{placed}")).await?,
@@ -377,7 +365,6 @@ async fn providers_are_listed_in_their_order_and_accounts_after_their_original()
             "codex", "a-codex", "c-claude", "claude", "b-claude", "aider"
         ]
     );
-    // One whose original is gone is still listed.
     assert_eq!(
         listed(account("lost", "nowhere", "")).await?,
         ["claude", "codex", "lost"]

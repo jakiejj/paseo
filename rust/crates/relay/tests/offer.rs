@@ -1,6 +1,3 @@
-//! `Offer` against `encodeConnectionOffer` in packages/protocol/src/connection-offer-wire.ts.
-//! The TS goldens were produced by running that module with node on this checkout.
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paseo_relay::offer::Offer;
@@ -8,12 +5,8 @@ use serde_json::Value;
 
 const PREFIX: &str = "paseo-rs://pair#offer=";
 
-/// `encodeConnectionOffer(buildConnectionOffer({serverId:"hst_abc",
-/// daemonPublicKeyB64:"AAECAw==", endpoint:"relay.paseo.sh:443", useTls:true,
-/// minimumSecurityMode:"protected", invite:"inv_1"}))`, as JSON text.
 const TS_OFFER_JSON_WITH_INVITE: &str = r#"{"v":2,"serverId":"hst_abc","daemonPublicKeyB64":"AAECAw==","relay":{"endpoint":"relay.paseo.sh:443","useTls":true},"minimumSecurityMode":"protected","invite":"inv_1"}"#;
 
-/// The same offer without an invite and with `useTls: false`.
 const TS_OFFER_JSON_NO_INVITE: &str = r#"{"v":2,"serverId":"hst_abc","daemonPublicKeyB64":"AAECAw==","relay":{"endpoint":"relay.paseo.sh:443","useTls":false},"minimumSecurityMode":"protected"}"#;
 
 fn payload_text(url: &str) -> String {
@@ -53,7 +46,6 @@ fn payload_matches_ts_encoding_apart_from_the_runtime_tag() {
         true,
         Some("inv_1"),
     );
-    // `runtime` is the last field, so removing it leaves the TS text byte for byte.
     let text = payload_text(&with_invite.to_url());
     assert_eq!(
         text.replace(r#","runtime":"rs""#, ""),
@@ -79,9 +71,6 @@ fn every_offer_is_protected_and_tagged_for_rs() {
 
 #[test]
 fn payload_passes_the_ts_offer_parser_rules() {
-    // parseConnectionOffer: v 2 or 3, a non-empty serverId and key, relay.endpoint
-    // a non-empty string, relay.useTls a boolean when present, minimumSecurityMode
-    // "protected" when present, invite non-empty when present.
     let offer = Offer::new(
         "hst_abc",
         "AAECAw==",

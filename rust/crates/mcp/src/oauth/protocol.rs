@@ -1,4 +1,3 @@
-//! Stateless dynamic registration and validation of OAuth authorization requests.
 use super::*;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -45,7 +44,6 @@ fn matches_redirect(registered: &str, presented: &Url) -> bool {
     let Some(mut uri) = redirect_uri(registered) else {
         return false;
     };
-    // RFC 8252 permits an ephemeral port on a loopback http callback.
     if uri.scheme() == "http" {
         let _ = uri.set_port(presented.port());
     }

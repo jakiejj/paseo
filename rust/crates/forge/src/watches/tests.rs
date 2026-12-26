@@ -1,7 +1,3 @@
-//! The watch service against a scripted forge, an in-memory store and a fake
-//! agent queue with `op` receipts, on paused time. Mirrors TS
-//! `change-request-watches/watches.test.ts`.
-
 use std::collections::HashSet;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -49,8 +45,6 @@ struct Msg {
     text: String,
 }
 
-/// The agents' queues. Receipts outlive the queued message (TS
-/// `MessageReceipts`, RS prompt ops).
 #[derive(Default)]
 struct FakeAgents {
     queued: StdMutex<Vec<Msg>>,
@@ -61,7 +55,6 @@ struct FakeAgents {
 }
 
 impl FakeAgents {
-    /// Take what is queued: the agents' turns ran.
     fn dispatch(&self) -> Vec<Msg> {
         std::mem::take(&mut *lock(&self.queued))
     }
@@ -197,7 +190,6 @@ impl H {
     async fn update(&self, url: &str, s: ChangeRequestSnapshot) {
         self.w.apply(url, None, s).await;
     }
-    /// A crash: the old service is gone without `close`, and its timers with it.
     fn crash(self) -> (Arc<FakeAgents>, Arc<MemStore>) {
         self.w.cancel.cancel();
         (self.agents, self.store)
@@ -206,7 +198,6 @@ impl H {
 
 async fn advance(d: Duration) {
     tokio::time::sleep(d).await;
-    // Let woken timers finish their handoff.
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -280,7 +271,6 @@ async fn a_terminal_digest_can_be_withdrawn_after_polling_stopped() -> anyhow::R
     assert!(!h.w.observing(URL).await);
     assert!(h.w.list().await.is_empty());
     advance(Duration::from_secs(32)).await;
-    // Queued while `first` was busy; withdrawn before its turn.
     let r = h.w.unsubscribe("first", URL).await?;
     assert!(r.removed);
     let turns = h.agents.dispatch();
@@ -361,7 +351,6 @@ async fn close_queues_buffered_digests_and_a_restart_neither_loses_nor_repeats_t
     assert_eq!(texts_for(&queued, "first").len(), 1);
     assert!(texts_for(&queued, "first")[0].contains("Checks passed on new-head."));
     assert!(texts_for(&queued, "second")[0].contains("Change request merged."));
-    // The open watch stays saved, without a digest; the merged one is gone.
     let saved = lock(&h.store.records).clone();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].group.url, URL);
@@ -432,7 +421,6 @@ async fn a_crash_mid_window_recovers_the_digests_once() -> anyhow::Result<()> {
     assert_eq!(saved[0].group.url, URL);
     assert_eq!(saved[0].pending_digest, None);
 
-    // A later restart does not repeat them.
     h.w.close().await;
     let h = harness(&agents, &store);
     h.w.start().await;
@@ -441,9 +429,6 @@ async fn a_crash_mid_window_recovers_the_digests_once() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "deduplicates a recovered digest when a crash happened after enqueue
-/// and before clearing disk" and "does not repeat a digest after restart when
-/// dispatch completed before clearing pendingDigest on disk".
 #[tokio::test(start_paused = true)]
 async fn a_digest_queued_before_a_crash_is_not_queued_again() -> anyhow::Result<()> {
     let h = fresh();
@@ -456,7 +441,6 @@ async fn a_digest_queued_before_a_crash_is_not_queued_again() -> anyhow::Result<
     advance(Duration::from_secs(32)).await;
     assert_eq!(h.agents.dispatch().len(), 1);
     let (agents, store) = h.crash();
-    // The write that cleared the digest was lost.
     *lock(&store.records) = before_handoff;
 
     let h = harness(&agents, &store);
@@ -573,8 +557,6 @@ async fn a_failed_recovered_digest_for_an_unknown_forge_is_retried() -> anyhow::
     Ok(())
 }
 
-/// TS 229e1bd7f: "wakes the owner once for an edited summary and preserves
-/// revisions across restart".
 #[tokio::test(start_paused = true)]
 async fn an_edited_comment_wakes_once_and_its_revision_survives_a_restart() -> anyhow::Result<()> {
     let comment = |at: &str| ChangeRequestSnapshot {
@@ -625,8 +607,6 @@ async fn an_edited_comment_wakes_once_and_its_revision_survives_a_restart() -> a
     Ok(())
 }
 
-/// TS c598ffd59, through the service: one wake for the failure, one when the
-/// rest settle, none for a repeat.
 #[tokio::test(start_paused = true)]
 async fn settling_with_failures_wakes_the_watcher_once() -> anyhow::Result<()> {
     let h = fresh();
@@ -680,7 +660,6 @@ async fn watches_recover_even_when_pruning_cannot_be_written() -> anyhow::Result
     h.w.start().await;
     assert_eq!(h.w.list().await, [("active".to_string(), URL.to_string())]);
     assert!(!h.w.unsubscribe("archived", URL).await?.removed);
-    // A write still fails, but the watch the agent already has answers.
     assert!(h.w.subscribe("active", URL).await?.subscribed);
     assert_eq!(*lock(&h.store.records), stored);
     Ok(())
@@ -729,7 +708,6 @@ async fn unknown_forges_are_kept_and_watches_are_saved_with_their_forge() -> any
         }
     );
     assert!(lock(&store.records).contains(&future));
-    // A forge's own approval line is sent as is.
     let note = format!("Merge request approved by @alice (1/1 approvals): {GITLAB}#note_77");
     h.update(
         GITLAB,
@@ -773,7 +751,6 @@ async fn archiving_an_agent_ends_its_watches_and_drops_its_updates() -> anyhow::
 async fn subscribe_refuses_unsupported_urls_and_a_closed_service() -> anyhow::Result<()> {
     let h = fresh();
     h.w.start().await;
-    // An unsupported URL is refused before any read.
     let bad = h.w.subscribe("a", "https://example.com/o/r/issues/1").await;
     assert_eq!(bad.err().map(|e| e.code), Some("bad_request".to_string()));
     let r = h.w.subscribe("a", &format!("{URL}/")).await?;

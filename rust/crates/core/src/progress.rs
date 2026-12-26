@@ -1,7 +1,3 @@
-//! Connection liveness measured in bytes rather than whole WebSocket
-//! messages, so a large message trickling over a slow link keeps both ends
-//! of the socket alive.
-
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -10,7 +6,6 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
-/// When a [`Tracked`] socket last showed the peer alive.
 #[derive(Clone)]
 pub(crate) struct Progress(Arc<Mutex<tokio::time::Instant>>);
 
@@ -25,7 +20,6 @@ impl Progress {
         *crate::lock(&self.0) = tokio::time::Instant::now();
     }
 
-    /// Resolves once nothing moved for `idle`.
     pub(crate) async fn stalled(&self, idle: Duration) {
         loop {
             let at = *crate::lock(&self.0) + idle;
@@ -37,10 +31,6 @@ impl Progress {
     }
 }
 
-/// A stream (TCP, or the local Unix socket) that records [`Progress`] on every byte read, and on a write
-/// that completes after the send buffer was full (the peer acked data).
-/// A write straight into a buffer with room proves nothing: our own pings to
-/// a dead peer land there for minutes.
 pub(crate) struct Tracked<S = TcpStream> {
     inner: S,
     progress: Progress,
@@ -107,8 +97,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tracked<S> {
 mod tests {
     use super::*;
 
-    /// Bytes trickling in slower than whole messages keep the socket live;
-    /// silence does not.
     #[tokio::test]
     async fn trickling_bytes_count_as_progress() -> anyhow::Result<()> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -142,8 +130,6 @@ mod tests {
         progress.stalled(idle).await;
         assert!(quiet.elapsed() >= Duration::from_millis(100));
 
-        // Writes the kernel buffers at once (pings to a dead peer) do not
-        // count.
         let quiet = tokio::time::Instant::now();
         let pings = async {
             loop {

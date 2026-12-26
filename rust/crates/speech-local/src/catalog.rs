@@ -1,7 +1,3 @@
-//! The local speech model catalog, a port of the TS `sherpa/model-catalog.ts`: the same model ids,
-//! release archives, checksums and sizes, and how sherpa-onnx loads each one.
-
-/// How sherpa-onnx loads a speech-to-text model; file names are relative to the model directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SttEngine {
     Transducer {
@@ -29,7 +25,6 @@ pub enum SttEngine {
     },
 }
 
-/// How sherpa-onnx loads a text-to-speech model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TtsEngine {
     Kokoro {
@@ -37,7 +32,6 @@ pub enum TtsEngine {
         voices: &'static str,
         tokens: &'static str,
         data_dir: &'static str,
-        /// Multi-language Kokoro models read pronunciations from these instead of espeak alone.
         lexicons: &'static [&'static str],
         dict_dir: Option<&'static str>,
         rule_fsts: &'static [&'static str],
@@ -61,7 +55,6 @@ pub enum Engine {
     Tts(TtsEngine),
 }
 
-/// Speech-to-text or text-to-speech, as the speech settings sites and the wire `kind` name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelKind {
     Stt,
@@ -81,19 +74,13 @@ impl ModelKind {
 pub struct ModelSpec {
     pub id: &'static str,
     pub label: &'static str,
-    /// One user-facing sentence shown before download.
     pub description: &'static str,
-    /// BCP 47 tags the model transcribes or speaks.
     pub languages: &'static [&'static str],
-    /// Exact size of the release archive; the downloader rejects any other size.
     pub download_size_bytes: u64,
     pub sha256: &'static str,
-    /// `asr-models` or `tts-models`: the sherpa-onnx release tag the archive is under.
     release: &'static str,
-    /// The archive name; it extracts to a directory of the same name.
     pub extracted_dir: &'static str,
     pub engine: Engine,
-    /// The model a site uses when the settings name none.
     pub is_default: bool,
 }
 
@@ -116,7 +103,6 @@ impl ModelSpec {
         format!("{}.tar.bz2", self.extracted_dir)
     }
 
-    /// Every file and directory that must exist for the model to count as installed.
     pub fn required_files(&self) -> Vec<&'static str> {
         match self.engine {
             Engine::Stt(SttEngine::Transducer {
@@ -200,13 +186,11 @@ const fn kokoro(model: &'static str) -> Engine {
     })
 }
 
-/// Parakeet TDT v3 transcribes these 25 European languages and detects which one is spoken.
 const PARAKEET_V3_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
 
-/// The 99 languages multilingual Whisper models transcribe.
 const WHISPER_LANGUAGES: &[&str] = &[
     "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
     "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
@@ -217,7 +201,6 @@ const WHISPER_LANGUAGES: &[&str] = &[
     "ha", "ba", "jv", "su",
 ];
 
-/// Whisper's languages and Cantonese.
 const WHISPER_TURBO_LANGUAGES: &[&str] = &[
     "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
     "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
@@ -228,7 +211,6 @@ const WHISPER_TURBO_LANGUAGES: &[&str] = &[
     "ha", "ba", "jv", "su", "yue",
 ];
 
-/// Dolphin's 40 Eastern languages; it also covers 22 Chinese dialects under `zh`.
 const DOLPHIN_LANGUAGES: &[&str] = &[
     "zh", "ja", "th", "ru", "ko", "id", "vi", "yue", "hi", "ur", "ms", "uz", "ar", "fa", "bn",
     "ta", "te", "ug", "gu", "my", "tl", "kk", "or", "ne", "mn", "km", "jv", "lo", "si", "fil",
@@ -508,18 +490,15 @@ pub const CATALOG: &[ModelSpec] = &[
     },
 ];
 
-/// A catalog model by id. Ids match case-insensitively after trimming, as the TS schema does.
 pub fn get(id: &str) -> Option<&'static ModelSpec> {
     let id = id.trim();
     CATALOG.iter().find(|m| m.id.eq_ignore_ascii_case(id))
 }
 
-/// A catalog model of `kind` by id.
 pub fn get_kind(id: &str, kind: ModelKind) -> Option<&'static ModelSpec> {
     get(id).filter(|m| m.kind() == kind)
 }
 
-/// The model a site uses when the settings name none.
 pub fn default_model(kind: ModelKind) -> &'static ModelSpec {
     CATALOG
         .iter()

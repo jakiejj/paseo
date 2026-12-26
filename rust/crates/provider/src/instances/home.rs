@@ -1,6 +1,3 @@
-//! Which directory an instance's CLI uses. A port of `internal/home.ts` and of the directory half
-//! of `index.ts`.
-
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -10,9 +7,7 @@ use super::{InstanceError, InstanceResult, js_trim};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectoryMode {
-    /// Paseo creates the directory and deletes it with the instance.
     Managed,
-    /// The user's own folder, which Paseo never creates, changes or deletes.
     Custom,
 }
 
@@ -22,7 +17,6 @@ pub struct ResolvedDirectory {
     pub path: String,
 }
 
-/// A saved directory choice (`DirectoryFieldValueSchema`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectoryChoice {
     Managed,
@@ -30,7 +24,6 @@ pub enum DirectoryChoice {
 }
 
 impl DirectoryChoice {
-    /// `None` when the value is not a directory choice.
     pub fn parse(value: &Value) -> Option<Self> {
         match value.get("mode")?.as_str()? {
             "managed" => Some(Self::Managed),
@@ -43,8 +36,6 @@ impl DirectoryChoice {
     }
 }
 
-/// Where a choice points: the managed path, or the user's folder as an absolute path with `~`
-/// expanded.
 pub fn resolve_choice(choice: DirectoryChoice, managed: &str) -> ResolvedDirectory {
     match choice {
         DirectoryChoice::Managed => ResolvedDirectory {
@@ -60,8 +51,6 @@ pub fn resolve_choice(choice: DirectoryChoice, managed: &str) -> ResolvedDirecto
     }
 }
 
-/// `path.resolve`: absolute under the working directory, with `.` and `..` folded without looking
-/// at the disk.
 fn absolute(path: &Path) -> PathBuf {
     let joined = std::env::current_dir().unwrap_or_default().join(path);
     let mut out = PathBuf::new();
@@ -77,14 +66,12 @@ fn absolute(path: &Path) -> PathBuf {
     out
 }
 
-/// The home an instance selects: its directory setting, unless its own `env` names another.
 pub struct SelectedHome {
     variable: String,
     configured: Option<String>,
     directory: Option<ResolvedDirectory>,
 }
 
-/// `selectInstanceHome`.
 pub fn select_home(
     env: &BTreeMap<String, String>,
     variable: &str,
@@ -108,13 +95,10 @@ impl SelectedHome {
         }
     }
 
-    /// The effective path, also when launching is blocked for repair: session discovery needs it.
     pub fn path(&self) -> Option<String> {
         self.selected().map(|d| d.path)
     }
 
-    /// The home a launch is isolated in, or `None` without a directory selection: the CLI then
-    /// inherits the user's environment unchanged.
     pub fn for_launch(&self, id: &str) -> InstanceResult<Option<ResolvedDirectory>> {
         if self.directory.is_none() {
             return Ok(None);

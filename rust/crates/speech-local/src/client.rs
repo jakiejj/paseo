@@ -1,11 +1,3 @@
-//! The daemon's side of the speech worker (the TS `worker-client.ts`): starts the worker on first
-//! use, sends requests, and matches responses by id. When the worker exits, its pending requests
-//! fail and the next request starts a new one, so a crash in native speech code costs one
-//! request, not the daemon.
-//!
-//! One writer task owns the worker's stdin. Callers hand it whole lines, so a request is written
-//! even while its caller is not being polled, and a dropped caller never leaves half a line.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -19,17 +11,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::protocol::{Op, Request, Response};
 
-/// How to start the worker: a program and its arguments.
 #[derive(Debug, Clone)]
 pub struct WorkerCommand {
     pub program: PathBuf,
-    /// A successful daemon upgrade moves the running binary here.
     pub installed: Option<PathBuf>,
     pub args: Vec<OsString>,
 }
 
 impl WorkerCommand {
-    /// `$PASEO_SPEECH_WORKER` when set, else this executable's `speech-worker` subcommand.
     pub fn from_env() -> Option<Self> {
         Self::for_daemon(None)
     }
@@ -56,7 +45,6 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Value, 
 struct Running {
     lines: mpsc::UnboundedSender<String>,
     pending: Pending,
-    /// Set when the reader saw the worker's stdout close.
     gone: Arc<std::sync::atomic::AtomicBool>,
     _child: Child,
 }
@@ -90,8 +78,6 @@ impl WorkerClient {
                 .kill_on_drop(true)
                 .spawn()
         };
-        // Prefer the candidate during trial. Retry at the install path only
-        // after the move, including a move racing the first spawn.
         let mut program = &self.command.program;
         let mut child = start(program)
             .or_else(|e| {
@@ -115,7 +101,6 @@ impl WorkerClient {
         tokio::spawn(async move {
             while let Some(line) = queue.recv().await {
                 if let Err(e) = stdin.write_all(line.as_bytes()).await {
-                    // The reader sees the worker's stdout close and fails what is pending.
                     tracing::warn!("speech worker stdin closed: {e}");
                     return;
                 }
@@ -158,7 +143,6 @@ impl WorkerClient {
         })
     }
 
-    /// Send one request and wait for its answer.
     pub async fn call(&self, op: Op) -> anyhow::Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::to_string(&Request { id, op })?;
@@ -190,7 +174,6 @@ impl WorkerClient {
         }
     }
 
-    /// Stop the worker; the next request starts a new one.
     pub fn shutdown(&self) {
         lock(&self.running).take();
     }

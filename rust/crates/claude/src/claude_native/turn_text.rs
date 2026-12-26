@@ -1,7 +1,3 @@
-//! The pure helpers of `ClaudeAgentSession` (claude/agent.ts) that turns need: what counts as a
-//! slash command, an abort or a missing conversation, and how a failed
-//! turn reads.
-
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -9,7 +5,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 pub const REWIND_COMMAND: &str = "rewind";
-/// `CLAUDE_ROOT_ONLY_COMMANDS` (agent.ts).
 const ROOT_ONLY_COMMANDS: [&str; 10] = [
     "clear",
     "compact",
@@ -23,7 +18,6 @@ const ROOT_ONLY_COMMANDS: [&str; 10] = [
     "usage",
 ];
 
-/// JavaScript's whitespace: `\s` and what `trim` strips.
 fn is_js_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
@@ -32,7 +26,6 @@ fn trim(s: &str) -> &str {
     s.trim_matches(is_js_space)
 }
 
-/// A JavaScript pattern. `\s` becomes JavaScript's whitespace and `.` its non-terminators.
 fn js(pattern: &str) -> Regex {
     let pattern = pattern
         .replace(r"\s", r"[\s\x{FEFF}--\x{85}]")
@@ -46,7 +39,6 @@ static MISSING_CONVERSATION_ERROR: LazyLock<Regex> =
     LazyLock::new(|| js(r"^No conversation found with session ID:\s*(<any>+)$"));
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| js(r"(?-u:\b)(?i-u:code)\s+([0-9]+)(?-u:\b)"));
 
-/// `SlashCommandInvocation` (agent.ts).
 #[derive(Debug, PartialEq)]
 pub struct SlashCommand {
     pub name: String,
@@ -54,7 +46,6 @@ pub struct SlashCommand {
     pub raw: String,
 }
 
-/// Port of `parseSlashCommandInput` (agent.ts).
 pub fn slash_command(text: &str) -> Option<SlashCommand> {
     let raw = trim(text);
     let body = raw.strip_prefix('/').filter(|b| !b.is_empty())?;
@@ -72,7 +63,6 @@ pub fn slash_command(text: &str) -> Option<SlashCommand> {
     })
 }
 
-/// Port of `classifyClaudeSlashCommand` (agent.ts).
 pub fn command_kind(name: &str) -> &'static str {
     if ROOT_ONLY_COMMANDS.contains(&name) {
         "command"
@@ -81,11 +71,8 @@ pub fn command_kind(name: &str) -> &'static str {
     }
 }
 
-/// `ClaudeAgentSession.listCommands` (agent.ts): the names to publish, in order. `rewind` is
-/// Paseo's own and always there.
 pub fn command_names(names: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    // Claude Code keeps `__` commands for the sessions its own server launches.
     let mut out: Vec<String> = names
         .iter()
         .filter(|n| !n.starts_with("__") && seen.insert(n.as_str()))
@@ -98,12 +85,9 @@ pub fn command_names(names: &[String]) -> Vec<String> {
     out
 }
 
-/// `a.localeCompare(b)` in English for ASCII: letters ignore case until everything else ties.
-/// Other characters sort after it, by code point.
 fn locale_compare(a: &str, b: &str) -> Ordering {
     const ORDER: &str =
         "\t\n\u{b}\u{c}\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz";
-    // ICU ignores control characters.
     let key = |s: &str| -> Vec<(u32, bool)> {
         s.chars()
             .filter_map(|c| {
@@ -124,7 +108,6 @@ fn locale_compare(a: &str, b: &str) -> Ordering {
         .then_with(|| case(&a).cmp(&case(&b)))
 }
 
-/// Port of `readMissingResumedConversationLine` (agent.ts).
 fn missing_conversation_line(text: &str, session_id: &str) -> Option<String> {
     if session_id.is_empty() {
         return None;
@@ -133,8 +116,6 @@ fn missing_conversation_line(text: &str, session_id: &str) -> Option<String> {
     (trim(found.get(2)?.as_str()) == session_id).then(|| trim(&found[1]).to_string())
 }
 
-/// Port of `readMissingResumedConversationError` (agent.ts), for the `errors` of an
-/// `error_during_execution` result.
 pub fn missing_conversation_error(errors: &[String], session_id: &str) -> Option<String> {
     errors
         .iter()
@@ -145,16 +126,13 @@ pub fn missing_conversation_error(errors: &[String], session_id: &str) -> Option
         .map(|e| trim(e).to_string())
 }
 
-/// The `turn_failed` event (agent.ts) as far as the worker passes it on.
 #[derive(Debug, PartialEq)]
 pub struct TurnFailure {
     pub error: String,
     pub code: Option<String>,
-    /// The stderr that named the missing conversation is spent.
     pub missing_session: bool,
 }
 
-/// Port of `buildTurnFailedEvent` and `formatTurnFailedContent` (agent.ts).
 pub fn turn_failure(
     message: &str,
     recent_stderr: &str,
@@ -185,14 +163,11 @@ pub fn turn_failure(
     }
 }
 
-/// One block of a prompt, as `toSdkUserMessage` sorts it.
 pub enum Block<'a> {
     Text(&'a str),
     Image { mime_type: &'a str },
 }
 
-/// The block order of `toSdkUserMessage` (agent.ts): Claude Code expands a slash command only as
-/// the message's last block. An image Claude does not take is left out.
 pub fn content_order(blocks: &[Block<'_>]) -> Vec<usize> {
     let mut content = vec![];
     let mut typed = None;
@@ -216,9 +191,6 @@ pub fn content_order(blocks: &[Block<'_>]) -> Vec<usize> {
     content
 }
 
-/// Port of the Claude Agent SDK's `getProcessExitError`. None for a clean exit. It quotes no
-/// stderr: agent.ts starts the process itself (`spawnClaudeCodeProcess` in query.ts), and the
-/// SDK reads the stderr of its own processes only.
 pub fn process_exit_error(code: Option<i64>, signal: Option<&str>) -> Option<String> {
     match (code, signal) {
         (Some(code), _) if code != 0 => {
@@ -281,7 +253,6 @@ mod tests {
         );
     }
 
-    // agent.runtime-exit.test.ts and agent.error-result.test.ts.
     #[test]
     fn a_failed_turn_names_a_missing_conversation_and_the_exit_code() {
         let line = "No conversation found with session ID: s1";

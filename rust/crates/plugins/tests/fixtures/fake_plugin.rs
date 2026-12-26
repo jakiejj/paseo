@@ -1,15 +1,3 @@
-//! A scripted external plugin for tests, built on `paseo_plugin::serve`.
-//!
-//! One usage source `fake-usage` with accounts from `FAKE_ACCOUNTS` (comma-separated keys,
-//! default `a`). Behaviour by env:
-//! - `FAKE_INIT_SLEEP_MS`: sleep before serving (an `initialize` timeout).
-//! - `FAKE_FETCH_SLEEP_MS`: each fetch sleeps this long.
-//! - `FAKE_CRASH_FILE`: when this file exists, a fetch exits the process (code 3), deleting the file
-//!   first so the restarted process works.
-//! - `FAKE_COUNT_FILE`: each fetch appends a line here.
-//!
-//! It writes `fake plugin started pid=<pid>` to stderr on start and `fetch <key>` per fetch.
-
 use std::sync::Arc;
 use std::time::Duration;
 

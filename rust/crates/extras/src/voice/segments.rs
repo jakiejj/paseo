@@ -1,10 +1,5 @@
-//! Text to speech segments (`splitTextForTts` in `agent/tts-manager.ts`): sentences, then clauses,
-//! then words, each segment at most [`MAX_SEGMENT_CHARS`] characters.
-
 pub const MAX_SEGMENT_CHARS: usize = 260;
 
-/// Split after each character in `ends` that is followed by whitespace, like the TS
-/// `split(/(?<=[.!?])\s+/)`.
 fn split_after(text: &str, ends: &[char]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -28,7 +23,6 @@ fn len(s: &str) -> usize {
     s.chars().count()
 }
 
-/// The byte index of the `n`th character, or the end.
 fn char_index(s: &str, n: usize) -> usize {
     s.char_indices().nth(n).map_or(s.len(), |(i, _)| i)
 }
@@ -80,7 +74,6 @@ fn split_oversized(fragment: &str, max: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut remaining = trimmed.to_string();
     while len(&remaining) > max {
-        // The last space at or before `max` characters, unless it leaves under half a segment.
         let limit = char_index(&remaining, max + 1);
         let space = remaining[..limit.min(remaining.len())].rfind(' ');
         let cut = match space {
@@ -96,7 +89,6 @@ fn split_oversized(fragment: &str, max: usize) -> Vec<String> {
     parts
 }
 
-/// Segments to synthesize, in order. Errors on empty text.
 pub fn split(text: &str) -> Result<Vec<String>, &'static str> {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {

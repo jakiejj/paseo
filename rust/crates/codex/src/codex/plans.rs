@@ -1,5 +1,3 @@
-//! A Plan-mode answer proposes work. Only an explicit Implement response
-//! starts a new, ordinary prompt. In code mode a plan update is a todo list.
 use serde_json::{Value, json};
 
 use super::St;

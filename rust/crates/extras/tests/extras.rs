@@ -1,5 +1,3 @@
-//! Drives the extras methods on a real Ctx against mock Groq and ntfy servers.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +21,6 @@ struct Hit {
 
 type Hits = Arc<Mutex<Vec<Hit>>>;
 
-/// One mock for every upstream: answers by path and records each request.
 async fn mock() -> anyhow::Result<(String, Hits)> {
     let hits: Hits = Arc::default();
     let h = hits.clone();
@@ -52,7 +49,6 @@ fn hits_of(h: &Hits) -> Vec<Hit> {
     paseo_core::lock(h).clone()
 }
 
-/// Polls until `done` holds for the requests so far (5s budget).
 async fn wait_until(h: &Hits, done: impl Fn(&[Hit]) -> bool) -> anyhow::Result<Vec<Hit>> {
     for _ in 0..100 {
         let v = hits_of(h);
@@ -68,9 +64,6 @@ async fn wait_hits(h: &Hits, n: usize) -> anyhow::Result<Vec<Hit>> {
     wait_until(h, |v| v.len() >= n).await
 }
 
-/// Waits for the post of a sentinel emitted after the events under test,
-/// and for `n` posts in all. The notifier filters events in order, so by then
-/// every earlier event was already dropped or posted.
 async fn wait_sentinel(h: &Hits, n: usize) -> anyhow::Result<Vec<Hit>> {
     wait_until(h, |v| {
         v.len() >= n
@@ -86,7 +79,6 @@ fn click_of(h: &Hit) -> Option<&str> {
     h.headers.get("click").and_then(|v| v.to_str().ok())
 }
 
-/// The post whose `Click` link opens `agent_id`.
 fn find_agent<'a>(hits: &'a [Hit], agent_id: &str) -> anyhow::Result<&'a Hit> {
     let suffix = format!("/agent/{agent_id}");
     hits.iter()
@@ -94,8 +86,6 @@ fn find_agent<'a>(hits: &'a [Hit], agent_id: &str) -> anyhow::Result<&'a Hit> {
         .ok_or_else(|| anyhow::anyhow!("no post for {agent_id}"))
 }
 
-/// What the agents crate does when a turn ends: the event, then the
-/// attention item the push waits for.
 async fn emit_finished(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Result<()> {
     paseo_core::agent_api::record(
         ctx,
@@ -109,8 +99,6 @@ async fn emit_finished(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Result
     Ok(())
 }
 
-/// What the agents crate does when an adapter asks for permission: the
-/// attention item, then the event. `title` is the tool call.
 async fn emit_permission(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Result<()> {
     paseo_core::attention::raise(
         ctx,
@@ -130,7 +118,6 @@ async fn emit_permission(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Resu
     Ok(())
 }
 
-/// A daemon with extras installed; `extra` registers test-only methods/topics.
 async fn daemon(
     toml: &str,
     extra: impl FnOnce(&mut paseo_core::Registry),
@@ -204,7 +191,6 @@ async fn dictation_over_websocket() -> anyhow::Result<()> {
     assert!(body.contains("whisper-large-v3-turbo"));
     assert!(body.contains("name=\"response_format\"\r\n\r\njson"));
 
-    // Cancel drops the session.
     let s = client.call("dictation.start", Value::Null, None).await?;
     client
         .call("dictation.cancel", json!({"session": s["session"]}), None)
@@ -227,7 +213,6 @@ async fn dictation_without_key_or_connection() -> anyhow::Result<()> {
         .await
         .err();
     assert_eq!(err.map(|e| e.code), Some("bad_request".into()));
-    // No key and no cluster: the forwarded path reports unavailable.
     let err = ctx
         .call_local(
             Caller::Internal,
@@ -354,7 +339,6 @@ async fn llm_generate_json() -> anyhow::Result<()> {
     assert_eq!(req["response_format"]["json_schema"]["schema"], schema);
     assert_eq!(req["messages"][1]["content"], "fix the login bug");
 
-    // Internal only.
     let err = ctx
         .call_local(client(), "llm.generate", params, None, None)
         .await
@@ -363,8 +347,6 @@ async fn llm_generate_json() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `[llm] base_url`: any OpenAI-compatible server (V3 W7). It needs no key, and
-/// a stored Groq key is never sent to it.
 #[tokio::test]
 async fn llm_base_url_is_any_openai_compatible_server() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
@@ -398,7 +380,6 @@ async fn llm_base_url_is_any_openai_compatible_server() -> anyhow::Result<()> {
     let req: Value = serde_json::from_slice(&hit.body)?;
     assert_eq!(req["model"], "llama3.2");
 
-    // With its own key, that key goes on the wire.
     let cfg = format!(
         "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\nbase_url = \"{url}/v1\"\nmodel = \"m\"\napi_key = \"sk_own\"\n"
     );
@@ -416,7 +397,6 @@ async fn llm_base_url_is_any_openai_compatible_server() -> anyhow::Result<()> {
         Some("Bearer sk_own")
     );
 
-    // A base_url without a model fails init.
     let cfg = format!("[llm]\nbase_url = \"{url}/v1\"\n");
     assert!(daemon(&cfg, |_| {}).await.is_err());
     Ok(())
@@ -426,14 +406,12 @@ async fn llm_base_url_is_any_openai_compatible_server() -> anyhow::Result<()> {
 async fn llm_absent_without_key() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |_| {}).await?;
     assert!(!ctx.registry().capabilities.iter().any(|c| c == "llm"));
-    // The service forwards to a cluster host with a key; with no cluster there is none.
     let svc = ctx
         .services
         .get::<dyn paseo_core::services::LlmService>()
         .ok_or_else(|| anyhow::anyhow!("no LlmService"))?;
     let err = svc.generate_json("x", "y", json!({})).await.err();
     assert_eq!(err.map(|e| e.code), Some("unavailable".into()));
-    // The method never forwards.
     let params = json!({"instructions": "x", "input": "y", "schema": {}});
     let err = ctx
         .call_local(Caller::Internal, "llm.generate", params, None, None)
@@ -474,7 +452,6 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, mut p: Value| {
             let sent = sent.clone();
             async move {
-                // The origin the user message would record.
                 p["origin"] = json!(paseo_core::origin::current());
                 sent.send(p).map_err(paseo_core::internal)?;
                 Ok(json!({"prompt": "prm_1"}))
@@ -534,7 +511,6 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     );
     assert_eq!(first["id"], "agt_1");
     assert_eq!(second["id"], "agt_1");
-    // Each firing records its schedule (a heartbeat is one) as the message's origin.
     let mut origins = [&first["origin"], &second["origin"]].map(|o| o["source_id"].clone());
     origins.sort_by_key(|o| o.to_string());
     let mut ids = [&heartbeat["id"], &schedule["id"]].map(Clone::clone);
@@ -565,7 +541,6 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     assert_eq!(schedules.as_array().map(Vec::len), Some(1));
     assert_eq!(schedules[0]["runs"], 1);
     assert_eq!(schedules[0]["next_at"], Value::Null);
-    // A completed schedule cannot be paused or resumed, as on TS.
     for paused in [true, false] {
         let err = call(
             client(),
@@ -581,9 +556,6 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     Ok(())
 }
 
-/// As TS's background work summary `heartbeatCount`: the `heartbeats` topic counts each agent's
-/// active schedules that prompt it (heartbeats and agent-target schedules). A paused, deleted or
-/// completed one leaves the count, and a workspace-target schedule never adds to it.
 #[tokio::test]
 async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
@@ -648,7 +620,6 @@ async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Resu
         next().await?,
         json!({"op": "upsert", "item": {"id": "agt_1", "count": 2}})
     );
-    // A schedule that starts a new agent in a workspace is not a heartbeat.
     call(
         client(),
         "schedule.create",
@@ -689,7 +660,6 @@ async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Resu
     call(client(), "schedule.delete", json!({"id": schedule["id"]})).await?;
     assert_eq!(next().await?, json!({"op": "remove", "id": "agt_1"}));
 
-    // A schedule that completes (its last run claimed) leaves the count.
     call(
         client(),
         "schedule.create",
@@ -706,9 +676,6 @@ async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Resu
     Ok(())
 }
 
-/// Agents reach schedules over MCP as on TS: only schedules that start a new
-/// agent in a workspace (heartbeats and agent-target schedules stay hidden).
-/// Any agent reads them; changing one needs its workspace in the agent's scope.
 #[tokio::test]
 async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
@@ -757,8 +724,6 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
         def("Own", in_wks("wks_1")),
     )
     .await?;
-    // Without a provider, an agent's schedule uses the agent's own provider, as on
-    // TS's agent scope; a client must name one.
     let no_provider = json!({"kind": "workspace", "workspace_id": "wks_1"});
     let defaulted = call(
         agent.clone(),
@@ -819,7 +784,6 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
         }
     }
 
-    // Out of scope: readable, not changeable.
     let err = call(
         agent.clone(),
         "schedule.pause",
@@ -833,7 +797,6 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
         .expect_err("another workspace");
     assert_eq!(err.code, "forbidden");
 
-    // In scope: pause, resume (the same method), update and delete.
     call(
         agent.clone(),
         "schedule.pause",
@@ -858,7 +821,6 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
     assert_eq!(renamed["definition"]["name"], "Own nightly");
     call(agent.clone(), "schedule.delete", json!({"id": own["id"]})).await?;
 
-    // A client still sees everything.
     let all = call(client(), "schedule.list", json!({})).await?;
     assert_eq!(all["schedules"].as_array().map(Vec::len), Some(3));
     ctx.cancel.cancel();
@@ -875,8 +837,6 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
         .await?;
     assert!(ctx.is_watched("agt_w"));
 
-    // Off until the user opts in with notify.test. notify.test awaits I/O
-    // before opting in, which lets the notifier drop `early` first.
     emit_finished(&ctx, "agt_early", "early").await?;
     paseo_core::agent_api::settled(&ctx, "notify").await?;
     let r = ctx
@@ -886,8 +846,6 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     assert_eq!(r["enabled"], true);
     assert_eq!(r["subscribe_url"], format!("{url}/t1"));
 
-    // The app clears the attention of the agent the user is looking at;
-    // being subscribed (watched) alone does not stop the push.
     emit_finished(&ctx, "agt_w", "watched").await?;
     paseo_core::attention::clear(
         &ctx,
@@ -900,10 +858,7 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     emit_finished(&ctx, "agt_u", "fix login").await?;
     ctx.events
         .emit("agent.status", json!({"agent_id": "agt_u"}));
-    // A permission event's title is the tool call: it must never be posted.
     emit_permission(&ctx, "agt_p", "cat /home/secret.txt").await?;
-    // A pending permission is pushed even while the agent is watched (a
-    // stale subscription says nothing), unless it is answered in the grace.
     emit_permission(&ctx, "agt_w", "ls").await?;
     emit_permission(&ctx, "agt_q", "ls").await?;
     paseo_core::attention::clear(
@@ -915,7 +870,6 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     .await?;
     emit_finished(&ctx, "agt_s", "sentinel").await?;
     let got = wait_sentinel(&hits, 5).await?;
-    // The test notification, `fix login`, two permissions and the sentinel.
     assert_eq!(
         got.len(),
         5,
@@ -934,7 +888,6 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     );
     let hit = find_agent(&got, "agt_u")?;
     assert_eq!(hit.path, "/t1");
-    // No agent record or workspace service here: the generic provider label.
     assert_eq!(&hit.body[..], b"Agent finished");
     let header = |k: &str| {
         hit.headers
@@ -951,7 +904,6 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A finished command and one waiting on input get different titles.
 #[tokio::test]
 async fn terminal_titles_tell_finished_from_needs_input() -> anyhow::Result<()> {
     use paseo_core::protocol::types::{AttentionKind, AttentionReason};
@@ -988,8 +940,6 @@ async fn terminal_titles_tell_finished_from_needs_input() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// A terminal keeps one attention item while unread and reuses it when the
-/// reason changes: a new reason is a new push, the same reason again is not.
 #[tokio::test]
 async fn terminal_reason_change_notifies_again() -> anyhow::Result<()> {
     use paseo_core::protocol::types::{AttentionKind, AttentionReason};
@@ -1029,7 +979,6 @@ async fn terminal_reason_change_notifies_again() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A topic that sets `watch = id`, standing in for `terminal.output` / `agent.timeline`.
 fn watch_topic(reg: &mut paseo_core::Registry) {
     reg.topic::<WatchParams, _, _>("test.watch", MethodOpts::client("test"), |req| async move {
         let p: WatchParams = serde_json::from_value(req.params)
@@ -1054,7 +1003,6 @@ async fn terminal_waiting_notifies_with_a_workspace_link() -> anyhow::Result<()>
         .subscribe_local(client(), "test.watch", json!({"id": "trm_w"}), None)
         .await?;
 
-    // Watched: nothing. Unwatched: one, then a re-raise inside the window is dropped.
     paseo_core::attention::raise(&ctx, AttentionKind::TerminalWaiting, "trm_w", "wks_1", "w")
         .await?;
     paseo_core::attention::raise(
@@ -1073,7 +1021,6 @@ async fn terminal_waiting_notifies_with_a_workspace_link() -> anyhow::Result<()>
         "dev",
     )
     .await?;
-    // Other attention kinds come through their agent events, not this path.
     paseo_core::attention::raise(&ctx, AttentionKind::AgentFinished, "agt_9", "wks_1", "a").await?;
     paseo_core::attention::raise(
         &ctx,
@@ -1089,7 +1036,6 @@ async fn terminal_waiting_notifies_with_a_workspace_link() -> anyhow::Result<()>
         .iter()
         .find(|h| click_of(h).is_some_and(|c| c.ends_with("terminal%3Atrm_1")))
         .ok_or_else(|| anyhow::anyhow!("no post for trm_1: {got:?}"))?;
-    // No terminal or workspace service here: the generic label, never the title.
     assert_eq!(&hit.body[..], b"Terminal");
     assert_eq!(hit.path, "/t1");
     let header = |k: &str| {
@@ -1122,7 +1068,6 @@ async fn notify_config_set_turns_on_and_persists() -> anyhow::Result<()> {
     assert_eq!(r["server"], "http://127.0.0.1:9");
     assert_eq!(r["subscribe_url"], "http://127.0.0.1:9/t1");
 
-    // Bad input changes nothing.
     for bad in [
         json!({"enabled": true, "topic": "has space"}),
         json!({"enabled": true, "server": "ntfy.sh"}),
@@ -1159,12 +1104,10 @@ async fn notify_config_set_turns_on_and_persists() -> anyhow::Result<()> {
         format!("ntfy://{host}/mine_2?display=Paseo&secure=false")
     );
 
-    // On without notify.test, posting to the new topic on the new server.
     emit_finished(&ctx, "agt_u", "x").await?;
     assert_eq!(wait_hits(&hits, 1).await?[0].path, "/mine_2");
     ctx.cancel.cancel();
 
-    // Survives a restart; "" clears an override, absent leaves it.
     let ctx2 = {
         let db = ctx.db.clone();
         let ctx2 = Ctx::with_db(Config::load(dir.path())?, db)?;
@@ -1202,14 +1145,12 @@ async fn notifications_forced_off_by_config() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
     let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = false\n");
     let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
-    // notify.test posts over HTTP, which lets the notifier drop `x` first.
     emit_finished(&ctx, "agt_u", "x").await?;
     paseo_core::agent_api::settled(&ctx, "notify").await?;
     let r = ctx
         .call_local(client(), "notify.test", Value::Null, None, None)
         .await?;
     assert_eq!(r["enabled"], false);
-    // On through notify.config.set, then a sentinel proves `x` was dropped.
     ctx.call_local(
         client(),
         "notify.config.set",
@@ -1245,12 +1186,10 @@ async fn dictation_connection_drop_is_an_error() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no channel"))?;
     ws.upload(channel, Bytes::from_static(b"OggS-half"), false)
         .await?;
-    // A later call on the same connection proves the frame was read.
     ws.call("host.info", Value::Null, None).await?;
     ws.close();
     ws.closed().await;
 
-    // The app reconnects and finishes on a new connection: an error, not half a clip.
     let err = ctx
         .call_local(
             client(),
@@ -1271,10 +1210,8 @@ async fn dictation_connection_drop_is_an_error() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn dictation_capability_follows_the_cluster() -> anyhow::Result<()> {
-    // No key and no cluster: not advertised.
     let (_dir, ctx) = daemon(NO_KEYS, |_| {}).await?;
     assert!(!ctx.capabilities().await.iter().any(|c| c == "dictation"));
-    // No key but a host to forward to: advertised (spec 7.1).
     let cfg = "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\nvia_host = \"hst_b\"\n";
     let (_dir2, ctx2) = daemon(cfg, |_| {}).await?;
     assert!(
@@ -1288,7 +1225,6 @@ async fn dictation_capability_follows_the_cluster() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Routes calls for `hst_peer` straight into a second daemon.
 struct PeerRouter(Ctx);
 
 #[async_trait::async_trait]
@@ -1359,9 +1295,6 @@ async fn notify_config_set_reaches_cluster_peers() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The two peer-only methods: `notify.config.apply` and `notify.opt_in` act on
-/// this host alone (no fan-out back into the cluster), refuse clients, and
-/// what they store survives a restart.
 #[tokio::test]
 async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     let cfg = format!("{NO_KEYS}[notify]\nserver = \"http://127.0.0.1:9/\"\ntopic = \"t1\"\n");
@@ -1415,13 +1348,11 @@ async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     let p = get(&peer).await?;
     assert_eq!(p["enabled"], false, "apply does not fan out");
 
-    // opt_in turns a host on that has no settings of its own, and only that host.
     assert_eq!(get(&peer).await?["enabled"], false);
     peer.call_local(Caller::Internal, "notify.opt_in", json!({}), None, None)
         .await?;
     assert_eq!(get(&peer).await?["enabled"], true);
 
-    // Both survive a restart on the same database.
     let reopen = |c: &Ctx, dir: &std::path::Path| -> anyhow::Result<Ctx> {
         let c2 = Ctx::with_db(Config::load(dir)?, c.db.clone())?;
         paseo_core::secrets::use_sqlite(&c2);
@@ -1473,7 +1404,6 @@ async fn concurrent_notify_config_sets_keep_both_changes() -> anyhow::Result<()>
     Ok(())
 }
 
-/// A real cluster host (paseo-cluster) with extras, listening on a random port.
 struct ClusterHost {
     _dir: tempfile::TempDir,
     ctx: Ctx,
@@ -1517,7 +1447,6 @@ async fn call(h: &ClusterHost, method: &str, params: Value) -> anyhow::Result<Va
         .await?)
 }
 
-/// `a` creates a cluster, `b` joins it, and both see each other reachable.
 async fn two_host_cluster(toml: &str) -> anyhow::Result<(ClusterHost, ClusterHost)> {
     let (a, b) = (
         cluster_host("alpha", toml).await?,
@@ -1551,9 +1480,6 @@ async fn two_host_cluster(toml: &str) -> anyhow::Result<(ClusterHost, ClusterHos
     anyhow::bail!("cluster never became reachable")
 }
 
-/// Spec 5.5: `notify.test` on one host opts every cluster host in, and the
-/// peers then post their attention to the cluster topic this host's phone
-/// follows. Before the opt-in the peer posts nothing.
 #[tokio::test]
 async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
@@ -1572,8 +1498,6 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
         );
     }
 
-    // Off on the peer until the opt-in: `early` is dropped (the sentinel
-    // after the opt-in proves the notifier already handled it).
     emit_finished(&b.ctx, "agt_early", "early").await?;
     paseo_core::agent_api::settled(&b.ctx, "notify").await?;
     let r = call(&a, "notify.test", Value::Null).await?;
@@ -1581,7 +1505,6 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     assert_eq!(r["enabled"], true);
     assert_eq!(r["subscribe_url"], format!("{url}/{topic}"));
 
-    // The peer is on now, and says so, without any config of its own.
     let p = call(&b, "notify.config.get", json!({})).await?;
     assert_eq!(p["enabled"], true);
     assert_eq!(p["subscribe_url"], r["subscribe_url"]);
@@ -1605,10 +1528,6 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whoever knows the ntfy topic reads every notification and can post fake
-/// ones: reading it takes `workspace.read`, and revoking an account that
-/// could read it moves the host to a new topic, after one last notice on the
-/// old one.
 #[tokio::test]
 async fn revoking_a_reader_rotates_the_ntfy_topic() -> anyhow::Result<()> {
     use paseo_core::permissions::{PermissionSet, preset};
@@ -1649,7 +1568,6 @@ async fn revoking_a_reader_rotates_the_ntfy_topic() -> anyhow::Result<()> {
         }
     };
     let known = topic(as_account(&viewer, viewer_grants)).await?;
-    // Revoking an account that could not read it changes nothing.
     ctx.auth.revoke_account(&status).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(topic(client()).await?, known);
@@ -1677,11 +1595,8 @@ async fn revoking_a_reader_rotates_the_ntfy_topic() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Spec 5.5: the subscribe URL the app turns into a QR code (`url`) and the
-/// ntfy app deep link, for the default https server and per cluster host.
 #[tokio::test]
 async fn notify_subscribe_url_is_the_topic_the_hosts_post_to() -> anyhow::Result<()> {
-    // Default server: nothing is posted, so ntfy.sh is never contacted.
     let cfg = format!("{NO_KEYS}[notify]\ntopic = \"t_qr\"\n");
     let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
     let s = ctx
@@ -1696,14 +1611,12 @@ async fn notify_subscribe_url_is_the_topic_the_hosts_post_to() -> anyhow::Result
             "server": "https://ntfy.sh",
         })
     );
-    // Same URL as notify.config.get shows.
     let c = ctx
         .call_local(client(), "notify.config.get", json!({}), None, None)
         .await?;
     assert_eq!(c["subscribe_url"], s["url"]);
     ctx.cancel.cancel();
 
-    // A random topic is stable across calls.
     let (_dir, ctx) = daemon(NO_KEYS, |_| {}).await?;
     let get = || ctx.call_local(client(), "notify.subscribe_url", json!({}), None, None);
     let first = get().await?;
@@ -1713,8 +1626,6 @@ async fn notify_subscribe_url_is_the_topic_the_hosts_post_to() -> anyhow::Result
     assert_eq!(first["url"], format!("https://ntfy.sh/{topic}"));
     ctx.cancel.cancel();
 
-    // In a cluster every host shows the one cluster topic, which is where
-    // posts land.
     let (url, hits) = mock().await?;
     let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}/\"\nenabled = true\n");
     let (a, b) = two_host_cluster(&cfg).await?;
@@ -1759,15 +1670,11 @@ impl paseo_core::services::WorkspaceService for FakeWorkspaces {
     }
 }
 
-/// Notifications go to a topic anyone can read: the body carries the provider
-/// name and workspace title only, never the agent's title (the prompt's first
-/// line until renamed), output, prompts, tool input or error text.
 #[tokio::test]
 async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
     let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = true\n");
     let (_dir, ctx) = daemon(&cfg, |reg| {
-        // As the agents crate records it without an LLM key: the title is the prompt's first line.
         reg.method(
             "agent.get",
             MethodOpts::agent("test").permission(Permission::WorkspaceRead),
@@ -1785,7 +1692,6 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
                 Ok(json!([{"id": "claude", "name": "Claude Code"}]))
             },
         );
-        // Terminal titles are set by programs: a prompt's `user@host: path`, an editor's file.
         reg.method(
             "terminal.list",
             MethodOpts::agent("test").permission(Permission::WorkspaceRead),
@@ -1826,16 +1732,13 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         with(json!({"agent_id": "agt_1", "workspace_id": "wks_1", "title": "LEAK_prompt_first_line"})),
     )
     .await;
-    // As the runtime emits it: no title, the error text in `message`.
     rec("agt_2", "agent.error", with(json!({"agent_id": "agt_2"}))).await;
-    // The runtime raises these with the events; a push waits for them.
     for (kind, agent) in [
         (AttentionKind::AgentFinished, "agt_1"),
         (AttentionKind::AgentError, "agt_2"),
     ] {
         paseo_core::attention::raise(&ctx, kind, agent, "wks_1", "").await?;
     }
-    // `title` here is the tool call.
     paseo_core::attention::raise(
         &ctx,
         AttentionKind::PermissionPending,
@@ -1906,7 +1809,6 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Collects every log line (all levels) written while the guard lives.
 #[derive(Clone, Default)]
 struct LogBuf(Arc<Mutex<Vec<u8>>>);
 
@@ -1937,7 +1839,6 @@ fn capture_logs() -> (LogBuf, tracing::subscriber::DefaultGuard) {
     (buf, guard)
 }
 
-/// A daemon on a given database, so a test can restart it on the same data.
 async fn daemon_on(toml: &str, db: Db) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("config.toml"), toml)?;
@@ -1963,9 +1864,6 @@ fn agent_caller() -> Caller {
     }
 }
 
-/// `groq.key.set` stores a key that dictation and the LLM use at once and
-/// that survives a restart; `""` clears it. The key never comes back in a
-/// response or a log line, and agents cannot reach either method.
 #[tokio::test(flavor = "current_thread")]
 async fn groq_key_set_status_clear_and_no_leak() -> anyhow::Result<()> {
     let (logs, _guard) = capture_logs();
@@ -1987,7 +1885,6 @@ async fn groq_key_set_status_clear_and_no_leak() -> anyhow::Result<()> {
     assert_eq!(r, json!({"set": false, "source": "none"}));
     assert!(!ctx.capabilities().await.iter().any(|c| c == "llm"));
 
-    // Client-only, never an MCP tool.
     for m in ["groq.key.status", "groq.key.set"] {
         let info = ctx
             .registry()
@@ -2016,7 +1913,6 @@ async fn groq_key_set_status_clear_and_no_leak() -> anyhow::Result<()> {
     responses.push(r);
     responses.push(status(&ctx).await?);
 
-    // Used at once, without a restart.
     let caps = ctx.capabilities().await;
     assert!(caps.iter().any(|c| c == "llm") && caps.iter().any(|c| c == "dictation"));
     let params = json!({"instructions": "x", "input": "y", "schema": {}});
@@ -2051,13 +1947,11 @@ async fn groq_key_set_status_clear_and_no_leak() -> anyhow::Result<()> {
     let bearer = format!("Bearer {SECRET}");
     assert_eq!(auth, vec![Some(bearer.clone()), Some(bearer)]);
 
-    // Kept across a restart.
     let (_dir2, ctx2) = daemon_on(&cfg, db.clone()).await?;
     let r = status(&ctx2).await?;
     assert_eq!(r, json!({"set": true, "source": "stored"}));
     responses.push(r);
 
-    // `""` clears it, here and after a restart.
     let r = ctx
         .call_local(client(), "groq.key.set", json!({"key": ""}), None, None)
         .await?;
@@ -2087,8 +1981,6 @@ async fn groq_key_set_status_clear_and_no_leak() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A key in config.toml for both capabilities wins: `groq.key.set` is a
-/// conflict and leaves both the config and the status alone.
 #[tokio::test]
 async fn groq_key_set_conflicts_with_a_config_key() -> anyhow::Result<()> {
     let cfg = format!("[dictation]\napi_key = \"{SECRET}\"\n[llm]\napi_key = \"{SECRET}\"\n");
@@ -2123,12 +2015,8 @@ async fn groq_key_set_conflicts_with_a_config_key() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A config key for dictation alone leaves the LLM on the stored key, so
-/// `groq.key.set` works and status reports the stored key.
 #[tokio::test(flavor = "current_thread")]
 async fn groq_key_set_with_a_config_key_for_one_capability() -> anyhow::Result<()> {
-    // A subscriber on this thread keeps the `groq key stored` callsite enabled
-    // for `groq_key_set_status_clear_and_no_leak`, which captures it.
     let (_logs, _guard) = capture_logs();
     let cfg = format!(
         "[dictation]\napi_key = \"{SECRET}\"\n[llm]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n"
@@ -2163,7 +2051,6 @@ async fn groq_key_set_with_a_config_key_for_one_capability() -> anyhow::Result<(
     Ok(())
 }
 
-/// A key that cannot go in an `Authorization` header is refused up front.
 #[tokio::test]
 async fn groq_key_set_rejects_a_key_unfit_for_a_header() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |_| {}).await?;
@@ -2183,7 +2070,6 @@ async fn groq_key_set_rejects_a_key_unfit_for_a_header() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `Config`'s `Debug` leaves out the raw sections, where `api_key` lives.
 #[test]
 fn config_debug_hides_section_values() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -2197,11 +2083,8 @@ fn config_debug_hides_section_values() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A key stored on a peer after startup serves this host's LLM calls and
-/// dictation capability: peers are judged live, not by `own_capabilities`.
 #[tokio::test]
 async fn stored_key_on_a_peer_serves_the_cluster() -> anyhow::Result<()> {
-    // Keeps the `groq key stored` callsite enabled for tests that capture it.
     let (_logs, _guard) = capture_logs();
     let (url, hits) = mock().await?;
     let peer_cfg = format!(
@@ -2221,7 +2104,6 @@ async fn stored_key_on_a_peer_serves_the_cluster() -> anyhow::Result<()> {
     ctx.set_router(Arc::new(PeerRouter(peer.clone())));
     peer.call_local(client(), "groq.key.set", json!({"key": SECRET}), None, None)
         .await?;
-    // The peer's `own_capabilities` predate the key.
     assert!(!peer.registry().capabilities.iter().any(|c| c == "llm"));
     assert!(ctx.capabilities().await.iter().any(|c| c == "dictation"));
     let svc = ctx
@@ -2241,7 +2123,6 @@ async fn stored_key_on_a_peer_serves_the_cluster() -> anyhow::Result<()> {
             .and_then(|v| v.to_str().ok()),
         Some(format!("Bearer {SECRET}").as_str())
     );
-    // Per host: the key was not copied here.
     let r = ctx
         .call_local(client(), "groq.key.status", json!({}), None, None)
         .await?;
@@ -2249,7 +2130,6 @@ async fn stored_key_on_a_peer_serves_the_cluster() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Routes calls between in-process daemons by host id and counts them.
 struct MeshRouter {
     hosts: Vec<Ctx>,
     calls: Arc<Mutex<Vec<String>>>,
@@ -2288,9 +2168,6 @@ impl paseo_core::Router for MeshRouter {
     }
 }
 
-/// Three hosts without a key: `host.info` computes the dynamic `dictation`
-/// capability by asking each peer for its own key, which never recurses into
-/// the peer's own capability lookup. Concurrent lookups share one search.
 #[tokio::test]
 async fn host_info_peer_lookup_is_bounded() -> anyhow::Result<()> {
     let ids: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -2350,7 +2227,6 @@ async fn host_info_peer_lookup_is_bounded() -> anyhow::Result<()> {
         "one shared lookup, one call per peer: {made:?}"
     );
 
-    // A peer stores a key: a host with no cached answer finds it.
     all[2]
         .call_local(client(), "groq.key.set", json!({"key": SECRET}), None, None)
         .await?;
@@ -2358,8 +2234,6 @@ async fn host_info_peer_lookup_is_bounded() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `hosts[0]` creates a cluster, the rest join it, and every host sees all
-/// of them reachable.
 async fn form_cluster(hosts: &[&ClusterHost]) -> anyhow::Result<()> {
     let first = hosts.first().ok_or_else(|| anyhow::anyhow!("no hosts"))?;
     call(
@@ -2392,10 +2266,6 @@ async fn form_cluster(hosts: &[&ClusterHost]) -> anyhow::Result<()> {
     anyhow::bail!("cluster never became reachable")
 }
 
-/// Spec 7.1 over a real three-host cluster: a host without a key and with
-/// `[dictation] via_host` set forwards the finished clip to that host, which
-/// transcribes it with its own key. Another keyed host, the one a peer search
-/// would pick first, is passed over. The client only talks to the keyless host.
 #[tokio::test]
 async fn dictation_forwards_through_via_host() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
@@ -2406,7 +2276,6 @@ async fn dictation_forwards_through_via_host() -> anyhow::Result<()> {
     };
     let one = (cluster_host("one", &keyed("gsk_one")).await?, "gsk_one");
     let two = (cluster_host("two", &keyed("gsk_two")).await?, "gsk_two");
-    // Peers are searched in host id order: forward to the later one.
     let ((decoy, _), (target, target_key)) = if one.0.ctx.host_id < two.0.ctx.host_id {
         (one, two)
     } else {
@@ -2421,7 +2290,6 @@ async fn dictation_forwards_through_via_host() -> anyhow::Result<()> {
     )
     .await?;
     form_cluster(&[&decoy, &target, &keyless]).await?;
-    // The decoy comes first in a peer search, so only `via_host` reaches the target.
     let listed = call(&keyless, "host.list", Value::Null).await?;
     let peers: Vec<&str> = listed
         .as_array()
@@ -2532,7 +2400,6 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     )
     .await?;
 
-    // The first firing lands while the turn runs (say, held open by a question): nothing is queued.
     let logs = wait_for_runs(&call, &schedule["id"], 1).await?;
     assert_eq!(logs[0]["status"], "failed");
     assert_eq!(logs[0]["detail"], "Agent agt_1 already has an active run");
@@ -2543,7 +2410,6 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
         "a firing during a turn queues no prompt"
     );
 
-    // Once the turn ends, the next firing queues its prompt.
     *paseo_core::lock(&status) = "idle";
     let queued = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
         .await?
@@ -2552,9 +2418,6 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     Ok(())
 }
 
-/// A run still `running` when the daemon starts was cut short by the
-/// restart: it is `interrupted`, in TS's words, and stays one row with that
-/// status across later restarts.
 #[tokio::test(flavor = "current_thread")]
 async fn startup_marks_a_running_run_interrupted_once() -> anyhow::Result<()> {
     let db = Db::open_in_memory()?;
@@ -2604,8 +2467,6 @@ async fn startup_marks_a_running_run_interrupted_once() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A heartbeat due while the daemon was off runs once at startup, however many
-/// times it was due. A schedule skips those runs, as in TS.
 #[tokio::test]
 async fn startup_runs_a_missed_heartbeat_once_and_skips_missed_schedules() -> anyhow::Result<()> {
     const HOUR: i64 = 3_600_000;
@@ -2657,7 +2518,6 @@ async fn startup_runs_a_missed_heartbeat_once_and_skips_missed_schedules() -> an
         anyhow::Ok(())
     })
     .await??;
-    // Long enough for a second firing, had one been left over.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let (runs, next) = row("beat").await?;
     assert_eq!(runs, 1);
@@ -2670,13 +2530,8 @@ async fn startup_runs_a_missed_heartbeat_once_and_skips_missed_schedules() -> an
     Ok(())
 }
 
-/// As TS, an agent-target run (a heartbeat too) lasts the agent's turn: it
-/// succeeds when the turn ends cleanly and fails when the agent stops on a
-/// permission or ends in error. A run waiting on its turn holds up no other
-/// schedule.
 #[tokio::test]
 async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> anyhow::Result<()> {
-    // What `agent.wait` answers for each agent; `agt_slow` waits for the gate.
     let ends: Arc<Mutex<std::collections::HashMap<String, &'static str>>> = Arc::default();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (_dir, ctx) = daemon(NO_KEYS, {
@@ -2696,9 +2551,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
             });
             reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
                 Ok(match p.id.as_str() {
-                    // A paused queue: only an earlier prompt's turn is in the timeline.
                     "agt_queued" => turn_page(Some("prm_earlier"), true),
-                    // `agent.wait` gave up while the run's turn still runs.
                     "agt_long" => turn_page(Some("prm_1"), false),
                     "agt_cancelled" => turn_page_ending(Some("prm_1"), "cancelled"),
                     "agt_interrupted" => turn_page_ending(Some("prm_1"), "interrupted"),
@@ -2768,8 +2621,6 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "Out of credits");
 
-    // Succeeded needs the run's turn_end. A prompt still queued (a paused
-    // queue) or a turn still running when `agent.wait` gives up is `sent`.
     let queued = make("Queued", "agt_queued", 3_600_000).await?;
     call("schedule.run_once", json!({"id": queued["id"]})).await?;
     let run = latest(queued["id"].clone()).await?;
@@ -2779,13 +2630,9 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     let long = make("Long", "agt_long", 3_600_000).await?;
     call("schedule.run_once", json!({"id": long["id"]})).await?;
     assert_eq!(latest(long["id"].clone()).await?["status"], "sent");
-    // TS checks cancellation only for new-agent runs: an agent-target run
-    // whose turn was cancelled still succeeded.
     let stopped = make("Stopped", "agt_cancelled", 3_600_000).await?;
     call("schedule.run_once", json!({"id": stopped["id"]})).await?;
     assert_eq!(latest(stopped["id"].clone()).await?["status"], "succeeded");
-    // A turn the agent runtime's restart interrupted makes the run
-    // `interrupted` for this target too; the schedule goes on.
     let cut = make("Cut", "agt_interrupted", 3_600_000).await?;
     let ran = call("schedule.run_once", json!({"id": cut["id"]})).await?;
     let run = latest(cut["id"].clone()).await?;
@@ -2796,7 +2643,6 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     );
     assert!(ran["next_at"].is_i64());
 
-    // A heartbeat whose turn is still running holds up neither the tick nor other schedules.
     let owner = Caller::Agent {
         host: ctx.host_id.clone(),
         agent_id: "agt_slow".into(),
@@ -2840,8 +2686,6 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     Ok(())
 }
 
-/// An `agent.timeline.page` answer: the run's user message (carrying
-/// `prompt`, when given), then its `turn_end` when `ended`.
 fn turn_page(prompt: Option<&str>, ended: bool) -> Value {
     if ended {
         return turn_page_ending(prompt, "end_turn");
@@ -2855,7 +2699,6 @@ fn turn_page(prompt: Option<&str>, ended: bool) -> Value {
     })
 }
 
-/// [`turn_page`] for a turn that ended with `reason`.
 fn turn_page_ending(prompt: Option<&str>, reason: &str) -> Value {
     json!({
         "items": [
@@ -2866,7 +2709,6 @@ fn turn_page_ending(prompt: Option<&str>, reason: &str) -> Value {
     })
 }
 
-/// Polls `schedule.logs` until it holds `n` runs; returns them.
 async fn wait_for_runs<F, Fut>(call: &F, id: &Value, n: usize) -> anyhow::Result<Vec<Value>>
 where
     F: Fn(&'static str, Value) -> Fut,
@@ -3038,28 +2880,19 @@ async fn update_changes_the_definition_and_keeps_runs_and_pause() -> anyhow::Res
     Ok(())
 }
 
-/// What the fake agent and workspace methods saw, and how they answer.
 #[derive(Default)]
 struct RunWorld {
     calls: Vec<(String, Value)>,
-    /// `agent.get` status for every agent.
     status: &'static str,
     fail_create: bool,
     refuse_archive: bool,
-    /// `agent.timeline.get` answers with this assistant message, or fails.
     reply: Option<&'static str>,
-    /// The run's turn has no `turn_end` yet (`agent.wait` gave up).
     open_turn: bool,
-    /// The run's `turn_end` reason, when not `end_turn`.
     end_reason: Option<&'static str>,
     workspaces_made: usize,
     agents_made: usize,
 }
 
-/// TS's per-run isolation: a `jj` target gets a new workspace per run from
-/// the target's project, `archive_on_finish` (default true) archives it with
-/// its agent, a refused archive goes in the run log, and a local run archives
-/// only its agent.
 #[tokio::test]
 async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() -> anyhow::Result<()>
 {
@@ -3175,7 +3008,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         anyhow::Ok(logs["runs"][0].clone())
     };
 
-    // TS's `worktree` is accepted and stored as `jj`; archive_on_finish is left unset.
     let nightly = call(
         "schedule.create",
         def(
@@ -3230,7 +3062,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["agent_id"], "agt_run1");
     assert_eq!(run["detail"], Value::Null);
 
-    // A refused workspace archive is recorded, not forced.
     paseo_core::lock(&world).refuse_archive = true;
     call("schedule.run_once", json!({ "id": id })).await?;
     take();
@@ -3242,8 +3073,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     );
     paseo_core::lock(&world).refuse_archive = false;
 
-    // An agent still waiting on a question keeps its agent and workspace, and
-    // the run failed, as on TS.
     paseo_core::lock(&world).status = "blocked";
     call("schedule.run_once", json!({ "id": id })).await?;
     assert!(!methods(&take()).contains(&"workspace.archive".to_string()));
@@ -3256,8 +3085,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     );
     paseo_core::lock(&world).status = "idle";
 
-    // An agent that ended in error failed the run with its last reply; its
-    // workspace is archived as after any finished run.
     paseo_core::lock(&world).status = "error";
     paseo_core::lock(&world).reply = Some("The build broke");
     call("schedule.run_once", json!({ "id": id })).await?;
@@ -3278,19 +3105,15 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "The build broke");
     assert_eq!(run["agent_id"], "agt_run4");
-    // Without a reply the error is TS's generic one.
     paseo_core::lock(&world).reply = None;
     let after = call("schedule.run_once", json!({ "id": id })).await?;
     take();
     let run = latest(id.clone()).await?;
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "Scheduled agent agt_run5 failed");
-    // Failed runs count toward max_runs and leave the schedule active.
     assert_eq!(after["runs"], 5);
     assert!(after["next_at"].is_i64(), "a failed run does not end it");
 
-    // `agent.wait` gave up while the turn still runs: handed off, outcome
-    // unknown, and the busy agent keeps its workspace.
     paseo_core::lock(&world).status = "running";
     paseo_core::lock(&world).open_turn = true;
     call("schedule.run_once", json!({ "id": id })).await?;
@@ -3304,7 +3127,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     paseo_core::lock(&world).open_turn = false;
     paseo_core::lock(&world).status = "idle";
 
-    // Turned off, each run keeps its own workspace and agent.
     let updated = call(
         "schedule.update",
         json!({"id": id, "archive_on_finish": false}),
@@ -3318,7 +3140,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     );
     assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run7");
 
-    // A repeated create that leaves archive_on_finish out keeps the stored choice, as on TS.
     let again = call(
         "schedule.create",
         def(
@@ -3330,7 +3151,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(again["id"], id);
     assert_eq!(again["definition"]["target"]["archive_on_finish"], false);
 
-    // A run whose agent never started archives its workspace anyway.
     paseo_core::lock(&world).fail_create = true;
     let err = call("schedule.run_once", json!({ "id": id })).await;
     assert!(err.is_ok(), "run_once reports the run in the log");
@@ -3346,7 +3166,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run.get("agent_id"), None);
     paseo_core::lock(&world).fail_create = false;
 
-    // Local runs share the target workspace, which is never archived; the agent is.
     let local = call(
         "schedule.create",
         def(
@@ -3366,8 +3185,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     let run = latest(local["id"].clone()).await?;
     assert_eq!(run["workspace_id"], "wks_1");
 
-    // A run whose agent's turn was cancelled failed, as TS fails a canceled
-    // new-agent run, and its agent is archived as after any finished run.
     paseo_core::lock(&world).end_reason = Some("cancelled");
     call("schedule.run_once", json!({ "id": local["id"] })).await?;
     assert_eq!(
@@ -3377,8 +3194,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     let run = latest(local["id"].clone()).await?;
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "Scheduled agent agt_run9 was canceled");
-    // A turn the agent runtime's restart interrupted is `interrupted`, in
-    // TS's words for a run a restart cut short, and its agent is archived.
     paseo_core::lock(&world).end_reason = Some("interrupted");
     call("schedule.run_once", json!({ "id": local["id"] })).await?;
     assert_eq!(
@@ -3400,7 +3215,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     .await?;
     assert_eq!(updated["definition"]["target"]["isolation"], "jj");
 
-    // Isolation belongs to workspace targets.
     let on_agent = call(
         "schedule.create",
         def("Ping", json!({"kind": "agent", "agent_id": "agt_1"})),
@@ -3417,8 +3231,6 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     Ok(())
 }
 
-/// An unattended run's workspace and agent are background; a schedule that says `background:
-/// false` makes them visible. Both creates carry the value.
 #[tokio::test]
 async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> anyhow::Result<()> {
     let made = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -3484,11 +3296,9 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
     assert_eq!(unattended[0].1["background"], true);
     assert_eq!(unattended[1].0, "agent.create");
     assert_eq!(unattended[1].1["background"], true);
-    // TS `unattended: true`: the provider's unattended mode, as the schedule names none.
     assert_eq!(unattended[1].1["unattended"], true);
     assert_eq!(unattended[1].1.get("mode"), None);
 
-    // A named mode wins until it is cleared.
     let mut named = def("Named", None);
     named["target"]["mode"] = json!("plan");
     let named = call("schedule.create", named).await?;
@@ -3509,13 +3319,9 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
     Ok(())
 }
 
-/// TS `buildCallerAgentScheduleConfig`, and "leaves schedules a constrained caller creates or
-/// updates to its harness": an agent's schedule for its own provider keeps its mode, one for
-/// another provider names none and so runs unattended, and any mode it names is stored.
 #[tokio::test]
 async fn an_agents_schedule_takes_its_mode_on_its_own_provider_only() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
-        // Agent ids are `<provider>:<mode>`.
         reg.method(
             "agent.get",
             MethodOpts::agent("Fake agent").permission(Permission::WorkspaceRead),
@@ -3592,9 +3398,6 @@ async fn an_agents_schedule_takes_its_mode_on_its_own_provider_only() -> anyhow:
     Ok(())
 }
 
-/// Upstream #14108: raising `max_runs` while the final slot runs gives the
-/// schedule its next slot when that run ends, stepped forward from the slot
-/// the claim took (TS's phase), instead of leaving it completed.
 #[tokio::test]
 async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyhow::Result<()> {
     let (started, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -3603,9 +3406,6 @@ async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyho
     let (_dir, ctx) = daemon(NO_KEYS, {
         let gate = gate.clone();
         move |reg| {
-            // After `schedule.create` checks the target, the run holds here,
-            // then finds the agent busy: a failed run that still counts, the
-            // schedule left alone.
             reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), move |_, p: WatchParams| {
                 let (gate, started, lookups) = (gate.clone(), started.clone(), lookups.clone());
                 async move {
@@ -3651,7 +3451,6 @@ async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyho
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(inspected["runs"][0]["status"], "failed", "{inspected}");
-    // `schedule.inspect` reads the schedule before its runs; read it again.
     let inspected = call("schedule.inspect", json!({"id": id})).await?;
     let started_at = inspected["runs"][0]["started_at"]
         .as_i64()
@@ -3665,15 +3464,10 @@ async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyho
     Ok(())
 }
 
-/// Upstream schedule service test "recovers an interrupted final slot": a
-/// restart that cuts the final slot short completes the schedule only if its
-/// limit is still reached; otherwise the next slot steps on from the
-/// interrupted one past now.
 #[tokio::test]
 async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
     for max_runs in [json!(1), json!(2), Value::Null] {
         let db = Db::open_in_memory()?;
-        // As `daemon_on`, plus the agent `schedule.create` checks.
         let _dir = tempfile::tempdir()?;
         std::fs::write(_dir.path().join("config.toml"), NO_KEYS)?;
         let ctx = Ctx::with_db(Config::load(_dir.path())?, db.clone())?;
@@ -3707,7 +3501,6 @@ async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
             )
             .await?;
         let id = schedule["id"].as_str().unwrap_or_default().to_owned();
-        // The final slot was claimed 90 s ago and was still running at the restart.
         let started_at = paseo_core::ids::now_ms() - 90_000;
         db.call({
             let id = id.clone();
@@ -3746,8 +3539,6 @@ async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a scheduled run handed an agent: the method, the account the caller
-/// acted for, what that caller may do, and the prompt's origin.
 #[derive(Debug)]
 struct Handed {
     method: &'static str,
@@ -3756,11 +3547,6 @@ struct Handed {
     origin: Value,
 }
 
-/// A schedule acts for the account that created it (docs/rs-accounts.md,
-/// "Routed authority"): its agent holds that account's grants within the
-/// agent preset, and its prompt's origin names the account. An account that
-/// cannot write starts or prompts nothing, a revoked creator's runs are
-/// refused, and a schedule from before accounts acts for the owner.
 #[tokio::test]
 async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Result<()> {
     use paseo_core::PermissionSet;
@@ -3866,8 +3652,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
         )
         .await?;
 
-    // The writer's run starts its agent as the writer, within the agent
-    // preset (no daemon.manage), and the prompt's origin names the writer.
     let nightly = call(
         as_account(&writer),
         "schedule.create",
@@ -3893,7 +3677,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
     let got = take();
     assert_eq!(got[0].method, "agent.queue_prompt");
     assert_eq!(got[0].origin["account_id"], writer.as_str());
-    // A heartbeat acts for the account its agent acts for.
     let agent = Caller::Agent {
         host: ctx.host_id.clone(),
         agent_id: "agt_1".into(),
@@ -3911,8 +3694,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
     run(beat["id"].clone()).await?;
     assert_eq!(take()[0].origin["account_id"], writer.as_str());
 
-    // A viewer with automation.manage cannot write: its schedules start and
-    // prompt nothing, and each run fails naming the missing permission.
     for (name, target) in [("Watch", in_workspace.clone()), ("Poke", to_agent.clone())] {
         let s = call(as_account(&watcher), "schedule.create", def(name, target)).await?;
         let last = run(s["id"].clone()).await?;
@@ -3925,7 +3706,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
         );
         assert!(take().is_empty());
     }
-    // Nor can it change, replace or run a schedule that acts for the writer.
     let id = nightly["id"].clone();
     for (method, params) in [
         (
@@ -3940,7 +3720,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
             .expect_err(method);
         assert_eq!(err.code, "forbidden", "{method}: {}", err.message);
     }
-    // The owner may change it, and it still acts for the writer.
     call(
         client(),
         "schedule.update",
@@ -3950,7 +3729,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
     run(id.clone()).await?;
     assert_eq!(take()[0].account.as_deref(), Some(writer.as_str()));
 
-    // A schedule stored before schedules recorded their creator acts for the owner.
     let legacy = call(
         as_account(&writer),
         "schedule.create",
@@ -3976,7 +3754,6 @@ async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Resul
     assert_eq!(got[0].held, AGENT_PERMISSIONS);
     assert_eq!(got[0].origin["account_id"], paseo_core::auth::OWNER_ACCOUNT);
 
-    // A revoked creator's runs are refused.
     ctx.auth.revoke_account(&writer).await?;
     let last = run(id).await?;
     assert_eq!(last["status"], "failed", "{last}");

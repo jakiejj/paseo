@@ -1,6 +1,3 @@
-//! Fork, seed, handoff and rewind (V2-SPEC V1, V3) against the scripted ACP
-//! agent (`tests/fixtures/fake_acp.rs`), through the registry on a real `Ctx`.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,8 +37,6 @@ struct Env {
     ctx: Ctx,
 }
 
-/// Not the default address: a daemon running on this machine listens there, and the agents these
-/// tests start would call it with their test tokens.
 fn test_config(home: &Path) -> anyhow::Result<Config> {
     let mut config = Config::load(home)?;
     config.server.listen = "127.0.0.1:1".into();
@@ -52,13 +47,10 @@ async fn env_with(agents_extra: &str) -> anyhow::Result<Env> {
     env_full(agents_extra, "").await
 }
 
-/// `provider_env` is appended inside the fake provider's `env` table (`, KEY = "v"`).
-/// In `agents_extra`, `{bin}` is the quoted fake agent and `{home}` the home dir.
 async fn env_full(agents_extra: &str, provider_env: &str) -> anyhow::Result<Env> {
     env_reg(agents_extra, provider_env, |_| {}).await
 }
 
-/// [`env_full`] plus test doubles registered next to the agents crate.
 async fn env_reg(
     agents_extra: &str,
     provider_env: &str,
@@ -67,7 +59,6 @@ async fn env_reg(
     env_plugins(agents_extra, provider_env, vec![], extra).await
 }
 
-/// [`env_reg`] with provider plugins (their hooks apply to the `fake` provider).
 async fn env_plugins(
     agents_extra: &str,
     provider_env: &str,
@@ -91,7 +82,6 @@ async fn env_plugins(
     let ctx = Ctx::with_db(test_config(home)?, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
-    // A plugin's provider starts off; these tests use them as the user would, turned on.
     let plugin_ids: serde_json::Map<String, Value> = plugins
         .iter()
         .map(|p| (p.id().to_string(), Value::Bool(true)))
@@ -151,7 +141,6 @@ impl Env {
         Ok(agent)
     }
 
-    /// Waits until the timeline of `id` holds `n` finished turns: the condition, not a fixed delay.
     async fn until_turn_ends(&self, id: &str, n: usize) -> anyhow::Result<()> {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
@@ -175,7 +164,6 @@ impl Env {
         )?)
     }
 
-    /// The `prompt` arrays of every `session/prompt` the adapters received.
     fn prompts(&self) -> Vec<Vec<Value>> {
         read_log(self.dir.path())
             .into_iter()
@@ -189,7 +177,6 @@ impl Env {
             .collect()
     }
 
-    /// The prompt whose user text is `text`.
     fn prompt_with(&self, text: &str) -> anyhow::Result<Vec<Value>> {
         self.prompts()
             .into_iter()
@@ -226,7 +213,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     let r1 = rev_of_turn_end(&items, 0);
     assert!(r1 > 0, "{items:#?}");
 
-    // Markdown rendering of the source's timeline.
     let md = e
         .call(
             "agent.timeline.get",
@@ -239,7 +225,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     assert!(md.contains("### Assistant\n\nEcho: second ask"), "{md}");
     assert!(!md.contains("thinking"), "thoughts are left out: {md}");
 
-    // Fork at the end of the first turn.
     let b = e
         .agent(
             "agent.fork",
@@ -260,7 +245,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     assert_eq!(b_items[1].kind, TimelineKind::UserMessage);
     assert_eq!(b_items[1].data["text"], "carry on");
 
-    // The first prompt: the transcript as an embedded resource, then the text.
     let blocks = e.prompt_with("carry on")?;
     assert_eq!(blocks.len(), 2, "{blocks:?}");
     assert_eq!(blocks[0]["type"], "resource");
@@ -274,15 +258,11 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     assert!(transcript.contains("first ask"), "{transcript}");
     assert!(transcript.contains("Echo: first ask"), "{transcript}");
     assert!(!transcript.contains("second ask"), "{transcript}");
-    // Sent once: the next prompt is plain.
     e.prompt(&b.id, "and again").await?;
     assert_eq!(e.prompt_with("and again")?.len(), 1);
-    // The source is untouched.
     let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
     assert!(!a_now.archived);
 
-    // Rewind the source to the first turn, in place: same agent, the second
-    // turn's rows leave the timeline, and the child it spawned leaves with them.
     let child = e
         .agent(
             "agent.create",
@@ -306,7 +286,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     assert!(res.get("files_before_op").is_none(), "{res}");
 
     let a_items = e.items(&a.id).await?;
-    // Each retired row is announced on the agent's timeline topic, so subscribers drop it.
     let mut removed = vec![];
     while let Ok(c) = changes.try_recv() {
         if c.topic == "agent.timeline" && c.key == a.id && c.delta["op"] == "remove" {
@@ -321,7 +300,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
         .unwrap_or_else(|| panic!("{a_items:#?}"));
     assert_eq!(marker.kind, TimelineKind::System);
     assert_eq!(marker.data["rewind"]["to_rev"], r1);
-    // The rows left are a prefix of the ones before, and the marker is new.
     let kept: Vec<String> = a_items[..a_items.len() - 1]
         .iter()
         .map(|i| i.id.clone())
@@ -347,8 +325,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
         "{live}"
     );
 
-    // The next prompt starts a new session on the transcript that is left;
-    // the rewound text is the user's to send again.
     e.prompt(&a.id, "after rewind").await?;
     let blocks = e.prompt_with("after rewind")?;
     assert_eq!(blocks[0]["type"], "resource");
@@ -361,7 +337,6 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     assert!(!transcript.contains("second ask"), "{transcript}");
     assert!(!transcript.contains("child task"), "{transcript}");
 
-    // A rev before every item is refused, and the agent stays as it was.
     let before = e.call("agent.list", json!({})).await?;
     let r = e.call("agent.rewind", json!({"id": a.id, "rev": 0})).await;
     assert_eq!(r.err().map(|e| e.code), Some("bad_request".into()));
@@ -424,7 +399,6 @@ async fn handoff_archives_the_source_with_a_notice() -> anyhow::Result<()> {
     let blocks = e.prompt_with("pick it up")?;
     let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
     assert!(transcript.contains("do the thing"));
-    // Handing off to another host needs a workspace there.
     let c = e.create("x").await?;
     e.wait(&c.id).await?;
     let r = e
@@ -439,12 +413,10 @@ async fn handoff_archives_the_source_with_a_notice() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn seed_over_the_limit_keeps_the_newest_items() -> anyhow::Result<()> {
-    // The smallest limit the daemon takes.
     let e = env_with("seed_max_chars = 4000").await?;
     let a = e.create("long").await?;
     e.wait(&a.id).await?;
     e.prompt(&a.id, "newest ask").await?;
-    // The seed reads the timeline, which is only settled once both turns have ended.
     e.until_turn_ends(&a.id, 2).await?;
     let b = e
         .agent(
@@ -458,14 +430,12 @@ async fn seed_over_the_limit_keeps_the_newest_items() -> anyhow::Result<()> {
     let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
     assert!(transcript.len() <= 4000, "{}", transcript.len());
     assert!(transcript.contains("Echo: newest ask"));
-    // The 300 KB answer and the prompt before it are gone, and counted (no LLM here).
     assert!(!transcript.contains("xxxxxxxxxx"));
     assert!(
         transcript.contains("earlier timeline item(s) were left out"),
         "{transcript}"
     );
 
-    // An unknown source makes no agent.
     let before = e.call("agent.list", json!({})).await?;
     let r = e
         .call(
@@ -478,8 +448,6 @@ async fn seed_over_the_limit_keeps_the_newest_items() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Without `[llm]` or a Groq key, a summary seed runs on the source agent's
-/// provider in a hidden, tool-less session that never becomes an agent (V3 W7).
 #[tokio::test]
 async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
     let e = env_with("").await?;
@@ -500,7 +468,6 @@ async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
         "{transcript}"
     );
 
-    // Only the two agents exist; the summarizer left no row behind.
     let list = e.call("agent.list", json!({})).await?;
     let ids: Vec<&str> = list
         .as_array()
@@ -511,8 +478,6 @@ async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
     assert_eq!(ids.len(), 2, "{list}");
     assert!(ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()));
 
-    // The summarizer's session: an empty temp dir, no MCP servers, no
-    // client capabilities, and the transcript as quoted input.
     let log = read_log(e.dir.path());
     let new = log
         .iter()
@@ -547,7 +512,6 @@ async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A second fake provider, logging to `acp2.log`.
 const FAKE2: &str = "\n[agents.providers.fake2]\ncommand = {bin}\nname = \"Fake 2\"\nenv = { FAKE_ACP_LOG = \"{home}/acp2.log\" }\n";
 
 fn prompt_in(home: &Path, log: &str, text: &str) -> anyhow::Result<Vec<Value>> {
@@ -595,7 +559,6 @@ async fn provider_switch_carries_the_conversation_to_the_new_provider() -> anyho
     let sid2 = b.session_id.clone().expect("a new session");
     assert_ne!(sid2, sid1);
 
-    // The new provider got the conversation so far ahead of the prompt.
     let blocks = prompt_in(&home, "acp2.log", "after switch")?;
     assert_eq!(blocks.len(), 2, "{blocks:?}");
     assert_eq!(blocks[0]["type"], "resource");
@@ -604,7 +567,6 @@ async fn provider_switch_carries_the_conversation_to_the_new_provider() -> anyho
     assert!(md.contains("### User\n\nfirst ask"), "{md}");
     assert!(md.contains("### Assistant\n\nEcho: first ask"), "{md}");
 
-    // The timeline marks the switch, then goes on with the new provider.
     let items = e.items(&a.id).await?;
     let markers = switch_markers(&items);
     assert_eq!(markers.len(), 1, "{items:#?}");
@@ -631,11 +593,9 @@ async fn provider_switch_carries_the_conversation_to_the_new_provider() -> anyho
         "{items:#?}"
     );
 
-    // The transcript goes out once.
     e.prompt(&a.id, "plain").await?;
     assert_eq!(prompt_in(&home, "acp2.log", "plain")?.len(), 1);
 
-    // Back to the first provider: a fresh session seeded with all of it.
     e.call(
         "agent.provider.switch",
         json!({"id": a.id, "provider": "fake", "prompt": "back again"}),
@@ -661,7 +621,6 @@ async fn provider_switch_during_a_turn_waits_in_the_queue() -> anyhow::Result<()
     let home = e.dir.path().to_path_buf();
     let a = e.create("slow start").await?;
 
-    // Running: without a prompt the switch is refused, with one it queues.
     let err = e
         .call(
             "agent.provider.switch",
@@ -739,7 +698,6 @@ async fn provider_switch_to_an_unknown_provider_is_refused() -> anyhow::Result<(
     Ok(())
 }
 
-/// The one entry of `agent.provider.switch_many`'s result for `id`.
 fn entry<'a>(r: &'a Value, id: &str) -> &'a Value {
     r["agents"]
         .as_array()
@@ -797,7 +755,6 @@ async fn switch_many_previews_then_moves_only_the_chosen_agents() -> anyhow::Res
         .expect_err("apply without ids");
     assert_eq!(err.code, "bad_request", "{err:?}");
 
-    // A suggestion is never applied unseen.
     let err = e
         .call(
             "agent.provider.switch_many",
@@ -816,7 +773,6 @@ async fn switch_many_previews_then_moves_only_the_chosen_agents() -> anyhow::Res
     assert_eq!(moved.mode.as_deref(), Some(mode.as_str()));
     assert_eq!(e.wait(&b.id).await?.provider, "fake", "not chosen");
 
-    // The applied map is the next suggestion.
     let r = e
         .call(
             "agent.provider.switch_many",
@@ -826,12 +782,10 @@ async fn switch_many_previews_then_moves_only_the_chosen_agents() -> anyhow::Res
     assert_eq!(r["map"]["rules"][0]["to_model"], "m2", "{r}");
     assert_eq!(entry(&r, &b.id)["to"]["effort"], "high", "{r}");
 
-    // Again: it already moved, so there is nothing left to do.
     let r = e.call("agent.provider.switch_many", apply).await?;
     assert_eq!(r["agents"], json!([]), "{r}");
     assert_eq!(switch_markers(&e.items(&a.id).await?).len(), 1);
 
-    // The next prompt continues the conversation on the mapped model and effort.
     let after = e.prompt(&a.id, "go on").await?;
     assert_eq!(after.model.as_deref(), Some("m2"));
     let blocks = prompt_in(e.dir.path(), "acp2.log", "go on")?;
@@ -855,7 +809,6 @@ async fn switch_many_blocks_unmapped_agents_and_waits_for_working_ones() -> anyh
     let running = e.create("slow start").await?;
     let ids = json!([idle.id, running.id]);
 
-    // No mapping for the mode: blocked, never switched to a default mode.
     let r = e
         .call(
             "agent.provider.switch_many",
@@ -869,7 +822,6 @@ async fn switch_many_blocks_unmapped_agents_and_waits_for_working_ones() -> anyh
         "{r}"
     );
 
-    // No rule for the model.
     let r = e
         .call(
             "agent.provider.switch_many",
@@ -891,7 +843,6 @@ async fn switch_many_blocks_unmapped_agents_and_waits_for_working_ones() -> anyh
     Ok(())
 }
 
-/// The params that move every `fake` agent named to `fake2`.
 fn move_all(ids: &[&str], extra: Value) -> Value {
     let mut p = json!({
         "from": "fake", "to": "fake2", "apply": true, "ids": ids,
@@ -974,7 +925,6 @@ async fn removing_the_queued_switch_cancels_it() -> anyhow::Result<()> {
     )
     .await?;
     e.wait(&a.id).await?;
-    // Longer than the watcher's poll.
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let after = e.agent("agent.get", json!({"id": a.id})).await?;
     assert_eq!(after.provider, "fake");
@@ -1084,7 +1034,6 @@ async fn an_agent_applies_only_after_the_user_answers_its_preview() -> anyhow::R
     as_lead(json!({"from": "fake", "to": "fake2"})).await?;
     let err = as_lead(apply.clone()).await.expect_err("no answer yet");
     assert_eq!(err.code, "forbidden", "{err:?}");
-    // Another agent's message is not the user's answer.
     e.ctx
         .call_local(
             Caller::Agent {
@@ -1111,9 +1060,6 @@ async fn an_agent_applies_only_after_the_user_answers_its_preview() -> anyhow::R
     Ok(())
 }
 
-/// docs/jj.md: `agent.fork {worktree: true}` snapshots the source workspace
-/// and creates the new one on its `@` commit, cloned from it, so the fork
-/// starts with the source's uncommitted work.
 #[tokio::test]
 async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1144,8 +1090,6 @@ async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyho
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
-    // Stands in for paseo-workspaces: records the params, answers the
-    // source workspace (the only one FakeWorkspaces knows).
     let created = Arc::new(std::sync::Mutex::new(None::<Value>));
     let seen = created.clone();
     let ws_json = serde_json::to_value(ctx.workspace(WS).await?)?;
@@ -1202,8 +1146,6 @@ async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyho
 async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::Result<()> {
     use paseo_core::MethodOpts;
     use std::sync::Mutex;
-    // The workspaces crate's side (jj.op.*) runs against real jj in its own
-    // tests; here it is a double that records what the rewind asked for.
     let restores: Arc<Mutex<Vec<Value>>> = Arc::default();
     let first_end: Arc<Mutex<u64>> = Arc::default();
     let (r, f) = (restores.clone(), first_end.clone());
@@ -1242,7 +1184,6 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
     e.wait(&a.id).await?;
     let items = e.items(&a.id).await?;
     let r1 = rev_of_turn_end(&items, 0);
-    // The turn's end carries its rev: turn checkpoints are keyed by it.
     loop {
         let ev = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await??;
         if ev.kind == "agent.turn_finished" && ev.data["agent_id"] == a.id.as_str() {
@@ -1252,8 +1193,6 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
     }
     *paseo_core::lock(&first_end) = r1;
 
-    // Before the first turn ended there is nothing to restore: refused, and
-    // the agent stays.
     let err = e
         .call(
             "agent.rewind",
@@ -1287,13 +1226,8 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
     Ok(())
 }
 
-// ----------------------------------------------------------- native rewind
-
-/// Records the forks it is asked for; fails them while `fail` is set.
 #[derive(Default)]
 struct NativeDouble {
-    /// Check each fork against the prompts the adapter in this home received, as the built-in
-    /// providers check theirs.
     history: std::sync::Mutex<Option<PathBuf>>,
     forks: std::sync::Mutex<Vec<paseo_plugin::RewindFork>>,
     fail: std::sync::atomic::AtomicBool,
@@ -1323,7 +1257,6 @@ impl paseo_plugin::SessionRewind for NativeDouble {
     }
 }
 
-/// A provider whose only hook is the native rewind; its id is the test config's `fake`.
 struct NativeProvider(Arc<NativeDouble>);
 
 impl paseo_plugin::ProviderPlugin for NativeProvider {
@@ -1341,7 +1274,6 @@ impl paseo_plugin::ProviderPlugin for NativeProvider {
     }
 }
 
-/// The `session/load` ids the adapters received.
 fn loaded_sessions(e: &Env) -> Vec<String> {
     read_log(e.dir.path())
         .into_iter()
@@ -1370,7 +1302,6 @@ async fn native_rewind_forks_the_session_and_undo_resumes_the_original() -> anyh
         .session_id
         .expect("the session the rewind starts from");
 
-    // Native: the provider forks before the second prompt; the agent moves to the fork.
     let res = e
         .call("agent.rewind", json!({"id": a.id, "rev": r1}))
         .await?;
@@ -1392,7 +1323,6 @@ async fn native_rewind_forks_the_session_and_undo_resumes_the_original() -> anyh
         marker.data["rewind"]["retired"].as_array().map(Vec::len),
         Some(res["retired_items"].as_u64().unwrap_or_default() as usize)
     );
-    // The next prompt resumes the fork, and carries no transcript.
     e.prompt(&a.id, "after rewind").await?;
     assert_eq!(
         loaded_sessions(&e).last().map(String::as_str),
@@ -1400,20 +1330,15 @@ async fn native_rewind_forks_the_session_and_undo_resumes_the_original() -> anyh
     );
     assert_eq!(e.prompt_with("after rewind")?.len(), 1);
 
-    // A turn ran after the rewind: undo is refused.
     let r = e.call("agent.rewind.undo", json!({"id": a.id})).await;
     assert_eq!(r.err().map(|e| e.code), Some("conflict".into()));
 
-    // Undo right after a rewind: the rows come back and the original session resumes.
     let r2 = e
         .call("agent.rewind", json!({"id": a.id, "rev": r1}))
         .await?;
     assert_eq!(r2["agent"]["session_id"], "forked-1");
-    // The second rewind started from the fork, so undo returns to the fork.
     let undone = e.call("agent.rewind.undo", json!({"id": a.id})).await?;
     assert_eq!(undone["agent"]["session_id"], "forked-1", "{undone}");
-    // The second rewind retired only the rows after the first one's point, so undoing it brings
-    // back the prompt that came after, and "second ask" stays retired by the first rewind.
     let items = e.items(&a.id).await?;
     assert!(
         items
@@ -1427,7 +1352,6 @@ async fn native_rewind_forks_the_session_and_undo_resumes_the_original() -> anyh
             .any(|i| i.data.to_string().contains("second ask")),
         "{items:#?}"
     );
-    // The first rewind's marker stays; the second one's is gone.
     assert_eq!(
         items
             .iter()
@@ -1483,7 +1407,6 @@ async fn a_provider_that_cannot_fork_rewinds_through_the_transcript_seed() -> an
         .cloned()
         .unwrap_or_else(|| panic!());
     assert_eq!(marker.data["rewind"]["native"], false);
-    // The next session starts on the transcript that is left.
     e.prompt(&a.id, "after rewind").await?;
     let blocks = e.prompt_with("after rewind")?;
     assert_eq!(blocks[0]["type"], "resource");
@@ -1493,8 +1416,6 @@ async fn a_provider_that_cannot_fork_rewinds_through_the_transcript_seed() -> an
         "{transcript}"
     );
 
-    // Undo once the rewind is the newest thing: the rows come back, and the session the rewind
-    // started from (the seeded one, still on disk) is the agent's again.
     let before_r2 = e.agent("agent.get", json!({"id": a.id})).await?.session_id;
     let r2 = e
         .call("agent.rewind", json!({"id": a.id, "rev": r1}))
@@ -1527,8 +1448,6 @@ fn user_texts(items: &[TimelineItem]) -> Vec<&str> {
         .collect()
 }
 
-/// An agent on the native double whose running `first` turn has `queued` waiting behind it, then
-/// sent with Send now on the last one: one provider prompt, one timeline row each.
 async fn sent_together(
     first: &str,
     queued: &[&str],
@@ -1563,7 +1482,6 @@ async fn sent_together(
     Ok((e, double, a))
 }
 
-/// TS "keeps all rows and the reply of a retained provider batch and judges it once".
 #[tokio::test]
 async fn native_rewind_counts_messages_sent_together_as_one_prompt() -> anyhow::Result<()> {
     let (e, double, a) = sent_together("hang before", &["a", "b"], "").await?;
@@ -1582,7 +1500,6 @@ async fn native_rewind_counts_messages_sent_together_as_one_prompt() -> anyhow::
             .collect::<Vec<_>>()
     };
 
-    // The turn after the group: the whole group and its reply stay.
     let kept = rev_of_turn_end(&items, 1);
     let res = e
         .call("agent.rewind", json!({"id": a.id, "rev": kept}))
@@ -1599,7 +1516,6 @@ async fn native_rewind_counts_messages_sent_together_as_one_prompt() -> anyhow::
         "the group's reply"
     );
 
-    // A cut inside the group: the provider holds one prompt, so the whole group goes.
     let row_a = left
         .iter()
         .find(|i| i.data["text"] == "a")
@@ -1620,8 +1536,6 @@ async fn native_rewind_counts_messages_sent_together_as_one_prompt() -> anyhow::
     Ok(())
 }
 
-/// Counting the group's rows would name the next prompt with the same text, and the fork would
-/// keep the turn the user rewound.
 #[tokio::test]
 async fn native_rewind_after_a_group_of_repeated_text_forks_at_the_right_prompt()
 -> anyhow::Result<()> {
@@ -1643,7 +1557,6 @@ async fn native_rewind_after_a_group_of_repeated_text_forks_at_the_right_prompt(
     Ok(())
 }
 
-/// Send now steers the group into the running turn as one provider message.
 #[tokio::test]
 async fn native_rewind_counts_messages_steered_together_as_one_prompt() -> anyhow::Result<()> {
     let steering = ", FAKE_ACP_STEERING = \"1\"";
@@ -1651,7 +1564,6 @@ async fn native_rewind_counts_messages_steered_together_as_one_prompt() -> anyho
     e.prompt(&a.id, "after").await?;
     let items = e.items(&a.id).await?;
     assert_eq!(user_texts(&items), ["hang", "a", "please finish", "after"]);
-    // The steered turn may end just before or just after its steered rows are saved.
     let after = items
         .iter()
         .position(|i| i.kind == TimelineKind::UserMessage && i.data["text"] == "after")

@@ -1,10 +1,3 @@
-//! The background work of a session on the native Claude transport
-//! (`paseo_claude::claude_native`). The transport sends runtime safety frames (the CLI's
-//! messages reduced to opaque labels, with the real value of each new label) and
-//! inventory snapshots (the subagents and whether the session is idle). The task
-//! list and whether the runtime may stop come from replaying the frames
-//! ([`safety`]).
-
 use paseo_claude::safety;
 
 use super::*;
@@ -13,8 +6,6 @@ use crate::subagents::{Subagent, SubagentStatus};
 #[derive(Clone, Deserialize)]
 struct Snapshot {
     subagents: Vec<Subagent>,
-    /// Idle, ignoring background work: no turn, queued message, permission
-    /// or running subagent.
     idle: bool,
 }
 
@@ -41,7 +32,6 @@ impl Inventory {
         }
     }
 
-    /// The task list after a safety frame, when the frame changed it.
     fn frame(&mut self, update: &Value) -> Option<Vec<Task>> {
         self.decisions.apply(update).then(|| self.tasks())
     }
@@ -60,8 +50,6 @@ impl Inventory {
                     can_stop: Some(item.can_stop),
                     ..Task::default()
                 },
-                // Its real id is unknown, so it cannot be stopped from here. It still
-                // holds the runtime.
                 None => Task {
                     id: item.id.clone(),
                     kind: item.kind.clone(),
@@ -108,7 +96,6 @@ impl Worker {
     }
 
     pub(in crate::runtime) fn begin_turn(&self) {
-        // Fail closed until this turn's Stop-hook inventory arrives.
         paseo_core::lock(&self.inventory).snapshot.idle = false;
     }
 
@@ -223,7 +210,6 @@ mod tests {
         let delivered = json!({"type": "notification", "id": "v1"});
         assert_eq!(inventory.frame(&frame(delivered, json!({}))), None);
         assert!(!inventory.busy());
-        // Another session state still holds the runtime.
         inventory.snapshot.idle = false;
         assert!(inventory.busy());
     }

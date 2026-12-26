@@ -1,5 +1,3 @@
-//! Server and client behavior over a real socket.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +34,6 @@ async fn start_with(config: Config) -> anyhow::Result<(Ctx, String)> {
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// A raw socket past hello, for sending hand-made messages.
 async fn raw(url: &str, token: &str) -> anyhow::Result<Ws> {
     let mut req = url.into_client_request()?;
     req.headers_mut()
@@ -106,7 +103,6 @@ async fn duplicate_ids_and_malformed_messages_get_replies() -> anyhow::Result<()
     assert_eq!(dup.id, Some(7));
     assert_eq!(dup.err.map(|e| e.code), Some(code::CONFLICT.to_string()));
 
-    // A negative `from` fails to parse, but the reply still carries the id.
     ws.send(Message::Text(
         r#"{"id":5,"call":"host.info","params":{},"from":-1}"#.into(),
     ))
@@ -117,10 +113,6 @@ async fn duplicate_ids_and_malformed_messages_get_replies() -> anyhow::Result<()
     Ok(())
 }
 
-/// A subscribe abandoned before its snapshot arrives (the caller timed out or
-/// its own client went away) must not leave the subscription running on the
-/// server: routed subscriptions share one long-lived link client, so every
-/// abandoned one would stay forever.
 #[tokio::test]
 async fn abandoned_subscribe_is_unsubscribed() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -152,7 +144,6 @@ async fn abandoned_subscribe_is_unsubscribed() -> anyhow::Result<()> {
         .await;
         assert!(abandoned.is_err(), "the snapshot should still be pending");
     }
-    // The server listened before taking the snapshot; the unsubscribes end those listeners.
     tokio::time::timeout(Duration::from_secs(5), async {
         while ctx.changes.listener_count() > idle {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -160,7 +151,6 @@ async fn abandoned_subscribe_is_unsubscribed() -> anyhow::Result<()> {
     })
     .await
     .map_err(|_| anyhow::anyhow!("abandoned subscriptions still run on the server"))?;
-    // The connection still works.
     client.call("host.info", Value::Null, None).await?;
     Ok(())
 }
@@ -175,7 +165,6 @@ async fn slow_subscriber_is_dropped_without_stalling_calls() -> anyhow::Result<(
         .subscribe("attention", Value::Null, None, None)
         .await?;
     assert_eq!(ctx.changes.listener_count(), idle + 1);
-    // Never read `sub` while the server pushes more than its buffer.
     for i in 0..1100 {
         attention::raise(
             &ctx,
@@ -186,23 +175,17 @@ async fn slow_subscriber_is_dropped_without_stalling_calls() -> anyhow::Result<(
         )
         .await?;
     }
-    // `raise` returns once the change is broadcast, not once the client got
-    // it, so wait for the overflow itself: the client unsubscribes and the
-    // server drops the subscription's listener. Draining earlier could make
-    // room before the overflow and the subscription would never end.
     tokio::time::timeout(Duration::from_secs(30), async {
         while ctx.changes.listener_count() > idle {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
-    // Calls on the same connection still answer.
     tokio::time::timeout(
         Duration::from_secs(5),
         client.call("host.info", Value::Null, None),
     )
     .await??;
-    // The subscription ends with a resync after its buffered events.
     let mut last = None;
     while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), sub.events.recv()).await? {
         last = Some(ev);
@@ -273,7 +256,6 @@ async fn agent_scope_covers_own_and_owned_workspaces() -> anyhow::Result<()> {
     assert!(ctx.allows_workspace(&agent, "wks_child").await);
     assert!(ctx.check_workspace(&agent, "wks_other").await.is_err());
 
-    // The same agent id from another host owns nothing here but what a provider grants.
     let remote = Caller::Agent {
         name: "agent:a".into(),
         agent_id: "agt_a".into(),
@@ -315,18 +297,13 @@ async fn dropping_the_client_closes_its_socket() -> anyhow::Result<()> {
         .await?;
     let clone = client.clone();
     drop(client);
-    // A clone keeps it open.
     clone.call("host.info", Value::Null, None).await?;
     drop(clone);
-    // The last drop ends the connection, so the subscription ends too.
     let end = tokio::time::timeout(Duration::from_secs(5), sub.events.recv()).await?;
     assert!(end.is_none());
     Ok(())
 }
 
-/// The CLI exits right after its last call; `shutdown` must have the close
-/// frame on the wire by then. The client runs on a runtime dropped right after
-/// `shutdown`, which kills any task still pending.
 #[test]
 fn shutdown_sends_a_close_frame_before_returning() -> anyhow::Result<()> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -340,7 +317,7 @@ fn shutdown_sends_a_close_frame_before_returning() -> anyhow::Result<()> {
             let listener = tokio::net::TcpListener::from_std(listener)?;
             let (tcp, _) = listener.accept().await?;
             let mut ws = tokio_tungstenite::accept_async(tcp).await?;
-            ws.next().await; // hello
+            ws.next().await;
             let welcome = json!({ "welcome": {
                 "protocol": PROTOCOL_VERSION, "version": "test", "host": "h" } });
             ws.send(Message::Text(welcome.to_string().into())).await?;
@@ -475,7 +452,6 @@ async fn compressed_frame_without_zstd_closes_the_connection() -> anyhow::Result
     Ok(())
 }
 
-/// Hello with `codecs`; returns the socket and the negotiated codec.
 async fn raw_with_codecs(
     url: &str,
     token: &str,
@@ -551,8 +527,6 @@ async fn deflate_connection_carries_compressed_control_frames() -> anyhow::Resul
     Ok(())
 }
 
-/// V5: the mobile apps advertise zstd (native decoder) and get it; the web
-/// app advertises only deflate and keeps it. zstd frames round-trip.
 #[tokio::test]
 async fn mobile_gets_zstd_and_web_keeps_deflate() -> anyhow::Result<()> {
     use paseo_core::protocol::Frame;
@@ -613,7 +587,6 @@ async fn mobile_gets_zstd_and_web_keeps_deflate() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A raw `GET`, so the path reaches the server exactly as written (`..` too).
 async fn http_get(addr: std::net::SocketAddr, path: &str) -> anyhow::Result<(u16, String)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = tokio::net::TcpStream::connect(addr).await?;
@@ -663,7 +636,6 @@ async fn web_root_serves_the_spa_and_nothing_outside_it() -> anyhow::Result<()> 
     assert!(res.contains("content-type: text/javascript"), "{res}");
     assert!(res.contains("immutable"), "{res}");
 
-    // SPA routes get index.html; a missing hashed bundle does not.
     let (st, res) = http_get(addr, "/h/local/agent/a_1").await?;
     assert!(st == 200 && res.contains("<html>spa</html>"), "{res}");
     let (st, res) = http_get(addr, "/_expo/static/js/web/entry-old.js").await?;
@@ -693,10 +665,8 @@ async fn web_root_serves_the_spa_and_nothing_outside_it() -> anyhow::Result<()> 
         "{res}"
     );
 
-    // The daemon's own routes win over the SPA.
     let (st, res) = http_get(addr, "/health").await?;
     assert!(st == 200 && res.ends_with("ok"), "{res}");
-    // Unknown API paths are 404s, not the SPA page.
     for path in [
         "/api",
         "/api/nope",
@@ -724,9 +694,6 @@ async fn web_root_serves_the_spa_and_nothing_outside_it() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// A call whose handler also pushes a delta makes the server write twice in a
-/// row; without TCP_NODELAY on both ends the second write waits ~40ms for a
-/// delayed ACK. Round trips on loopback must stay well under that.
 #[tokio::test]
 async fn small_messages_are_not_delayed_by_nagle() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -807,8 +774,6 @@ async fn web_files_are_gzipped_when_asked() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The bundle is gzipped once: a second request for a content-hashed file
-/// with the same length and modification time gets the cached bytes.
 #[tokio::test]
 async fn hashed_web_files_are_compressed_once() -> anyhow::Result<()> {
     use std::io::Read;
@@ -847,7 +812,6 @@ async fn hashed_web_files_are_compressed_once() -> anyhow::Result<()> {
         anyhow::Ok(text)
     };
     assert_eq!(fetch().await?, first);
-    // Same name, length and modification time: the cached bytes.
     std::fs::write(&file, "let b = 2;\n".repeat(1000))?;
     std::fs::File::options()
         .write(true)
@@ -857,9 +821,6 @@ async fn hashed_web_files_are_compressed_once() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Requests are unauthenticated: other spellings of a file's path (empty or
-/// dot segments, percent escapes) are served uncompressed, so they cannot
-/// force a fresh compression each.
 #[tokio::test]
 async fn only_plain_web_paths_are_gzipped() -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -905,10 +866,6 @@ async fn only_plain_web_paths_are_gzipped() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `token.web_code` → `GET /login?code=` (a confirm page) → `POST /login` →
-/// cookie → a WebSocket that authenticates with only that cookie, as a
-/// browser on the same origin. The browser's token belongs to the account
-/// that asked for the code, never the owner.
 #[tokio::test]
 async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Result<()> {
     use paseo_core::permissions::{Permission, PermissionSet};
@@ -981,8 +938,6 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
     let post = |origin: String, code: String| post_with(origin, code, String::new());
     let code_value = code["code"].as_str().unwrap_or_default().to_string();
 
-    // A GET (a link unfurler, a mail scanner, prefetch) only gets the
-    // confirm page: no cookie, and the code stays valid.
     for _ in 0..2 {
         let res = get(path.clone()).await?;
         assert!(res.starts_with("HTTP/1.1 200"), "{res}");
@@ -991,8 +946,6 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
             res.contains("method=post") && res.contains(&code_value),
             "{res}"
         );
-        // With `no-referrer` a browser posts the form with `Origin: null`,
-        // which the origin check refuses: sign-in could never succeed.
         assert!(
             res.to_ascii_lowercase()
                 .contains("referrer-policy: same-origin"),
@@ -1001,14 +954,12 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
     }
     assert_eq!(named("laptop-browser").await?, 0, "GET mints nothing");
 
-    // A POST from a foreign origin is refused and does not spend the code.
     let res = post("http://evil.example".into(), code_value.clone()).await?;
     assert!(res.starts_with("HTTP/1.1 403"), "{res}");
 
     let res = post("null".into(), code_value.clone()).await?;
     assert!(res.starts_with("HTTP/1.1 403"), "{res}");
 
-    // What a browser sends when the confirm page's form is submitted.
     let browser = format!(
         "Referer: http://localhost:{port}{path}\r\nSec-Fetch-Site: same-origin\r\n\
          Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-User: ?1\r\n\
@@ -1042,13 +993,11 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
         "the browser signs in as the account that asked for the code"
     );
 
-    // The code works once.
     let again = post(format!("http://localhost:{port}"), code_value).await?;
     assert!(again.starts_with("HTTP/1.1 401"), "{again}");
     assert!(get(path).await?.starts_with("HTTP/1.1 401"));
     assert_eq!(named("laptop-browser").await?, 1);
 
-    // A browser socket: cookie only, same-origin `Origin`.
     let mut req = format!(
         "ws://localhost:{}/ws",
         addr.rsplit(':').next().unwrap_or_default()
@@ -1126,7 +1075,6 @@ async fn attention_clear_by_id_target_and_kind() -> anyhow::Result<()> {
     );
     assert!(attention::list(&ctx).await?.is_empty());
 
-    // Agents may not clear.
     let agent = Caller::Agent {
         name: "agent:a".into(),
         agent_id: "agt_a".into(),
@@ -1144,7 +1092,6 @@ async fn attention_clear_by_id_target_and_kind() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Open `/ws` with a token and browser `Host`/`Origin`; the response status.
 async fn browser_ws_status(
     url: &str,
     token: &str,
@@ -1163,9 +1110,6 @@ async fn browser_ws_status(
     }
 }
 
-/// A daemon on loopback is one server under `localhost`, `127.0.0.1` and
-/// `[::1]`: a page from one may open the socket under another, on the same
-/// port. Other names and other ports are still foreign.
 #[tokio::test]
 async fn loopback_names_are_one_origin_on_a_loopback_daemon() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1199,12 +1143,10 @@ async fn loopback_names_are_one_origin_on_a_loopback_daemon() -> anyhow::Result<
         );
     }
     for (host, origin) in [
-        // Another port on loopback is another server.
         (
             format!("localhost:{port}"),
             "http://127.0.0.1:1".to_string(),
         ),
-        // Rebound or foreign names never alias loopback.
         (
             format!("localhost:{port}"),
             format!("http://evil.com:{port}"),
@@ -1227,8 +1169,6 @@ async fn loopback_names_are_one_origin_on_a_loopback_daemon() -> anyhow::Result<
     Ok(())
 }
 
-/// The header wins over `?token=`, and a stale cookie does not shadow a
-/// valid `?token=` (browsers cannot set WebSocket headers).
 #[tokio::test]
 async fn ws_token_sources_first_valid_wins() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1271,8 +1211,6 @@ async fn ws_token_sources_first_valid_wins() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A hello with another protocol version gets `version_mismatch` naming the
-/// daemon's version, then the connection ends without a welcome.
 #[tokio::test]
 async fn hello_with_another_protocol_is_refused() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1301,7 +1239,6 @@ async fn hello_with_another_protocol_is_refused() -> anyhow::Result<()> {
         "{}",
         err.message
     );
-    // Nothing else arrives: the socket closes or errors out.
     let rest = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(m)) = ws.next().await {
             if let Message::Text(t) = m {
@@ -1315,7 +1252,6 @@ async fn hello_with_another_protocol_is_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A socket that never says hello is closed with `CLOSE_NO_HELLO`.
 #[tokio::test]
 async fn missing_hello_closes_with_4001() -> anyhow::Result<()> {
     let mut config = Config::default();
@@ -1340,7 +1276,6 @@ async fn missing_hello_closes_with_4001() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// No token at all is refused, from loopback too.
 #[tokio::test]
 async fn a_connection_without_a_token_is_refused() -> anyhow::Result<()> {
     let (_ctx, url) = start().await?;
@@ -1353,8 +1288,6 @@ async fn a_connection_without_a_token_is_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Loopback is not trusted: a connection from 127.0.0.1 with no token (no
-/// header, query or cookie) is refused with 401 before the upgrade.
 #[tokio::test]
 async fn loopback_without_a_token_is_unauthorized() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1371,7 +1304,6 @@ async fn loopback_without_a_token_is_unauthorized() -> anyhow::Result<()> {
         status(format!("{url}?token=").into_client_request()?).await?,
         401
     );
-    // The same socket opens with a token.
     let (_, token) = ctx.auth.issue_client("cli").await?;
     let mut req = url.as_str().into_client_request()?;
     req.headers_mut()
@@ -1380,8 +1312,6 @@ async fn loopback_without_a_token_is_unauthorized() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Calls run concurrently, but an ordered method (terminal keys) runs in the
-/// order its calls arrived on the connection, even when earlier calls are slower.
 #[tokio::test]
 async fn ordered_methods_run_in_arrival_order() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -1395,7 +1325,6 @@ async fn ordered_methods_run_in_arrival_order() -> anyhow::Result<()> {
             let log = log.clone();
             async move {
                 let n = p["n"].as_u64().unwrap_or(0);
-                // Earlier calls sleep longer, so unordered calls would finish reversed.
                 tokio::time::sleep(Duration::from_millis(40 - 2 * n)).await;
                 log.lock()
                     .map_err(|_| paseo_core::ApiError::internal("poisoned"))?
@@ -1428,9 +1357,6 @@ async fn ordered_methods_run_in_arrival_order() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A wrong or revoked token opens the socket and gets a 4003 close, which a
-/// browser can see (a refused handshake's status it cannot). The Rust client
-/// reports it as unauthorized.
 #[tokio::test]
 async fn a_wrong_token_gets_a_4003_close() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1461,8 +1387,6 @@ async fn a_wrong_token_gets_a_4003_close() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The local socket serves the same protocol without a token, as a client,
-/// and only to this user (0600).
 #[cfg(unix)]
 #[tokio::test]
 async fn local_socket_needs_no_token() -> anyhow::Result<()> {
@@ -1470,7 +1394,6 @@ async fn local_socket_needs_no_token() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (ctx, url) = start().await?;
     let path = dir.path().join(paseo_core::server::SOCKET_FILE);
-    // A stale socket file (a crashed daemon) is replaced.
     drop(std::os::unix::net::UnixListener::bind(&path)?);
     tokio::spawn({
         let (ctx, path) = (ctx.clone(), path.clone());
@@ -1490,7 +1413,6 @@ async fn local_socket_needs_no_token() -> anyhow::Result<()> {
     let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
-    // A client-only method answers; the caller is a client named `local`.
     let tokens = client.call("token.list", Value::Null, None).await?;
     assert!(tokens.is_array(), "{tokens}");
     let issued = client
@@ -1498,14 +1420,11 @@ async fn local_socket_needs_no_token() -> anyhow::Result<()> {
         .await?;
     assert!(issued["token"].is_string());
 
-    // TCP still needs a token.
     assert!(Client::connect(&url, "nope").await.is_err());
 
-    // A second daemon on the same home refuses the live socket.
     let second = paseo_core::server::serve_unix(ctx.clone(), &path).await;
     assert!(second.is_err());
 
-    // Shutdown removes the socket.
     client.shutdown().await;
     ctx.cancel.cancel();
     for _ in 0..100 {
@@ -1518,8 +1437,6 @@ async fn local_socket_needs_no_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A call the client has stopped waiting for still runs to completion; only its reply is dropped.
-/// A dropped connection ends its subscriptions, as the TypeScript daemon does.
 #[tokio::test]
 async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -1569,7 +1486,6 @@ async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyho
             .into(),
     ))
     .await?;
-    // Let the server take the call and the subscription, then drop the socket before either answers.
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(ws);
 
@@ -1590,8 +1506,6 @@ async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyho
     Ok(())
 }
 
-/// `daemon.clients.list` shows a connected client's own identity, cleaned, with the address the
-/// daemon observed, and drops it when the connection closes.
 #[tokio::test]
 async fn clients_list_shows_each_connection_with_its_identity() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1646,7 +1560,6 @@ async fn clients_list_shows_each_connection_with_its_identity() -> anyhow::Resul
     Ok(())
 }
 
-/// `daemon.clients` is live: a subscriber gets the list, then each change as a fresh list.
 #[tokio::test]
 async fn clients_topic_sends_the_list_then_each_change() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1676,7 +1589,6 @@ async fn clients_topic_sends_the_list_then_each_change() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The welcome names the connection's own entry in `daemon.clients`, so a client can mark it.
 #[tokio::test]
 async fn welcome_names_the_connections_own_entry_in_clients() -> anyhow::Result<()> {
     let (ctx, url) = start().await?;
@@ -1716,9 +1628,6 @@ async fn welcome_names_the_connections_own_entry_in_clients() -> anyhow::Result<
     Ok(())
 }
 
-/// A fenced prefix answers what nothing registered there with `unavailable`
-/// and the reason, for methods and topics; registered names and other
-/// prefixes are unchanged.
 #[tokio::test]
 async fn fenced_prefixes_answer_unavailable() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -1788,9 +1697,6 @@ async fn agent_input_cancels_the_local_update_countdown_before_dispatch() -> any
     Ok(())
 }
 
-/// A connection's hello names the device its calls carry as their origin
-/// (`paseo_core::origin`), with the account of the token it signed in with; a hello without a
-/// device kind, from an older client, carries an unknown device.
 #[tokio::test]
 async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -1854,7 +1760,6 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
     })
     .await?;
     assert_eq!(old, json!({"kind": "device", "account_id": "owner"}));
-    // Internal calls carry none.
     let internal = ctx
         .call_local(Caller::Internal, "test.origin", Value::Null, None, None)
         .await?;
@@ -1862,14 +1767,10 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
     Ok(())
 }
 
-// ---------------------------------------------------------------- access.*
-
-/// A daemon with `access.*` and the connected-clients registry, its home in a temp dir.
 async fn start_access() -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
     start_access_with(|_| {}).await
 }
 
-/// [`start_access`] with more methods.
 async fn start_access_with(
     more: impl FnOnce(&mut paseo_core::Registry),
 ) -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
@@ -1903,7 +1804,6 @@ const VIEWER: &[paseo_core::Permission] = &[
     paseo_core::Permission::WorkspaceRead,
 ];
 
-/// A client on a new account holding `permissions`: `(account id, token id, client)`.
 async fn account_client(
     ctx: &Ctx,
     url: &str,
@@ -1966,7 +1866,6 @@ async fn the_owner_lists_accounts_and_a_viewer_is_refused_management() -> anyhow
     assert_eq!(status["currentAccount"]["id"], "owner");
     assert_eq!(status["policy"]["mode"], "protected");
 
-    // A viewer sees the directory without grants, and devices only on its own account.
     let list = viewer.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(find(&list, &viewer_id)["permissions"], Value::Null);
     assert!(find(&list, &viewer_id)["credentials"].is_array());
@@ -1990,7 +1889,6 @@ async fn the_owner_lists_accounts_and_a_viewer_is_refused_management() -> anyhow
             "{method}"
         );
     }
-    // Its own label is self-service; its own permissions are not.
     viewer
         .call(
             "access.account.update",
@@ -2048,7 +1946,6 @@ async fn an_account_cannot_grant_permissions_it_lacks() -> anyhow::Result<()> {
         Some(grants(&[WorkspaceRead]))
     );
 
-    // Only the owner touches the owner, and the owner's grants are fixed.
     forbidden(
         manager
             .call(
@@ -2098,7 +1995,6 @@ async fn revoking_an_account_or_credential_cuts_its_open_session() -> anyhow::Re
         .ok_or_else(|| anyhow::anyhow!("the owner was revoked"))?;
     assert_eq!(err.code, code::BAD_REQUEST);
 
-    // A device revokes its own credential without access.manage, never another's.
     let (_, phone, viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
     let owner_credential = ctx
         .auth
@@ -2159,7 +2055,6 @@ async fn evicting_closes_with_4401_and_the_device_reconnects() -> anyhow::Result
         phone.close_reason().map(|(code, _)| code),
         Some(paseo_core::server::CLOSE_EVICTED)
     );
-    // Nothing was revoked: the same token connects again.
     let again = Client::connect(&url, &token).await?;
     again.call("access.status.get", json!({}), None).await?;
 
@@ -2172,8 +2067,6 @@ async fn evicting_closes_with_4401_and_the_device_reconnects() -> anyhow::Result
     Ok(())
 }
 
-/// A delegated manager evicts accounts' sessions but not those without an
-/// account (cluster peer links, agents): those are the owner's to cut.
 #[tokio::test]
 async fn only_the_owner_evicts_a_session_without_an_account() -> anyhow::Result<()> {
     use paseo_core::Permission::*;
@@ -2206,8 +2099,6 @@ async fn only_the_owner_evicts_a_session_without_an_account() -> anyhow::Result<
     Ok(())
 }
 
-/// `token.list` and `token.revoke` give a delegated manager only other
-/// accounts' devices: never the owner's, a cluster `link:` token or an agent's.
 #[tokio::test]
 async fn a_manager_lists_and_revokes_only_other_accounts_tokens() -> anyhow::Result<()> {
     use paseo_core::Permission::*;
@@ -2377,14 +2268,10 @@ async fn the_accounts_topic_sends_the_directory_after_each_change() -> anyhow::R
     Ok(())
 }
 
-// ---------------------------------------------------------------- invitations
-
-/// A fresh client token in the standard format, as a redeeming client makes one.
 fn new_token() -> String {
     format!("psk_{}", paseo_core::ids::secret(24))
 }
 
-/// A `new_account` invitation from `issuer`: the secret.
 async fn invite(
     issuer: &Client,
     label: &str,
@@ -2400,7 +2287,6 @@ async fn invite(
     Ok(r["token"].as_str().unwrap_or_default().to_string())
 }
 
-/// The TS hello rejection reason a refused redemption names.
 fn refused_reason(r: anyhow::Result<Client>) -> anyhow::Result<String> {
     let err = r
         .err()
@@ -2441,7 +2327,6 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
         status["currentAccount"]["permissions"],
         json!(["daemon.read", "workspace.read"])
     );
-    // The viewer cannot manage, so it cannot invite.
     forbidden(
         guest
             .call(
@@ -2456,7 +2341,6 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
         .await?;
     assert_eq!(pending["invitations"], json!([]));
 
-    // A second redemption, with another token, is refused and creates nothing.
     assert_eq!(
         refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
         "invite_used"
@@ -2464,8 +2348,6 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list).len(), 2);
 
-    // The redeemed token connects on its own, and a retried hello with the same pair
-    // (a lost welcome) connects as it again.
     let again = Client::connect(&url, &token).await?;
     let status = again.call("access.status.get", json!({}), None).await?;
     assert_eq!(status["currentAccount"]["id"], account);
@@ -2475,7 +2357,6 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
     Ok(())
 }
 
-/// A socket opened with `token` and one hello sent, with no reply read yet.
 async fn send_hello(url: &str, token: &str, hello: Value) -> anyhow::Result<Ws> {
     let mut req = url.into_client_request()?;
     req.headers_mut()
@@ -2486,7 +2367,6 @@ async fn send_hello(url: &str, token: &str, hello: Value) -> anyhow::Result<Ws> 
     Ok(ws)
 }
 
-/// The next text message, as raw JSON.
 async fn next_json(ws: &mut Ws) -> anyhow::Result<Value> {
     Ok(serde_json::to_value(next_msg(ws).await?)?)
 }
@@ -2503,7 +2383,6 @@ async fn an_identify_hello_names_the_host_and_spends_nothing() -> anyhow::Result
     identify["identify"] = json!(true);
     let identity = json!({"identity": {"host": ctx.host_id}});
 
-    // Hanging up after the answer leaves the invitation pending and the token unknown.
     let mut ws = send_hello(&url, &token, identify.clone()).await?;
     assert_eq!(next_json(&mut ws).await?, identity);
     ws.close(None).await?;
@@ -2513,7 +2392,6 @@ async fn an_identify_hello_names_the_host_and_spends_nothing() -> anyhow::Result
     assert_eq!(pending["invitations"][0]["targetLabel"], "Guest");
     assert!(Client::connect(&url, &token).await.is_err());
 
-    // The answer is the same for an unknown invitation and a known token, so it checks neither.
     let mut bogus = identify.clone();
     bogus["invite"] = json!("paseo_inv_unknown");
     let mut ws = send_hello(&url, &token, bogus).await?;
@@ -2521,7 +2399,6 @@ async fn an_identify_hello_names_the_host_and_spends_nothing() -> anyhow::Result
     let mut ws = send_hello(&url, &owner_token, identify.clone()).await?;
     assert_eq!(next_json(&mut ws).await?, identity);
 
-    // It admits nobody: only a hello may follow, and one identify per connection.
     let mut ws = send_hello(&url, &token, identify.clone()).await?;
     assert_eq!(next_json(&mut ws).await?, identity);
     ws.send(Message::Text(
@@ -2539,7 +2416,6 @@ async fn an_identify_hello_names_the_host_and_spends_nothing() -> anyhow::Result
     .await?;
     assert_eq!(next_json(&mut ws).await?["err"]["code"], code::BAD_REQUEST);
 
-    // A normal hello on the same connection redeems.
     let mut ws = send_hello(&url, &token, identify).await?;
     assert_eq!(next_json(&mut ws).await?, identity);
     ws.send(Message::Text(json!({ "hello": redeem }).to_string().into()))
@@ -2568,7 +2444,6 @@ async fn racing_redemptions_of_one_invitation_admit_one() -> anyhow::Result<()> 
         }
     }
     assert_eq!(admitted, 1);
-    // A secret the host never issued is another refusal.
     assert_eq!(
         refused_reason(Client::redeem(&url, "paseo_inv_unknown", &new_token()).await)?,
         "invalid_invite"
@@ -2639,7 +2514,6 @@ async fn a_malformed_client_token_is_refused_and_leaves_the_invitation() -> anyh
     let upper = new_token().to_uppercase().replacen("PSK_", "psk_", 1);
     let short = format!("psk_{}", paseo_core::ids::secret(16));
     for bad in [upper, short, "hunter2".to_string()] {
-        // An off-format token never reaches redemption: it is an invalid token.
         assert!(
             Client::redeem(&url, &secret, &bad)
                 .await
@@ -2647,14 +2521,12 @@ async fn a_malformed_client_token_is_refused_and_leaves_the_invitation() -> anyh
             "{bad}"
         );
     }
-    // The client's token must be a fresh one: an existing token is not re-assigned.
     let (_, existing) = ctx.auth.issue_client("other").await?;
     ctx.auth.revoke("other").await?;
     assert_eq!(
         refused_reason(Client::redeem(&url, &secret, &existing).await)?,
         "invalid_credential"
     );
-    // Nothing was consumed.
     Client::redeem(&url, &secret, &new_token()).await?;
     Ok(())
 }
@@ -2685,7 +2557,6 @@ async fn an_issuer_grants_only_what_it_holds_and_dies_with_its_authority() -> an
         .ok_or_else(|| anyhow::anyhow!("a manager invited to the owner account"))?;
     assert_eq!(err.code, code::FORBIDDEN);
 
-    // Narrowing the issuer kills its pending invitation.
     let narrowed = invite(&manager, "Guest", VIEWER).await?;
     owner
         .call(
@@ -2699,7 +2570,6 @@ async fn an_issuer_grants_only_what_it_holds_and_dies_with_its_authority() -> an
         "invalid_invite"
     );
 
-    // So does revoking it.
     let (other_id, _, other) = account_client(&ctx, &url, "Other", manager_grants).await?;
     let orphan = invite(&other, "Guest", VIEWER).await?;
     owner
@@ -2714,7 +2584,6 @@ async fn an_issuer_grants_only_what_it_holds_and_dies_with_its_authority() -> an
         "invite_used"
     );
 
-    // The owner invites another device onto its own account.
     let r = owner
         .call(
             "access.invitation.create",
@@ -2745,7 +2614,6 @@ async fn revoking_a_redeemed_account_cuts_its_session_and_refuses_reconnects() -
     let status = session.call("access.status.get", json!({}), None).await?;
     let account = status["currentAccount"]["id"].clone();
 
-    // Narrowing cuts the open session; it reconnects under the new grants.
     owner
         .call(
             "access.account.update",
@@ -2772,12 +2640,10 @@ async fn revoking_a_redeemed_account_cuts_its_session_and_refuses_reconnects() -
     let err = Client::connect(&url, &token).await.err();
     let err = err.ok_or_else(|| anyhow::anyhow!("a revoked account reconnected"))?;
     assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
-    // Nor does its old invitation pair bring it back.
     assert!(Client::redeem(&url, &secret, &token).await.is_err());
     Ok(())
 }
 
-/// Refuses every new account, as a cluster with an older member live does.
 struct OlderMemberLive;
 
 impl paseo_core::auth::AccountGate for OlderMemberLive {
@@ -2807,8 +2673,6 @@ async fn a_redemption_the_cluster_gate_refuses_leaves_the_invitation_pending() -
     Ok(())
 }
 
-// ---------------------------------------------------------------- Hub external accounts
-
 const HUB: &[paseo_core::Permission] = &[
     paseo_core::Permission::AccessManage,
     paseo_core::Permission::DaemonRead,
@@ -2816,7 +2680,6 @@ const HUB: &[paseo_core::Permission] = &[
     paseo_core::Permission::HubExecute,
 ];
 
-/// `access.account.upsert_external` from `by` for `subject` at the Hub.
 async fn upsert(
     by: &Client,
     subject: &str,
@@ -2833,8 +2696,6 @@ async fn upsert(
     Ok(r["account"].clone())
 }
 
-/// The owner links the Hub as a service account holding `permissions` and
-/// connects it: `(account id, client)`.
 async fn hub_client(
     ctx: &Ctx,
     url: &str,
@@ -2854,8 +2715,6 @@ async fn hub_client(
     Ok((id, Client::connect(url, &token).await?))
 }
 
-/// TS `requireManagePermission`: the Hub creates linked accounts only with
-/// `access.manage`, whatever else it holds.
 #[tokio::test]
 async fn a_hub_without_access_manage_cannot_link_accounts() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;
@@ -2882,7 +2741,6 @@ async fn a_hub_without_access_manage_cannot_link_accounts() -> anyhow::Result<()
     Ok(())
 }
 
-/// TS `enforcePermissionCeiling`: a delegating principal grants only what it holds.
 #[tokio::test]
 async fn a_hub_links_accounts_only_within_its_own_grants() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;
@@ -2902,7 +2760,6 @@ async fn a_hub_links_accounts_only_within_its_own_grants() -> anyhow::Result<()>
     }
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list).len(), 2, "nothing was linked");
-    // Nor may it widen an account it linked earlier.
     let ada = upsert(
         &hub,
         "usr_ada",
@@ -2924,7 +2781,6 @@ async fn a_hub_links_accounts_only_within_its_own_grants() -> anyhow::Result<()>
         find(&list, ada["id"].as_str().unwrap_or_default())["permissions"],
         json!(["workspace.read"])
     );
-    // Empty or unknown permissions are refused as TS's schema refuses them.
     let err = upsert(&hub, "usr_bob", "Bob", json!({"permissions": []}))
         .await
         .err()
@@ -2933,8 +2789,6 @@ async fn a_hub_links_accounts_only_within_its_own_grants() -> anyhow::Result<()>
     Ok(())
 }
 
-/// TS `upsertExternalAccount`: one account per `(provider, subject)`; a repeat
-/// updates it in place, and a revoked one comes back only on request.
 #[tokio::test]
 async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;
@@ -2955,8 +2809,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
     assert_eq!(created["permissions"], json!(["workspace.read"]));
     assert_eq!(created["metadata"], json!({"team": "core"}));
 
-    // The same subject, trimmed, is the same account: label, grants and
-    // metadata update in place.
     let (_, token) = ctx.auth.issue_client_for("ada", &id).await?;
     let ada = Client::connect(&url, &token).await?;
     let again = upsert(
@@ -2973,8 +2825,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
         json!(["daemon.read", "workspace.read"])
     );
     assert_eq!(again["metadata"], json!({"unix": "ada"}));
-    // A change of grants reconnects her open session under the new ones, as
-    // `access.account.update` does on RS.
     tokio::time::timeout(Duration::from_secs(5), ada.closed()).await?;
     let ada = Client::connect(&url, &token).await?;
     let same = upsert(
@@ -2992,7 +2842,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
         "an unchanged upsert cut the session"
     );
 
-    // Another provider's subject is another account.
     let other = upsert(
         &hub,
         "usr_ada",
@@ -3004,7 +2853,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list).len(), 4, "owner, Hub, Ada and Okta Ada");
 
-    // Revoked: refused unless the caller asks to reactivate.
     owner
         .call("access.account.revoke", json!({"accountId": id}), None)
         .await?;
@@ -3027,8 +2875,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
     .await?;
     assert_eq!(back["label"], "Ada Back");
     assert_eq!(back["metadata"], json!({"unix": "ada"}));
-    // Revocation is final on RS (a cluster tombstone): the subject moves to a
-    // new account, and the revoked token stays dead.
     assert_ne!(back["id"], id.as_str());
     assert!(Client::connect(&url, &token).await.is_err());
     let again = upsert(
@@ -3042,9 +2888,6 @@ async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()>
     Ok(())
 }
 
-/// TS `revokeAccount` revokes one principal. Revoking the Hub cuts the Hub's
-/// sessions and kills the invitations it issued; the accounts it linked are
-/// their own principals and stay until the Hub or a manager revokes them.
 #[tokio::test]
 async fn revoking_the_hub_cuts_its_sessions_and_leaves_linked_accounts() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;
@@ -3085,7 +2928,6 @@ async fn revoking_the_hub_cuts_its_sessions_and_leaves_linked_accounts() -> anyh
     let status = ada.call("access.status.get", json!({}), None).await?;
     assert_eq!(status["currentAccount"]["id"], ada_id.as_str());
 
-    // A Hub with access.manage revokes the accounts it linked, which cuts them.
     let (_, hub) = {
         let next = upsert(
             &owner,
@@ -3104,8 +2946,6 @@ async fn revoking_the_hub_cuts_its_sessions_and_leaves_linked_accounts() -> anyh
     Ok(())
 }
 
-/// TS `AccessSession.promptAuthor` skips service accounts: a prompt the Hub
-/// sends records no account, a person's prompt records theirs.
 #[tokio::test]
 async fn a_service_account_is_not_a_prompt_author() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access_with(|reg| {
@@ -3140,9 +2980,6 @@ async fn a_service_account_is_not_a_prompt_author() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS `access.policy.set`: `access.manage`, and no change may turn access
-/// control off. RS always requires a token, as a TS daemon with
-/// `PASEO_PASSWORD` set does, and its relay latch is always on.
 #[tokio::test]
 async fn the_access_policy_needs_access_manage_and_stays_protected() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;
@@ -3361,7 +3198,6 @@ async fn session_scope_checks_agent_workspace_before_dispatch_and_filters_lists(
                 .await,
         )?;
     }
-    // An agent's usage is as private as the agent; the host's own reports are not scoped.
     for params in [
         json!({}),
         json!({"agent_id":null}),

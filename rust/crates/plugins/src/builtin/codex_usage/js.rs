@@ -1,24 +1,16 @@
-//! The few JavaScript semantics the TS plugin's output depends on: `Number()` coercion (zod's
-//! `z.coerce.number()`), `Date#toISOString`, `encodeURIComponent`, number-to-string and Node's
-//! posix `path.join`. Keeping them exact keeps window ids, account keys and timestamps identical
-//! to the TS plugin's.
-
 use serde_json::Value;
 
-/// `Number(value)`. NaN when JavaScript would produce NaN.
 pub fn to_number(value: &Value) -> f64 {
     match value {
         Value::Null => 0.0,
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
         Value::String(s) => string_to_number(s),
-        // `Number([])` is 0, `Number([x])` is `Number(String(x))`, anything longer is NaN.
         Value::Array(items) => match items.as_slice() {
             [] => 0.0,
             [one] => match one {
                 Value::Null => 0.0,
                 Value::Array(_) | Value::Number(_) | Value::String(_) => to_number(one),
-                // `String(true)` is "true" and `String({})` is "[object Object]".
                 Value::Bool(_) | Value::Object(_) => f64::NAN,
             },
             _ => f64::NAN,
@@ -67,8 +59,6 @@ fn string_to_number(s: &str) -> f64 {
     s.parse().unwrap_or(f64::NAN)
 }
 
-/// `digits [. digits] [e [+-] digits]` or `. digits [e ...]`, the StrUnsignedDecimalLiteral
-/// grammar. Rust's float parser also takes "inf" and "nan", which JavaScript does not.
 fn is_decimal_literal(s: &str) -> bool {
     let (mantissa, exponent) = match s.find(['e', 'E']) {
         Some(i) => (&s[..i], Some(&s[i + 1..])),
@@ -94,7 +84,6 @@ fn is_decimal_literal(s: &str) -> bool {
     }
 }
 
-/// `String(n)` for the values that reach labels and ids.
 pub fn number_to_string(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e21 {
         format!("{n:.0}")
@@ -103,12 +92,10 @@ pub fn number_to_string(n: f64) -> String {
     }
 }
 
-/// `new Date(ms).toISOString()`; `None` where JavaScript throws "Invalid time value".
 pub fn iso_from_millis(ms: f64) -> Option<String> {
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return None;
     }
-    // TimeClip truncates toward zero; the cast is exact within the range checked above.
     #[allow(clippy::cast_possible_truncation)]
     let ms = ms.trunc() as i64;
     let days = ms.div_euclid(86_400_000);
@@ -130,7 +117,6 @@ pub fn iso_from_millis(ms: f64) -> Option<String> {
     ))
 }
 
-/// Howard Hinnant's `civil_from_days`.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -145,7 +131,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month as u32, day as u32)
 }
 
-/// `encodeURIComponent`.
 pub fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for byte in s.bytes() {
@@ -158,9 +143,6 @@ pub fn encode_uri_component(s: &str) -> String {
     out
 }
 
-/// Node's posix `path.join`: joins the non-empty parts and normalizes `.`, `..` and repeated
-/// separators. Paths land in the account input and its hashed key, so they must match the TS
-/// byte for byte.
 pub fn path_join(parts: &[&str]) -> String {
     let joined = parts
         .iter()

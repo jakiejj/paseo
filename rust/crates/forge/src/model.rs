@@ -1,20 +1,11 @@
-//! `gh pr view --json` output and what the daemon reports from it.
-//!
-//! gh's JSON is loose: `reviewDecision` is `""` when there is none, pending
-//! check runs carry `completedAt: "0001-01-01T00:00:00Z"`, and the rollup mixes
-//! check runs and commit statuses. Parsing never fails on an odd field; a check
-//! it cannot read is dropped.
-
 use std::collections::HashMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Fields asked of `gh pr view --json`.
 pub const PR_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergedAt,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup";
 
-/// Raw `gh pr view --json PR_FIELDS`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GhPr {
@@ -160,7 +151,6 @@ pub struct ForgeStatus {
     pub pr: Option<PullRequest>,
 }
 
-/// gh prints Go's zero time for unset timestamps.
 fn time(s: Option<String>) -> Option<String> {
     s.filter(|t| !t.is_empty() && !t.starts_with("0001-01-01"))
 }
@@ -211,13 +201,11 @@ pub fn parse_pr(json: &str) -> Result<PullRequest, serde_json::Error> {
     })
 }
 
-/// One rollup node, either kind.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Node {
     #[serde(default, rename = "__typename")]
     typename: String,
-    // CheckRun
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -230,7 +218,6 @@ struct Node {
     workflow_name: Option<String>,
     #[serde(default)]
     completed_at: Option<String>,
-    // StatusContext
     #[serde(default)]
     context: Option<String>,
     #[serde(default)]
@@ -239,14 +226,10 @@ struct Node {
     target_url: Option<String>,
     #[serde(default)]
     created_at: Option<String>,
-    // Both
     #[serde(default)]
     started_at: Option<String>,
 }
 
-/// `statusCheckRollup` is a list of nodes (gh) or `{contexts: [...]}` (the
-/// GraphQL shape). A check that ran more than once (a re-run) keeps its latest
-/// run.
 pub fn parse_rollup(v: &Value) -> Vec<Check> {
     let nodes = match v {
         Value::Array(a) => a,
@@ -299,7 +282,6 @@ pub fn parse_rollup(v: &Value) -> Vec<Check> {
             }
             _ => continue,
         };
-        // RFC 3339 UTC strings order like the times they name.
         match recency.get_mut(&check.name) {
             Some((i, seen)) if when >= *seen => {
                 *seen = when;
@@ -338,8 +320,6 @@ fn context_status(state: Option<&str>) -> CheckStatus {
     }
 }
 
-/// Any failure (a cancelled run counts) fails; else anything pending is
-/// pending; else success. Only skipped checks count as success too.
 pub fn checks_state(checks: &[Check]) -> ChecksState {
     if checks.is_empty() {
         ChecksState::None
@@ -355,7 +335,6 @@ pub fn checks_state(checks: &[Check]) -> ChecksState {
     }
 }
 
-/// `https://github.com/o/r/pull/12` → 12. gh prints the new PR's URL last.
 pub fn pr_number_from_url(s: &str) -> Option<u64> {
     let url = s
         .lines()
@@ -370,7 +349,6 @@ pub fn pr_number_from_url(s: &str) -> Option<u64> {
         .ok()
 }
 
-/// The new PR's URL from `gh pr create` stdout.
 pub fn pr_url(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -404,7 +382,6 @@ mod tests {
         assert_eq!(names, ["build", "lint", "test", "ci/circleci", "codecov"]);
         let by = |n: &str| pr.checks.iter().find(|c| c.name == n).map(|c| c.status);
         assert_eq!(by("build"), Some(CheckStatus::Success));
-        // `test` failed, then a re-run is in progress: the latest run wins.
         assert_eq!(by("test"), Some(CheckStatus::Pending));
         assert_eq!(by("lint"), Some(CheckStatus::Skipped));
         assert_eq!(by("ci/circleci"), Some(CheckStatus::Failure));

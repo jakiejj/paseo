@@ -1,12 +1,3 @@
-//! What a session's options mean: thinking levels, Ultracode, fast mode, and the model change that
-//! reconciles them. Port of the option rules of `ClaudeAgentSession` (agent.ts: `setModel`,
-//! `setThinkingOption`, `applyEffortToRunningQuery`, `applyOptions`, `resolveUltracodeSetting`,
-//! `resolveFastModeSetting`, `resolveThinkingConfig`, `initializeLaunchedQuery`) and of the worker's
-//! answers (rs-worker.ts `options` and `setOption`).
-//!
-//! The functions say what changes and what the running CLI must be told. The transport sends
-//! those messages and decides when a new process is needed.
-
 use serde_json::{Map, Value, json};
 
 use super::js;
@@ -14,48 +5,32 @@ use super::manifest::{
     Capabilities, DISABLED_THINKING_OPTION_ID, Effort, ULTRACODE_THINKING_OPTION_ID,
 };
 
-/// The option state of one session: the fields of `ClaudeAgentSession.config` the options set,
-/// plus what the worker reported last (`effort`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OptionState {
-    /// `config.model`: `None` is Claude Code's default model.
     pub model: Option<String>,
-    /// `lastOptionsModel`: the model of the last launch or change, or the one Claude reported
-    /// since. The options shown follow it.
     pub last_model: Option<String>,
-    /// `config.thinkingOptionId`: `None` is the default thinking.
     pub thinking: Option<String>,
-    /// The worker's `effort`: what it last reported as the thinking level. It starts at
-    /// `default` whatever the stored thinking level is.
     pub effort_seen: String,
-    /// `providerOptions.fast_mode === true` (the worker's `fast`).
     pub fast_mode: bool,
-    /// `providerOptions.ultracode`: `None` is unset.
     pub ultracode: Option<bool>,
-    /// `supportsIndependentClaudeUltracode` of the installed Claude Code.
     pub independent_ultracode: bool,
 }
 
-/// A model change in progress: what `setModel` keeps to undo it, and what it still has to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelChange {
     previous_model: Option<String>,
     previous_last_model: Option<String>,
     previous_thinking: Option<String>,
     previous_ultracode: Option<bool>,
-    /// `reconciledThinking`: the thinking level the new model falls back to (`Some(None)` is the
-    /// default). The next launch must start a new process for it.
     pub reconciled: Option<Option<String>>,
 }
 
-/// Port of `isClaudeThinkingOption`.
 fn is_thinking_option(value: &str) -> bool {
     value == DISABLED_THINKING_OPTION_ID
         || value == ULTRACODE_THINKING_OPTION_ID
         || Effort::parse(value).is_some()
 }
 
-/// `assertClaudeThinkingOptionSupported`: Thinking Off needs a model that takes it.
 fn assert_thinking_supported(
     model: Option<&str>,
     thinking: &str,
@@ -71,8 +46,6 @@ fn assert_thinking_supported(
 }
 
 impl OptionState {
-    /// The state a session opens with (`ClaudeAgentSession` constructor): a stored Ultracode
-    /// thinking level turns Ultracode on when the CLI has it as its own control.
     pub(crate) fn open(
         model: Option<String>,
         thinking: Option<String>,
@@ -92,12 +65,10 @@ impl OptionState {
         }
     }
 
-    /// `getRuntimeInfo().model`.
     pub(crate) fn shown_model(&self) -> Option<&str> {
         self.last_model.as_deref().or(self.model.as_deref())
     }
 
-    /// The model Claude reports at `init`, as the catalog resolves it (`resolveRuntimeModelId`).
     pub(crate) fn observe_runtime_model(&mut self, resolved: Option<String>) {
         if resolved.is_some() {
             self.last_model = resolved;
@@ -106,7 +77,6 @@ impl OptionState {
         }
     }
 
-    /// `resolveUltracodeSetting`: the ultracode flag the CLI should run with, `None` when unset.
     pub(crate) fn resolve_ultracode(&self, caps: &Capabilities) -> Option<bool> {
         let thinking = self.thinking.as_deref();
         if !self.independent_ultracode {
@@ -124,13 +94,10 @@ impl OptionState {
         Some(ultracode && caps.supports_ultracode)
     }
 
-    /// `resolveFastModeSetting`: `None` when the model cannot take fast mode.
     pub(crate) fn resolve_fast_mode(&self, caps: &Capabilities) -> Option<bool> {
         caps.supports_fast_mode.then_some(self.fast_mode)
     }
 
-    /// The `settings` a process is launched with (`buildCliOptions`), as `[key, value]` pairs in
-    /// order. `None` when there are none.
     pub(crate) fn launch_settings(&self, caps: &Capabilities) -> Option<Value> {
         let mut settings = Vec::new();
         if let Some(fast) = self.resolve_fast_mode(caps) {
@@ -142,8 +109,6 @@ impl OptionState {
         (!settings.is_empty()).then_some(Value::Array(settings))
     }
 
-    /// The flag settings a new CLI process gets once it starts (`initializeLaunchedQuery`), or
-    /// `None` when there are none.
     pub(crate) fn startup_settings(&self, caps: &Capabilities) -> Option<Value> {
         let fast = self.resolve_fast_mode(caps);
         let ultracode = if self.independent_ultracode {
@@ -164,11 +129,6 @@ impl OptionState {
         Some(Value::Object(settings))
     }
 
-    /// `setThinkingOption` for the worker's `effort` and `thought_level` options. `caps` describe
-    /// the current model; the caller applies the returned change.
-    ///
-    /// Returns the flag settings for a running CLI, or `None` when the next prompt must start a
-    /// new process.
     pub(crate) fn set_thinking(
         &mut self,
         caps: &Capabilities,
@@ -187,7 +147,6 @@ impl OptionState {
             }
             Some(id) => return Err(format!("Unknown thinking option: {id}")),
         }
-        // Without Ultracode as its own control, leaving it switches the flag off, which restarts.
         if !self.independent_ultracode
             && normalized != Some(ULTRACODE_THINKING_OPTION_ID)
             && self.ultracode == Some(true)
@@ -198,8 +157,6 @@ impl OptionState {
         Ok(self.live_effort_settings(previous.as_deref(), caps))
     }
 
-    /// `applyEffortToRunningQuery`'s rule: a move between two effort levels changes only the
-    /// effort, which a running CLI takes as flag settings. Any other move needs a new process.
     fn live_effort_settings(&self, previous: Option<&str>, caps: &Capabilities) -> Option<Value> {
         let previous_effort =
             if self.independent_ultracode && previous == Some(ULTRACODE_THINKING_OPTION_ID) {
@@ -217,8 +174,6 @@ impl OptionState {
         Some(Value::Object(settings))
     }
 
-    /// The first half of `setModel`: the model changes, and a thinking level it cannot have is
-    /// reconciled. `caps_of` reads a model's capabilities from the current catalog.
     pub(crate) fn begin_model_change(
         &mut self,
         model: Option<String>,
@@ -226,7 +181,6 @@ impl OptionState {
     ) -> ModelChange {
         let previous_ultracode = self.resolve_ultracode(&caps_of(self.model.as_deref()));
         let previous_thinking = self.thinking.clone();
-        // `resolveReconciledThinkingOption`: Thinking Off needs a model that takes it.
         let mut reconciled = None;
         if self.thinking.as_deref() == Some(DISABLED_THINKING_OPTION_ID) {
             let caps = caps_of(model.as_deref());
@@ -247,15 +201,12 @@ impl OptionState {
         }
     }
 
-    /// Claude did not take the model: back to the one before.
     pub(crate) fn undo_model_change(&mut self, change: ModelChange) {
         self.model = change.previous_model;
         self.last_model = change.previous_last_model;
         self.thinking = change.previous_thinking;
     }
 
-    /// Claude runs the new model. The worker reports a reconciled level as its `effort`
-    /// (`thinking_option_changed`). Returns the ultracode setting to apply, when it changed.
     pub(crate) fn model_changed(
         &mut self,
         change: &ModelChange,
@@ -269,14 +220,11 @@ impl OptionState {
             .then(|| json!({"ultracode": ultracode.unwrap_or(false)}))
     }
 
-    /// The fast-mode setting to apply after a model change, when fast mode is on.
     pub(crate) fn fast_mode_after_model_change(&self, caps: &Capabilities) -> Option<Value> {
         self.fast_mode
             .then(|| json!({"fastMode": caps.supports_fast_mode}))
     }
 
-    /// `applyOptions({fast_mode})` for the worker's `fast-mode`: the flag settings for the change,
-    /// or nothing when it does not change. Fails when the model cannot take fast mode.
     pub(crate) fn plan_fast_mode(
         &self,
         enabled: bool,
@@ -291,14 +239,11 @@ impl OptionState {
         Ok((enabled != self.fast_mode).then(|| json!({"fastMode": enabled})))
     }
 
-    /// The worker's `options` for the session: the thinking level it shows and the fast-mode
-    /// control, with the levels of the current model.
     pub(crate) fn config_options(
         &self,
         levels: &[super::manifest::ThinkingOption],
         caps: &Capabilities,
     ) -> Value {
-        // Ultracode shows as `xhigh` or as its own level, as `getRuntimeInfo` reports it.
         let reported = if self.independent_ultracode
             && self.thinking.as_deref() == Some(ULTRACODE_THINKING_OPTION_ID)
         {
@@ -337,7 +282,6 @@ mod tests {
     use super::super::manifest::{CapabilityInput, ThinkingOption, create_capabilities};
     use super::*;
 
-    /// Opus 5.6: effort levels with xhigh, no fast mode, no thinking off.
     fn opus() -> Capabilities {
         create_capabilities(CapabilityInput {
             effort_levels: Some(vec![
@@ -354,7 +298,6 @@ mod tests {
         })
     }
 
-    /// Opus 5: thinking off and fast mode.
     fn opus_five() -> Capabilities {
         Capabilities {
             supports_thinking_disabled: true,
@@ -424,10 +367,8 @@ mod tests {
         let mut opts = state(Some("medium"), true);
         let live = opts.set_thinking(&opus(), "high").unwrap();
         assert_eq!(live, Some(json!({"effortLevel": "high"})));
-        // Leaving the default is not an effort level move: a new process starts.
         let mut from_default = state(None, true);
         assert_eq!(from_default.set_thinking(&opus(), "high").unwrap(), None);
-        // So is switching thinking off.
         let mut to_off = state(Some("high"), true);
         assert_eq!(to_off.set_thinking(&opus_five(), "off").unwrap(), None);
     }

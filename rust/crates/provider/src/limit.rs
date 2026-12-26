@@ -1,18 +1,11 @@
-//! Port of `limitAgentTimelineItemContent` (agent-timeline-content.ts): keeps one timeline item
-//! small enough to send and store. Budgets are UTF-8 bytes of the item's JSON. Pure.
-
 use serde_json::{Map, Value};
 
 pub const TOOL_CALL_BUDGET: usize = 64 * 1024;
 pub const ITEM_BUDGET: usize = 256 * 1024;
-/// Ids, names, paths, queries and small whole entries stay whole when later siblings are dropped.
 const SHORT_STRING: usize = 1024;
 const MAX_DEPTH: usize = 64;
 const MARKER: &str = "…[truncated]";
 
-/// The order the worker writes an item's own fields in. It decides which entries run out of
-/// budget first, and `serde_json::Map` may sort its keys. Fields inside tool input and output
-/// keep the map's order.
 const FIELDS: [&str; 22] = [
     "type",
     "callId",
@@ -43,7 +36,6 @@ fn entries(map: &Map<String, Value>, own: bool) -> Vec<(&String, &Value)> {
     if own {
         let plan = map.get("detail").is_some_and(|d| d["type"] == "plan");
         entries.sort_by_key(|(key, _)| match key.as_str() {
-            // A plan proposal lists its detail after its status and error.
             "detail" | "metadata" if plan => FIELDS.len() + 1,
             key => FIELDS
                 .iter()
@@ -54,7 +46,6 @@ fn entries(map: &Map<String, Value>, own: bool) -> Vec<(&String, &Value)> {
     entries
 }
 
-/// `(bytes / size).toFixed(1)`, which rounds halves up.
 fn format_size(bytes: usize) -> String {
     let fixed = |size: usize| {
         let tenths = (bytes * 10 + size / 2) / size;
@@ -79,12 +70,10 @@ fn char_bytes(c: char) -> usize {
     }
 }
 
-/// The bytes `text` takes inside a JSON string, without the quotes.
 fn content_bytes(text: &str) -> usize {
     text.chars().map(char_bytes).sum()
 }
 
-/// The longest prefix that takes at most `max` bytes, and what it takes.
 fn prefix(text: &str, max: usize) -> (&str, usize) {
     let mut bytes = 0;
     for (at, c) in text.char_indices() {
@@ -97,7 +86,6 @@ fn prefix(text: &str, max: usize) -> (&str, usize) {
     (text, bytes)
 }
 
-/// The JSON size of `value`, or `None` above `limit` or too deep. Stops reading once it is over.
 fn size_within(value: &Value, limit: usize, depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH {
         return None;
@@ -112,7 +100,6 @@ fn size_within(value: &Value, limit: usize, depth: usize) -> Option<usize> {
         Value::Bool(b) => add(if *b { 4 } else { 5 })?,
         Value::Number(n) => add(n.to_string().len())?,
         Value::String(s) => {
-            // Every character takes at least its own bytes.
             if s.len() + 2 > limit {
                 return None;
             }
@@ -140,7 +127,6 @@ fn size_within(value: &Value, limit: usize, depth: usize) -> Option<usize> {
     Some(bytes)
 }
 
-/// The largest cap per entry that keeps the entries, each cut to it, within `available`.
 fn find_cap(sizes: &[usize], available: usize) -> usize {
     let (mut low, mut high) = (0, sizes.iter().copied().max().unwrap_or(0));
     while low < high {
@@ -163,7 +149,6 @@ fn cut_string(text: &str, budget: usize) -> String {
         return text.into();
     }
     let mut marker = truncated_marker(total);
-    // A partial data URL is useless to every reader, so drop it whole.
     if text.starts_with("data:") {
         return if content_bytes(&marker) <= max {
             marker
@@ -190,8 +175,6 @@ fn cut_string(text: &str, budget: usize) -> String {
     format!("{kept}{marker}")
 }
 
-/// An entry of an array or a wide object with its size: whole when it fits. A short one that does
-/// not fit ends the container instead of becoming a marker, unless it is the first.
 fn fit_entry(value: &Value, available: usize, depth: usize, first: bool) -> Option<(Value, usize)> {
     if let Some(size) = size_within(value, available, depth + 1) {
         return Some((value.clone(), size));
@@ -213,7 +196,6 @@ fn fit_array(items: &[Value], budget: usize, depth: usize) -> Vec<Value> {
         let Some(available) = inner.checked_sub(used + comma).filter(|n| *n > 0) else {
             break;
         };
-        // Drops this and later elements. A marker would break typed arrays.
         let Some((next, size)) = fit_entry(item, available, depth, out.is_empty()) else {
             break;
         };
@@ -227,7 +209,6 @@ fn fit_wide(entries: &[(&String, &Value)], inner: usize, depth: usize) -> Map<St
     let (mut out, mut used) = (Map::new(), 0);
     for (key, child) in entries {
         let overhead = 3 + content_bytes(key);
-        // One key that cannot fit by itself does not cost its smaller siblings their place.
         if overhead + 1 > inner {
             continue;
         }
@@ -247,7 +228,6 @@ fn fit_wide(entries: &[(&String, &Value)], inner: usize, depth: usize) -> Map<St
     out
 }
 
-/// `own`: `map` is the item or its detail, whose fields the worker names.
 fn fit_object(
     map: &Map<String, Value>,
     budget: usize,
@@ -296,14 +276,12 @@ fn fit(value: &Value, budget: usize, depth: usize, own: bool) -> Value {
     }
 }
 
-/// A copy of `value` within `budget`, or `None` when it already is.
 pub fn limit_to(value: &Value, budget: usize) -> Option<Value> {
     size_within(value, budget, 0)
         .is_none()
         .then(|| fit(value, budget, 0, true))
 }
 
-/// A copy of a TS-shaped `item` within its budget, or `None` when it fits.
 pub fn limit(item: &Value) -> Option<Value> {
     let budget = if item["type"] == "tool_call" {
         TOOL_CALL_BUDGET
@@ -313,11 +291,8 @@ pub fn limit(item: &Value) -> Option<Value> {
     limit_to(item, budget)
 }
 
-/// The text of a message that is still growing, once it is over `budget`. What was cut is not
-/// counted, so that the text stays the same as more arrives.
 pub fn limit_streamed(text: &str, budget: usize) -> Option<String> {
     let max = budget.saturating_sub(content_bytes(MARKER));
-    // No character takes more than six times its own bytes.
     if text.len() * 6 <= max {
         return None;
     }
@@ -339,7 +314,6 @@ mod tests {
             "error": null, "detail": detail})
     }
 
-    /// The copy fits, and limiting it again changes nothing.
     fn cut(item: &Value) -> Value {
         let budget = if item["type"] == "tool_call" {
             TOOL_CALL_BUDGET
@@ -363,7 +337,6 @@ mod tests {
 
     #[test]
     fn counts_bytes_not_characters() {
-        // Under the old limit of 65,536 UTF-16 units, but 180 KB and 360 KB as JSON.
         for text in ["中", "\0", "🙂"] {
             let output = text.repeat(60_000);
             let out = cut(&tool(

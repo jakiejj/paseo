@@ -1,21 +1,12 @@
-//! Account avatars, stored as files like the TS daemon's
-//! (`packages/server/src/server/access/internal/avatars.ts`): one image per
-//! account under `<home>/accounts/avatars/<sha256(account id)>.bin`, never in
-//! SQLite. The revision is derived from the image, so a stored file is the
-//! whole state.
-
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
-/// Largest image accepted, in bytes (TS `MAX_SQUARE_IMAGE_BYTES`).
 pub const MAX_BYTES: usize = 512 * 1024;
-/// Largest width and height accepted, in pixels.
 pub const MAX_DIMENSION: u32 = 1024;
 
-/// A validated image: its bytes (an ICO's PNG frame unwrapped) and mime type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Image {
     pub bytes: Vec<u8>,
@@ -27,7 +18,6 @@ impl Image {
         STANDARD.encode(&self.bytes)
     }
 
-    /// `custom:<sha256(mime \0 base64)>`, as TS `computeAvatarRevision`.
     pub fn revision(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.mime_type.as_bytes());
@@ -44,8 +34,6 @@ pub fn path(home: &Path, account_id: &str) -> PathBuf {
         .join(format!("{name}.bin"))
 }
 
-/// Decode an upload: canonical base64 of a square PNG, JPEG, GIF, WebP or
-/// ICO (with a PNG frame) image up to [`MAX_BYTES`] and [`MAX_DIMENSION`].
 pub fn decode_upload(data: &str) -> Result<Image, String> {
     let canonical = data.len().is_multiple_of(4)
         && data
@@ -60,7 +48,6 @@ pub fn decode_upload(data: &str) -> Result<Image, String> {
     validate(bytes)
 }
 
-/// Check an image as TS `validateSquareImage` does.
 pub fn validate(bytes: Vec<u8>) -> Result<Image, String> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(format!("Avatar must be {} KB or smaller", MAX_BYTES / 1024));
@@ -81,7 +68,6 @@ pub fn validate(bytes: Vec<u8>) -> Result<Image, String> {
     }
 }
 
-/// Read a stored avatar; `None` when there is none or it no longer validates.
 pub fn read(home: &Path, account_id: &str) -> std::io::Result<Option<Image>> {
     match std::fs::read(path(home, account_id)) {
         Ok(bytes) => Ok(validate(bytes).ok()),
@@ -90,7 +76,6 @@ pub fn read(home: &Path, account_id: &str) -> std::io::Result<Option<Image>> {
     }
 }
 
-/// Store `image` as the account's avatar, or remove it (`None`).
 pub fn write(home: &Path, account_id: &str, image: Option<&Image>) -> std::io::Result<()> {
     let target = path(home, account_id);
     match image {
@@ -129,7 +114,6 @@ fn u32_be(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// The mime type from the magic bytes (TS `sniffMimeType`), never SVG.
 fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&PNG_SIGNATURE) {
         return Some("image/png");
@@ -149,7 +133,6 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// The largest PNG-encoded frame of an ICO container.
 fn ico_png_frame(b: &[u8]) -> Option<&[u8]> {
     let count = usize::try_from(u16_le(b, 4)?).ok()?;
     let mut best: Option<(&[u8], u32)> = None;
@@ -174,8 +157,6 @@ fn ico_png_frame(b: &[u8]) -> Option<&[u8]> {
     best.map(|(frame, _)| frame)
 }
 
-/// Width and height (TS `getImageDimensions`). An ICO without a PNG frame is
-/// trusted to be square.
 fn dimensions(b: &[u8], mime_type: &str) -> Option<(u32, u32)> {
     match mime_type {
         "image/png" if b.len() >= 24 => Some((u32_be(b, 16)?, u32_be(b, 20)?)),
@@ -214,7 +195,6 @@ fn jpeg_dimensions(b: &[u8]) -> Option<(u32, u32)> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A PNG header claiming `w`×`h`; enough for validation.
     pub(crate) fn png(w: u32, h: u32) -> Vec<u8> {
         let mut b = PNG_SIGNATURE.to_vec();
         b.extend_from_slice(&[0, 0, 0, 13]);

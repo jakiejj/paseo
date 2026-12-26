@@ -1,19 +1,3 @@
-//! Step 0 of an upgrade: run the candidate `--sandbox` on a throwaway home,
-//! twice, and check what the app opens with works.
-//!
-//! - `fresh`: an empty home (a new install).
-//! - `copy`: a snapshot of this database, so the candidate runs its
-//!   migrations on real rows (a column added to a baseline instead of a new
-//!   step once broke every workspace read). Agents, terminals, schedules,
-//!   heartbeats and cluster rows are deleted from the copy, and `--sandbox`
-//!   turns off agent resume, adapter reaping, schedules, cluster dialing, ET,
-//!   forge polling, catalog probes and agent hooks: macOS has no PID or
-//!   network namespace to contain a daemon that acts on live rows.
-//!
-//! Each pass fails on a startup exit, a failed call, a missing terminal
-//! output, a different workspace count (copy), or an ERROR, panic or
-//! internal error in the candidate's log.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,15 +6,9 @@ use paseo_core::Ctx;
 use paseo_core::client::Client;
 use serde_json::{Value, json};
 
-/// How long the sandbox candidate may take to start and to answer a call:
-/// while it runs and makes progress (a loaded host stalls a healthy start or
-/// list for minutes), at most ten minutes, and three without any progress.
-/// The upgrade bounds the whole preflight on top.
 const PATIENCE: paseo_agents::holder::Patience = paseo_agents::holder::Patience::PROCESS;
-/// How long a terminal in the sandbox may take to print.
 const TERMINAL_OUTPUT: Duration = Duration::from_secs(120);
 
-/// Tables a copy must not act on.
 const WIPED: &[&str] = &[
     "agents",
     "agent_processes",
@@ -44,7 +22,6 @@ const WIPED: &[&str] = &[
     "cluster_invites",
 ];
 
-/// Lists the app opens with; a method this build lacks is skipped.
 const LISTS: &[&str] = &[
     "agent.list",
     "workspace.list",
@@ -65,7 +42,6 @@ async fn pass(ctx: &Ctx, candidate: &Path, copy: bool) -> anyhow::Result<()> {
     let home = super::dir(&ctx.config.home).join(if copy { "pf-copy" } else { "pf-fresh" });
     let _ = std::fs::remove_dir_all(&home);
     paseo_core::fsutil::private_dir(&home)?;
-    // The live config, so a key this build rejects fails here.
     let config = ctx.config.home.join("config.toml");
     if config.exists() {
         std::fs::copy(&config, home.join("config.toml"))?;
@@ -95,8 +71,6 @@ async fn pass(ctx: &Ctx, candidate: &Path, copy: bool) -> anyhow::Result<()> {
     res
 }
 
-/// Snapshot the live database into `home`, wipe the rows a sandbox must not
-/// act on, and return the active workspace count.
 async fn copy_db(ctx: &Ctx, home: &Path) -> anyhow::Result<usize> {
     let dest = home.join("paseo.db");
     let d = dest.to_string_lossy().into_owned();
@@ -175,9 +149,6 @@ async fn check(
         if !has(m) {
             continue;
         }
-        // The database count includes background workspaces. Ask for them
-        // explicitly so the check holds whatever the list's default is; a
-        // build that ignores the field already returns them.
         let params = if *m == "workspace.list" {
             json!({ "include_background": true })
         } else {
@@ -229,7 +200,6 @@ async fn check(
     Ok(())
 }
 
-/// Unarchived entries of a list result (a bare array or `{<key>: [...]}`).
 fn active(v: &Value) -> usize {
     let list = match v {
         Value::Array(a) => a.clone(),
@@ -242,7 +212,6 @@ fn active(v: &Value) -> usize {
     list.iter().filter(|w| w["archived"] != json!(true)).count()
 }
 
-/// Stop the sandbox daemon the way an operator would, ending its terminals.
 async fn stop(candidate: &Path, home: &Path, child: &mut tokio::process::Child) {
     let stopped = tokio::process::Command::new(candidate)
         .args(["daemon", "stop", "--kill-terminals", "--timeout", "20"])
@@ -269,7 +238,6 @@ fn logs(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Errors in the candidate's logs fail the pass.
 fn clean_log(home: &Path) -> anyhow::Result<()> {
     let bad: Vec<String> = logs(home)
         .iter()

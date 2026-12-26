@@ -1,36 +1,22 @@
-//! Port of `ClaudeWorkerEvents` (rs-worker-events.ts), except the timeline rows
-//! (`timeline.rs`): the inventory the runtime reads, Claude's own turns as async
-//! tasks, and when each is sent. Pure: frames go to `sent`, in order.
-
 use serde_json::{Value, json};
 
-/// `AgentStreamEvent` (agent-sdk-types.ts) as far as the worker acts on it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Event {
-    /// A session update an area module already mapped: timeline, usage, metrics, mode.
     Update(Value),
-    /// `background_work`: the background tasks, without `startedAt`.
     Tasks(Vec<Value>),
-    /// `provider_subagent`: the subagents the inventory lists now.
     Subagents(Vec<Value>),
     TurnStarted,
     TurnCompleted,
-    TurnFailed {
-        error: String,
-        code: Option<String>,
-    },
+    TurnFailed { error: String, code: Option<String> },
     TurnCanceled,
-    /// An event the worker sends nothing for. It still leads to a safety probe.
     Unseen,
 }
 
 impl Event {
-    /// Port of `isTerminalTurnEvent` (agent.ts).
     pub(super) fn terminal(&self) -> bool {
         self.end_state().is_some()
     }
 
-    /// `TURN_END_STATE`.
     fn end_state(&self) -> Option<&'static str> {
         match self {
             Event::TurnCompleted => Some("completed"),
@@ -43,10 +29,8 @@ impl Event {
 
 #[derive(Default)]
 pub(super) struct WorkerEvents {
-    /// The session updates to send.
     pub(super) sent: Vec<Value>,
     foreground: bool,
-    /// The turn the runtime can steer.
     turn_id: Option<String>,
     autonomous_id: Option<String>,
     can_stop: Option<bool>,
@@ -60,7 +44,6 @@ impl WorkerEvents {
         self.foreground = foreground;
     }
 
-    /// The subagents a resumed session's history holds, listed without an update.
     pub(super) fn restore(&mut self, subagents: Vec<Value>) {
         self.subagents = subagents;
     }
@@ -69,7 +52,6 @@ impl WorkerEvents {
         self.turn_id.as_deref()
     }
 
-    /// Whether the listed task `id` can be stopped.
     pub(super) fn can_stop_task(&self, id: &str) -> bool {
         self.tasks
             .iter()
@@ -77,7 +59,6 @@ impl WorkerEvents {
     }
 
     pub(super) fn set_can_stop(&mut self, safe: bool, idle: bool) {
-        // The worker probes after every event, including incremental text chunks.
         if self.can_stop == Some(safe) && self.idle == Some(idle) {
             return;
         }
@@ -86,7 +67,6 @@ impl WorkerEvents {
         self.publish();
     }
 
-    /// Hold the runtime until the next probe.
     fn hold(&mut self) {
         self.can_stop = Some(false);
         self.idle = Some(false);
@@ -110,7 +90,6 @@ impl WorkerEvents {
         self.sent.push(inventory);
     }
 
-    /// Port of `observe`. `turn` is the turn the event belongs to.
     pub(super) fn observe(&mut self, event: Event, turn: Option<&str>, now: i64) {
         match event {
             Event::Update(update) => self.sent.push(update),
@@ -151,16 +130,12 @@ impl WorkerEvents {
                 item
             })
             .collect();
-        // A completion may already have queued another autonomous turn. The safety
-        // probe after this must confirm whether release is allowed.
         self.hold();
         self.tasks = next;
         self.publish();
     }
 
     fn finish_turn(&mut self, event: &Event, turn: Option<&str>) {
-        // Match AgentManager.applyActiveTurnTerminal before applying any side effects.
-        // A turn of Claude's own can end behind a prompt that was sent meanwhile.
         let autonomous = turn.is_some() && self.autonomous_id.as_deref() == turn;
         let active = turn.is_none() || self.turn_id.is_none() || turn == self.turn_id.as_deref();
         if !autonomous && !active {
@@ -169,8 +144,6 @@ impl WorkerEvents {
         if active {
             self.turn_id = None;
         }
-        // Foreground prompts end through the RPC result. Send the complete inventory first
-        // for both paths, before the runtime is free to consider releasing the process.
         self.hold();
         self.publish();
         if autonomous && let Some(id) = self.autonomous_id.take() {
@@ -200,7 +173,6 @@ mod tests {
             .collect()
     }
 
-    // rs-worker-events.test.ts.
     #[test]
     fn an_autonomous_turn_holds_the_runtime_until_a_probe() {
         let mut e = WorkerEvents::default();

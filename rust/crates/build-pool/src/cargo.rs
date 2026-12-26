@@ -1,4 +1,3 @@
-//! What a gated Cargo command will build and what it compiled.
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -6,14 +5,10 @@ use std::{
     time::SystemTime,
 };
 
-/// A Cargo build command, resolved with `cargo metadata --no-deps`.
 pub struct Invocation {
     pub subcommand: String,
-    /// The Cargo workspace root.
     pub workspace: PathBuf,
-    /// Where this command writes, `--target-dir` and `CARGO_TARGET_DIR` included.
     pub target: PathBuf,
-    /// Folder of each workspace member by package name.
     pub members: BTreeMap<String, PathBuf>,
 }
 
@@ -94,10 +89,8 @@ fn metadata_command(cmd: &Command) -> Option<(Command, String, Option<PathBuf>)>
     Some((metadata, subcommand?, target))
 }
 
-/// `None` when `cmd` is not a Cargo build or its workspace cannot be read.
 pub fn inspect(cmd: &Command) -> Option<Invocation> {
     let (mut metadata, subcommand, target) = metadata_command(cmd)?;
-    // --no-deps restricts packages to the workspace members.
     let data: Metadata = serde_json::from_str(&crate::output(&mut metadata).ok()?).ok()?;
     Some(Invocation {
         subcommand,
@@ -120,7 +113,6 @@ fn dirs(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {
         .map(|e| e.path())
 }
 
-/// Units compiled since `since`. `None` when Cargo's internal layout is not the expected one.
 pub fn units(
     target: &Path,
     members: &BTreeMap<String, PathBuf>,

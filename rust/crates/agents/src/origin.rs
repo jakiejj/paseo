@@ -1,7 +1,3 @@
-//! `agent.origin` (MCP `message_origin`): who sent a user message. The runtime records the
-//! sender ([`paseo_core::origin`]) on the `user_message` timeline item; the provider never
-//! sees it, and an agent reads it only by asking.
-
 use std::sync::Arc;
 
 use paseo_core::Permission;
@@ -15,11 +11,8 @@ use serde_json::Value;
 use crate::api::scoped;
 use crate::runtime::Agents;
 
-/// The capability a host with `agent.origin` advertises.
 pub const CAPABILITY: &str = "message_origin";
 
-/// Shown when a message's sender did not describe its device: an older client, or one from
-/// before origins were recorded.
 const UNKNOWN_DEVICE: &str = "unknown device";
 
 #[derive(Deserialize, JsonSchema)]
@@ -63,12 +56,10 @@ pub struct OriginResult {
     pub account_id: Option<String>,
 }
 
-/// The answer for a `user_message` item's `data`.
 fn result(message_id: String, sent_at: i64, data: &Value) -> OriginResult {
     let recorded: Option<MessageOrigin> = data
         .get("origin")
         .and_then(|o| serde_json::from_value(o.clone()).ok());
-    // Older items: an agent sender is still named by `from_agent`.
     let origin = recorded.unwrap_or_else(|| match data["from_agent"].as_str() {
         Some(agent) => MessageOrigin::source("agent", agent),
         None => MessageOrigin {
@@ -97,8 +88,6 @@ fn result(message_id: String, sent_at: i64, data: &Value) -> OriginResult {
     }
 }
 
-/// The `user_message` item `message_id`, or the agent's latest active one: (id, created_at,
-/// data).
 async fn user_message(
     ctx: &Ctx,
     agent_id: &str,
@@ -216,7 +205,6 @@ mod tests {
         assert_eq!(v["kind"], "schedule");
         assert_eq!(v["source_id"], "sch_1");
         assert!(v.get("device").is_none());
-        // An item from before origins: `from_agent` still names the sender.
         let a = result("itm_2".into(), 5, &json!({"from_agent": "hst_1/agt_1"}));
         assert_eq!(a.kind, "agent");
         assert_eq!(a.source_id.as_deref(), Some("hst_1/agt_1"));

@@ -1,8 +1,6 @@
-//! What a connection does with a process that has a grace period: the native Claude CLI.
 use super::*;
 use std::time::{Duration, Instant};
 
-/// Hands the process's lines to the test, and answers each `ask` as the reader sees it.
 struct Lines(mpsc::UnboundedSender<Value>);
 
 #[async_trait::async_trait]
@@ -67,8 +65,6 @@ async fn gone(pid: i64, within: Duration) -> bool {
     true
 }
 
-/// The SDK's `ProcessTransport.write` queues. Waiting for the pipe here would stop the reader,
-/// and a process that writes before it reads would then never read.
 #[tokio::test]
 async fn a_full_stdin_does_not_stop_the_reader() {
     let big = json!({"prompt": "x".repeat(2 << 20)});
@@ -88,7 +84,6 @@ async fn a_full_stdin_does_not_stop_the_reader() {
     conn.kill().await;
 }
 
-/// `terminateWithTreeKill`: Claude Code starts its shells in process groups of their own.
 #[tokio::test]
 async fn a_kill_reaches_children_in_other_process_groups() {
     for ignore_term in ["", "trap '' TERM;"] {
@@ -109,7 +104,6 @@ async fn a_kill_reaches_children_in_other_process_groups() {
     }
 }
 
-/// The process is linked after the runtime has its end of the pair.
 #[tokio::test]
 async fn an_in_process_end_waits_for_the_process_linked_to_it() {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -132,7 +126,6 @@ async fn an_in_process_end_waits_for_the_process_linked_to_it() {
     assert!(!alive(i64::from(process.pid().unwrap())));
 }
 
-/// Node's `exit` event, which does not wait for stdout to close.
 #[tokio::test]
 async fn an_exit_shows_while_a_child_holds_stdout_open() {
     let (conn, _lines) = shell("sleep 6 & exit 3");
@@ -141,8 +134,6 @@ async fn an_exit_shows_while_a_child_holds_stdout_open() {
         .expect("the exit");
 }
 
-/// `terminateWithTreeKill` returns "already-exited": the group's number may be a stranger's by
-/// now. What the process left in its group stands for that stranger.
 #[tokio::test]
 async fn a_kill_after_the_exit_signals_nothing() {
     let (conn, mut lines) = shell(r#"sleep 30 >&2 & echo "{\"child\":$!}"; exit 0"#);
@@ -151,7 +142,6 @@ async fn a_kill_after_the_exit_signals_nothing() {
         .await
         .expect("the exit");
     conn.kill().await;
-    // Past the grace period, when a kill would send SIGKILL.
     let ended = gone(child, Duration::from_millis(900)).await;
     let pid = rustix::process::Pid::from_raw(child as i32).unwrap();
     let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);

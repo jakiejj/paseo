@@ -1,21 +1,3 @@
-//! The `jj.status` watcher (docs/jj.md, "Watching"). One watcher per
-//! workspace, alive only while some `jj.status` subscription holds it.
-//!
-//! Three sources:
-//! - **Claims.** Changes to team metadata refresh status without taking a snapshot.
-//! - **Files.** The workspace's directories (non-recursive watches, like the
-//!   old `git.status` watcher) and the colocated git dir's HEAD and refs. A
-//!   change takes a debounced snapshot, and the snapshot's operation comes back
-//!   through the op-heads watch.
-//! - **Operations.** `op_heads/heads` of the repo. Any operation, from an
-//!   agent, the user's terminal or the daemon, refreshes the status. Reads
-//!   take no lock and create no operation, so a refresh can't disturb an agent.
-//!
-//! Nothing here computes status for a workspace nobody subscribes to, and
-//! nothing snapshots unless a file moved while someone watches. The one
-//! exception is a snapshot when the watcher starts, for files that moved
-//! before its watches existed.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,21 +12,12 @@ use tokio_util::sync::CancellationToken;
 use super::status::{WorkspaceJj, read_status, snapshot};
 
 pub const TOPIC: &str = "jj.status";
-/// Event kind for a change of the working copy's change id.
 pub const WORKING_COPY_EVENT: &str = "jj.working_copy_changed";
-/// Quiet time after the last event before the workspace is snapshotted.
 const DEBOUNCE: Duration = Duration::from_millis(300);
-/// A steady stream of events (an install, a build) still refreshes this often.
 const MAX_WAIT: Duration = Duration::from_secs(2);
-/// After a refresh that took `d`, the next one waits at least `d * SLOW_FACTOR`
-/// (capped at [`MAX_GAP`]).
 const SLOW_FACTOR: u32 = 3;
 const MAX_GAP: Duration = Duration::from_secs(10);
-/// Never watched: dependency and build trees churn during installs and
-/// builds, and jj's own `.jj` store and git dir are watched on purpose
-/// elsewhere (or not at all).
 pub const SKIP_DIRS: &[&str] = &[".git", ".jj", "node_modules", "target"];
-/// Above this many directories we stop adding watches.
 const MAX_DIR_WATCHES: usize = 4000;
 
 #[derive(Default)]
@@ -52,7 +25,6 @@ pub struct Watchers {
     active: Mutex<HashMap<String, (usize, CancellationToken)>>,
 }
 
-/// Keeps a workspace's watcher alive; dropping the last one stops it.
 pub struct WatchGuard {
     watchers: Arc<Watchers>,
     workspace_id: String,
@@ -94,15 +66,12 @@ impl Watchers {
     }
 }
 
-/// Where a change came from.
 enum Source {
     Files(notify::Event),
     Operation,
     Claims,
 }
 
-/// `.git` of a colocated checkout: the git dir (a directory, or a file that
-/// names one) and the common dir that holds the refs.
 fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot = root.join(".git");
     let git_dir = if dot.is_dir() {
@@ -119,8 +88,6 @@ fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((git_dir, common))
 }
 
-/// The repo's `op_heads/heads` directory. A secondary workspace's `.jj/repo`
-/// is a file that names the store of the main workspace.
 pub(crate) fn op_heads_dir(root: &Path) -> Option<PathBuf> {
     let repo = root.join(".jj/repo");
     let store = if repo.is_dir() {
@@ -132,8 +99,6 @@ pub(crate) fn op_heads_dir(root: &Path) -> Option<PathBuf> {
     Some(store.join("op_heads/heads"))
 }
 
-/// Opens and reads are not changes; `jj` reading its own store or `git`
-/// reading an index would otherwise refresh forever.
 fn changes_something(kind: &EventKind) -> bool {
     match kind {
         EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
@@ -146,8 +111,6 @@ fn skipped(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|n| SKIP_DIRS.contains(&n))
 }
 
-/// Non-ignored directories under `dir` (itself included), [`SKIP_DIRS`]
-/// excluded, at most `max`. Ignore files of parent directories apply too.
 pub(crate) fn worktree_dirs(dir: &Path, max: usize) -> Vec<PathBuf> {
     ignore::WalkBuilder::new(dir)
         .hidden(false)
@@ -160,26 +123,19 @@ pub(crate) fn worktree_dirs(dir: &Path, max: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Watches directories non-recursively, within [`MAX_DIR_WATCHES`].
 struct DirWatches<W = notify::RecommendedWatcher> {
     watcher: Arc<Mutex<W>>,
     count: usize,
-    /// The workspace dir; skip rules apply to paths below it only.
     root: PathBuf,
 }
 
 impl<W: Watcher + Send + 'static> DirWatches<W> {
-    /// Watch `root` and every non-ignored directory below it. A new directory
-    /// can arrive with subdirectories already inside (`mkdir -p`, checkout,
-    /// `cp -r`); their own create events happened before the watch existed.
     async fn add_tree(&mut self, root: PathBuf) {
         let budget = MAX_DIR_WATCHES.saturating_sub(self.count);
         if budget == 0 {
             return;
         }
         let watcher = self.watcher.clone();
-        // FSEvents stops and joins its stream on every watch(). Register the
-        // whole tree in one restart, away from the threads serving requests.
         let added = tokio::task::spawn_blocking(move || {
             let dirs = worktree_dirs(&root, budget);
             if dirs.is_empty() {
@@ -206,11 +162,8 @@ impl<W: Watcher + Send + 'static> DirWatches<W> {
 }
 
 async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: CancellationToken) {
-    // Nothing seen yet: the first refresh, after the watches exist, always
-    // publishes. A subscriber's snapshot may predate it.
     let mut last: Option<WorkspaceJj> = None;
     let (tx, mut rx) = mpsc::unbounded_channel::<Source>();
-    // FSEvents reports resolved paths, so compare events with a resolved root.
     let root = std::fs::canonicalize(ws.root()).unwrap_or_else(|_| ws.root().to_path_buf());
     let (mut watches, ops_watcher) =
         match tokio::task::spawn_blocking(move || setup(root, tx)).await {
@@ -225,8 +178,6 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
             }
         };
     watches.add_tree(ws.root().to_path_buf()).await;
-    // Files, operations and an unshallow from while the watches were being set
-    // up sent no event. Starting the native stream can take seconds on macOS.
     if let Err(e) = snapshot(&ws).await {
         tracing::debug!("jj snapshot {workspace_id}: {}", e.message);
     }
@@ -244,8 +195,6 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
                 None => break 'events,
             },
         }
-        // Trailing debounce: wait for DEBOUNCE of quiet, but no longer than
-        // MAX_WAIT after the first event, and not before the slow-repo gap.
         let first = tokio::time::Instant::now();
         let mut due = settle_deadline(first, first, next_allowed);
         loop {
@@ -271,7 +220,6 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
         refresh(&ctx, &workspace_id, &ws, &mut last).await;
         next_allowed = tokio::time::Instant::now() + gap_after(started.elapsed());
     }
-    // Dropping a watcher can also wait for the native stream thread.
     let _ = tokio::task::spawn_blocking(move || drop((watches, ops_watcher))).await;
 }
 
@@ -327,8 +275,6 @@ fn setup(
     ))
 }
 
-/// Sort one event into the burst: a file change or an operation, and new
-/// directories added to the watch.
 async fn note(watches: &mut DirWatches, ev: Source, files: &mut bool, ops: &mut bool) {
     match ev {
         Source::Files(ev) => {
@@ -340,8 +286,6 @@ async fn note(watches: &mut DirWatches, ev: Source, files: &mut bool, ops: &mut 
     }
 }
 
-/// When to run the next pass for a burst that started at `first` and last saw
-/// an event at `latest`.
 fn settle_deadline(
     first: tokio::time::Instant,
     latest: tokio::time::Instant,
@@ -350,14 +294,10 @@ fn settle_deadline(
     (latest + DEBOUNCE).min(first + MAX_WAIT).max(next_allowed)
 }
 
-/// Minimum time between the end of one pass and the start of the next.
 fn gap_after(took: Duration) -> Duration {
     (took * SLOW_FACTOR).min(MAX_GAP)
 }
 
-/// An operation can change the project's remotes, its shallowness (a
-/// `jj git fetch` after `git fetch --unshallow`) and so its root. Re-read
-/// them and publish the project when one of them changed.
 async fn refresh_identity(ctx: &Ctx, workspace_id: &str) {
     let Ok(w) = crate::store::workspace(ctx, workspace_id).await else {
         return;
@@ -383,15 +323,12 @@ async fn refresh_identity(ctx: &Ctx, workspace_id: &str) {
     }
 }
 
-/// Read the status and publish it when it differs from `last`. A stale
-/// working copy is updated first, so the published status is not stale.
 async fn refresh(
     ctx: &Ctx,
     workspace_id: &str,
     ws: &paseo_jj::Workspace,
     last: &mut Option<WorkspaceJj>,
 ) {
-    // Re-read each time: a rename or a new workspace changes both.
     let loaded = match crate::store::workspace(ctx, workspace_id).await {
         Ok(w) => super::Names::load(ctx, &w)
             .await
@@ -450,7 +387,6 @@ async fn refresh(
 }
 
 async fn watch_new_dirs(watches: &mut DirWatches, ev: &notify::Event) {
-    // A directory moved in arrives as a rename, with its whole tree inside.
     if !matches!(
         ev.kind,
         EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
@@ -464,8 +400,6 @@ async fn watch_new_dirs(watches: &mut DirWatches, ev: &notify::Event) {
     }
 }
 
-/// True when `p` is (inside) a [`SKIP_DIRS`] dir of the workspace. Only the
-/// part below `root` counts.
 fn in_skipped_dir(root: &Path, p: &Path) -> bool {
     p.strip_prefix(root)
         .unwrap_or(p)
@@ -534,12 +468,9 @@ mod tests {
     #[test]
     fn debounce_settles_within_bounds() {
         let t0 = tokio::time::Instant::now();
-        // Quiet after one event: DEBOUNCE later.
         assert_eq!(settle_deadline(t0, t0, t0), t0 + DEBOUNCE);
-        // A burst keeps pushing it out, up to MAX_WAIT from the first event.
         let late = t0 + Duration::from_millis(1900);
         assert_eq!(settle_deadline(t0, late, t0), t0 + MAX_WAIT);
-        // A slow repo's gap wins over both.
         let gap = t0 + Duration::from_secs(5);
         assert_eq!(settle_deadline(t0, t0, gap), gap);
         assert_eq!(

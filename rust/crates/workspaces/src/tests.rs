@@ -1,6 +1,3 @@
-//! Drives the crate through a real `Ctx`, registry and jj repos (colocated
-//! with git) in temp dirs.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,8 +31,6 @@ async fn env() -> anyhow::Result<Env> {
     env_with("").await
 }
 
-/// Commit the project's files to `main` on origin, so new workspaces get
-/// them. A workspace runs the setup and teardown in its own checkout.
 fn publish_main(e: &Env) {
     jj(&e.repo, &["commit", "-m", "publish"]);
     jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
@@ -236,8 +231,6 @@ async fn open_is_idempotent_and_detects_jj() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Paseo never converts a repo: a git repo without jj is refused with the
-/// command that converts it, and opens once the user ran it.
 #[tokio::test]
 async fn a_git_repo_without_jj_is_refused_until_converted() -> anyhow::Result<()> {
     let e = Setup {
@@ -287,7 +280,6 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
     )?;
     publish_main(&e);
     std::fs::write(e.repo.join("uncommitted.txt"), "wip\n")?;
-    // Repo-file setup/teardown only run once the project is trusted.
     paseo_core::project_config::set_trust(&e.ctx, &e.repo, false).await?;
     let (pid, main_id) = e.open().await?;
 
@@ -316,13 +308,11 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
         w["jj"],
         json!({"name": "paseo-feat-login", "colocated": true})
     );
-    // `clonefile` on APFS, `checkout` where there is no copy-on-write.
     assert!(
         w["populate"]["method"].is_string() && w["populate"]["ms"].is_u64(),
         "{w}"
     );
     assert!(jj_workspaces(&e.repo).contains(&"paseo-feat-login".to_string()));
-    // Colocated: git tools work inside it.
     assert!(
         sh(&path, &["rev-parse", "--show-toplevel"])
             .trim()
@@ -336,8 +326,6 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(generated["bookmark"], json!("fix-the-thing"));
-    // The same title again: Paseo's `-1` suffix, for the bookmark, the jj
-    // workspace and the directory.
     let again = e
         .call(
             "workspace.create",
@@ -352,7 +340,6 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
             .is_some_and(|p| p.ends_with(&format!("{hash}/fix-the-thing-1"))),
         "{again}"
     );
-    // A slug taken by a directory: only the directory and jj name move on.
     std::fs::create_dir_all(path.with_file_name("taken"))?;
     let taken = e
         .call(
@@ -386,7 +373,6 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
         "jj removed the git worktree"
     );
 
-    // A workspace the user added is only flagged.
     let user_ws = e
         .repo
         .parent()
@@ -423,14 +409,11 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
     assert!(e.repo.join("a.txt").exists());
     let archived = e.call("workspace.list", json!({"archived": true})).await?;
     assert_eq!(archived.as_array().map(Vec::len), Some(3));
-    // Reopening brings the Main workspace back.
     let r = e.call("project.open", json!({"path": e.repo})).await?;
     assert_eq!(r["workspace"]["archived"], json!(false));
     Ok(())
 }
 
-/// Archive forgets the jj workspace but keeps its work: the edits nobody
-/// snapshotted yet are recorded first.
 #[tokio::test]
 async fn archive_forgets_the_workspace_and_keeps_its_changes() -> anyhow::Result<()> {
     let e = env().await?;
@@ -458,8 +441,6 @@ async fn archive_forgets_the_workspace_and_keeps_its_changes() -> anyhow::Result
     );
     assert!(found.contains("A work.txt"), "{found}");
 
-    // A daemon-made workspace whose directory was deleted by hand: archive
-    // still makes jj forget it.
     let gone = e
         .call(
             "workspace.create",
@@ -473,10 +454,6 @@ async fn archive_forgets_the_workspace_and_keeps_its_changes() -> anyhow::Result
     Ok(())
 }
 
-/// What `agent.fork {worktree: true}` asks for (docs/jj.md): a workspace on
-/// the source's `@` commit, populated from the source. The fork's `@` is a
-/// new change on the source's `@`, with the source's work in its files and
-/// nothing of its own.
 #[tokio::test]
 async fn a_fork_starts_on_the_source_working_copy() -> anyhow::Result<()> {
     let e = env().await?;
@@ -524,7 +501,6 @@ async fn a_fork_starts_on_the_source_working_copy() -> anyhow::Result<()> {
     jj(&fdir, &["util", "snapshot"]);
     let empty = jj(&fdir, &["log", "--no-graph", "-r", "@", "-T", "empty"]);
     assert_eq!(empty, "true", "the fork's @ carries nothing of its own");
-    // The source keeps its work.
     assert_eq!(at(&sdir, "@"), src_at);
     Ok(())
 }
@@ -537,7 +513,6 @@ async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Resu
     write(&e.repo.join("docs/d.txt"), "d\n");
     jj(&e.repo, &["commit", "-m", "two"]);
 
-    // Default: trunk(), which lacks the local commit.
     let w = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
@@ -549,7 +524,6 @@ async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Resu
         .await?;
     let dir = PathBuf::from(on["path"].as_str().unwrap_or_default());
     assert!(dir.join("b.txt").exists(), "{on}");
-    // `@` there is a new empty change on top of `on`.
     let desc = jj(
         &dir,
         &["log", "--no-graph", "-r", "@-", "-T", "description"],
@@ -597,7 +571,6 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
             .await
             .contains(&"workspace_recovery".into())
     );
-    // The Main workspace's directory stays on archive: it comes back.
     e.call("workspace.archive", json!({"id": main_id})).await?;
     let inspection = e
         .call("workspace.recovery.inspect", json!({"id": main_id}))
@@ -629,13 +602,11 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
         .call("workspace.recovery.inspect", json!({"id": main_id}))
         .await?;
     assert_eq!(live["reason"], "workspace_not_archived");
-    // Unarchiving a live workspace is a no-op.
     let same = e
         .call("workspace.unarchive", json!({"id": main_id}))
         .await?;
     assert_eq!(same["archived"], json!(false));
 
-    // An existing directory that lost its jj workspace identity is unavailable.
     e.call("workspace.archive", json!({"id": main_id})).await?;
     let jj_dir = e.repo.join(".jj");
     let moved_jj_dir = e.repo.join(".jj-moved");
@@ -652,8 +623,6 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
     assert_eq!(missing_metadata["message"], error.message);
     std::fs::rename(moved_jj_dir, jj_dir)?;
 
-    // A directory the daemon did not make is never recreated: once it is gone, unarchive points
-    // at its changes.
     let w = e
         .call(
             "workspace.create",
@@ -708,8 +677,6 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
     Ok(())
 }
 
-/// Make an archive look like one from before archives recorded anything: no time, no change to
-/// recreate on, no agents.
 async fn make_old_style_archive(e: &Env, id: &Value) -> anyhow::Result<()> {
     let id = id.as_str().unwrap_or_default().to_string();
     e.ctx
@@ -725,7 +692,6 @@ async fn make_old_style_archive(e: &Env, id: &Value) -> anyhow::Result<()> {
         .await
 }
 
-/// Agents as `agent.list`, `agent.archive_workspace` and `agent.unarchive` see them.
 type FakeAgents = Arc<std::sync::Mutex<Vec<Value>>>;
 
 fn fake_agent(
@@ -760,7 +726,6 @@ fn agent_archived(agents: &FakeAgents, id: &str) -> Option<bool> {
         .and_then(|a| a["archived"].as_bool())
 }
 
-/// An env whose agent methods are test doubles over `agents`.
 async fn env_with_agents(agents: FakeAgents) -> anyhow::Result<Env> {
     env_with_activity(agents, Default::default()).await
 }
@@ -893,8 +858,6 @@ async fn archive_list_shows_background_agents_only_in_background_workspaces() ->
     Ok(())
 }
 
-/// `workspace.archive.list`: latest archive first, cut at `limit`, filtered by workspace and
-/// query, each row with the agent used last plus the agents whose title matched.
 #[tokio::test]
 async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
@@ -975,7 +938,6 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     assert_eq!(row["name"], json!("Alpha login"));
     assert_eq!(row["bookmark"], json!("alpha"));
     assert_eq!(row["archived_at"], got["archived_at"]);
-    // The agent used last only: its creation is later than agt_a1's last prompt.
     assert_eq!(
         row["agents"],
         json!([{"id": "agt_a2", "title": "Write docs", "provider": "claude"}])
@@ -991,7 +953,6 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     let one = list(json!({"limit": 5, "workspace_id": alpha})).await?;
     assert_eq!(ids_of(&one), vec![alpha.clone()]);
 
-    // A query matching only an agent title brings that agent along with the latest.
     let parser = list(json!({"limit": 5, "query": "PARSER fix"})).await?;
     assert_eq!(ids_of(&parser), vec![alpha.clone()]);
     let agent_ids: Vec<Value> = parser["workspaces"][0]["agents"]
@@ -999,17 +960,14 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
         .map(|a| a.iter().map(|x| x["id"].clone()).collect())
         .unwrap_or_default();
     assert_eq!(agent_ids, vec![json!("agt_a2"), json!("agt_a1")]);
-    // Words may come from the workspace and one agent together.
     let mixed = list(json!({"limit": 5, "query": "beta billing"})).await?;
     assert_eq!(ids_of(&mixed), vec![beta.clone()]);
     assert_eq!(
         mixed["workspaces"][0]["agents"],
         json!([{"id": "agt_b1", "title": "Refactor billing", "provider": "claude"}])
     );
-    // Typos are forgiven as the app's matcher forgives them.
     let typo = list(json!({"limit": 5, "query": "billnig"})).await?;
     assert_eq!(ids_of(&typo), vec![beta.clone()]);
-    // Matched agents come closest first, after the latest; a word match beats an inside-word one.
     let parse = list(json!({"limit": 5, "query": "parse"})).await?;
     assert_eq!(ids_of(&parse), vec![gamma.clone(), alpha.clone()]);
     let gamma_agents: Vec<Value> = parse["workspaces"][0]["agents"]
@@ -1028,7 +986,6 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     let none = list(json!({"limit": 5, "query": "nothing like it"})).await?;
     assert_eq!(none, json!({"workspaces": [], "has_more": false}));
 
-    // An archive from before archive times were recorded comes last.
     let legacy = beta.as_str().unwrap_or_default().to_string();
     e.ctx
         .db
@@ -1047,7 +1004,6 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
         "{all}"
     );
 
-    // A tied timestamp resumes by id even after the boundary workspace disappears.
     e.ctx
         .db
         .call(|c| {
@@ -1074,8 +1030,6 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Archive records the change a daemon-made workspace's work is on; unarchive recreates the
-/// workspace there, with its files, and brings back the agents the archive took down.
 #[tokio::test]
 async fn unarchive_recreates_a_daemon_made_workspace_and_its_agents() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
@@ -1119,10 +1073,8 @@ async fn unarchive_recreates_a_daemon_made_workspace_and_its_agents() -> anyhow:
         "not taken down by the archive"
     );
 
-    // The recreated `@` is empty: archive again records its parent, which keeps the work.
     e.call("workspace.archive", json!({"id": wid})).await?;
     assert!(!dir.exists());
-    // Something else at the path now: refused until it moves away.
     std::fs::write(&dir, "not a workspace\n")?;
     let err = e
         .call("workspace.unarchive", json!({"id": wid}))
@@ -1138,16 +1090,12 @@ async fn unarchive_recreates_a_daemon_made_workspace_and_its_agents() -> anyhow:
     Ok(())
 }
 
-/// An archive made before archives recorded a change or agents (the row has none of
-/// `archived_at`, `archived_change`, `archived_agents`): unarchive finds the workspace's last `@`
-/// in the op log, recreates it there, and brings back the agents archived together with it.
 #[tokio::test]
 async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
     let e = env_with_agents(agents.clone()).await?;
     let (pid, _) = e.open().await?;
 
-    // Work in `@`: the op log's last `@` carries it.
     let w = e
         .call(
             "workspace.create",
@@ -1158,7 +1106,6 @@ async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Re
     let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
     std::fs::write(dir.join("work.txt"), "kept\n")?;
     add_agent(&agents, fake_agent("agt_live", &wid, "Live", 1, None));
-    // Archived on its own long before the workspace: it stays archived.
     let mut alone = fake_agent("agt_alone", &wid, "Archived alone", 1, None);
     alone["archived"] = json!(true);
     add_agent(&agents, alone);
@@ -1180,8 +1127,6 @@ async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Re
     assert_eq!(agent_archived(&agents, "agt_live"), Some(false));
     assert_eq!(agent_archived(&agents, "agt_alone"), Some(true));
 
-    // An empty `@` (as for a workspace nobody edited): jj abandoned it on forget, so the
-    // workspace comes back on its parent.
     let empty = e
         .call(
             "workspace.create",
@@ -1198,11 +1143,6 @@ async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Re
     Ok(())
 }
 
-/// The reconciliation pass archives a workspace whose checkout is gone: its directory was
-/// deleted, or jj forgot it (`jj workspace forget`, or a `jj op restore` to before it
-/// existed). A forgotten workspace keeps its directory, which may hold the only copy of
-/// unsnapshotted edits, until it is archived a second time. A workspace with an agent in a turn waits for
-/// a later pass.
 #[tokio::test]
 async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
@@ -1254,7 +1194,6 @@ async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Resul
     assert!(!archived("healthy").await?);
     assert!(!store::workspace(&e.ctx, &main_id).await?.archived);
 
-    // jj does not know it, so it can't come back in place.
     let inspection = e
         .call(
             "workspace.recovery.inspect",
@@ -1265,20 +1204,17 @@ async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Resul
         inspection["reason"], "jj_workspace_forgotten",
         "{inspection}"
     );
-    // The deleted one comes back on its recorded change.
     let back = e
         .call("workspace.unarchive", json!({"id": ids["deleted"]["id"]}))
         .await?;
     assert_eq!(back["archived"], json!(false));
     assert!(path("deleted").join("a.txt").exists());
 
-    // An archive by hand before a pass got to it keeps the directory too.
     std::fs::write(path("busy").join("work.txt"), "unsnapshotted\n")?;
     e.call("workspace.archive", json!({"id": ids["busy"]["id"]}))
         .await?;
     assert!(archived("busy").await?);
     assert!(path("busy").join("work.txt").exists());
-    // Archiving the archived row again is the cleanup.
     for name in ["forgotten", "busy"] {
         e.call("workspace.archive", json!({"id": ids[name]["id"]}))
             .await?;
@@ -1287,8 +1223,6 @@ async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Resul
     Ok(())
 }
 
-/// A missing project root is an unmounted or offline location, not a deletion: its
-/// workspaces stay.
 #[tokio::test]
 async fn reconcile_leaves_workspaces_of_an_unreachable_project() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1310,7 +1244,6 @@ async fn reconcile_leaves_workspaces_of_an_unreachable_project() -> anyhow::Resu
     Ok(())
 }
 
-/// A workspace remembers who created it: the agent, or the device of the client's connection.
 #[tokio::test]
 async fn origin_names_who_created_the_workspace() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1357,7 +1290,6 @@ async fn origin_names_who_created_the_workspace() -> anyhow::Result<()> {
         .await?;
     assert!(unknown.get("origin").is_none(), "{unknown}");
 
-    // A workspace an agent created before origins were recorded: `created_by` names it.
     let id = by_agent["id"].as_str().unwrap_or_default().to_string();
     e.ctx
         .db
@@ -1387,7 +1319,6 @@ async fn forks_share_a_root_commit_across_remotes() -> anyhow::Result<()> {
     );
     let first = sh(&e.repo, &["rev-list", "--max-parents=0", "HEAD"]);
     let first = first.trim();
-    // A later commit and a merged-in unrelated history leave the root alone.
     write(&e.repo.join("b.txt"), "two\n");
     jj(&e.repo, &["commit", "-m", "two"]);
     let two = jj(
@@ -1404,7 +1335,6 @@ async fn forks_share_a_root_commit_across_remotes() -> anyhow::Result<()> {
     let opened = e.call("project.open", json!({"path": e.repo})).await?;
     assert_eq!(opened["project"]["root_commit"], json!(first));
 
-    // A clone whose origin is a fork: another key, the same root.
     let parent = e.repo.parent().expect("repo has a parent");
     jj(
         parent,
@@ -1444,7 +1374,6 @@ async fn forks_share_a_root_commit_across_remotes() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert_eq!(roots, [&json!(first), &json!(first)], "{listed}");
 
-    // A plain directory has none.
     let dir = parent.join("plain");
     std::fs::create_dir(&dir)?;
     let plain = e.call("project.open", json!({"path": dir})).await?;
@@ -1467,7 +1396,6 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
     let (pid, _) = e.open().await?;
     let p = e.call("project.list", json!({})).await?[0].clone();
     assert_eq!(p["remote"], json!("github.com/Owner/Repo"));
-    // The cross-host key: GitHub ignores path case.
     assert_eq!(p["key"], json!("remote:github.com/owner/repo"));
     let found = e
         .call(
@@ -1481,7 +1409,6 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
         .call("project.list", json!({"remote": "github.com/other/repo"}))
         .await?;
     assert_eq!(none, json!([]));
-    // A changed remote is picked up when the project is opened again.
     sh(
         &e.repo,
         &["remote", "set-url", "origin", "https://gitlab.com/o/r.git"],
@@ -1492,7 +1419,6 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
         .await?;
     assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
     assert_eq!(found[0]["key"], json!("remote:gitlab.com/o/r"));
-    // A local-path remote is no cross-host identity.
     sh(&e.repo, &["remote", "set-url", "origin", "/srv/git/r.git"]);
     let reopened = e.call("project.open", json!({"path": e.repo})).await?;
     assert_eq!(reopened["project"]["remote"], json!("/srv/git/r.git"));
@@ -1652,10 +1578,6 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
         false
     );
     jj(&dir, &["new", "trunk()"]);
-    // Recorded edits plus a rewrite from another workspace leave the checkout
-    // stale, and every jj command in it fails. The agent cannot run
-    // `jj workspace update-stale`, so archiving updates it: the change was
-    // abandoned elsewhere, nothing is pending, and the workspace archives.
     std::fs::write(dir.join("scratch.txt"), "left behind")?;
     jj(&dir, &["status"]);
     let name = w["jj"]["name"].as_str().unwrap_or_default().to_owned();
@@ -1670,8 +1592,6 @@ async fn is_archived(e: &Env, ws: &Value) -> anyhow::Result<bool> {
     Ok(e.call("workspace.get", json!({"id": ws["id"]})).await?["archived"] == true)
 }
 
-/// An agent-created workspace is archived once its agents are closed or
-/// archived and nothing in it is unlanded; every other case stays visible.
 #[tokio::test]
 async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
@@ -1706,7 +1626,6 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     let terminal = create("term", "terminal").await?;
     let unlanded = create("unlanded", "unlanded").await?;
     let idle = create("idle", "idle").await?;
-    // Created with no agent yet, like a workspace an agent is about to use.
     let fresh = create("fresh", "fresh").await?;
     let in_ws = |id: &str, ws: &Value, status: &str| {
         let mut a = fake_agent(id, &ws["id"], id, now_ms(), None);
@@ -1719,31 +1638,24 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     in_ws("idle", &idle, "idle");
     let dir = PathBuf::from(unlanded["path"].as_str().unwrap_or_default());
 
-    // Not an agent's workspace.
     auto_archive::archive_if_finished(&e.ctx, device["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &device).await?);
-    // An agent that is still idle keeps its workspace.
     auto_archive::archive_if_finished(&e.ctx, idle["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &idle).await?);
-    // A running terminal keeps it too.
     paseo_core::lock(&terminals).push(json!({"id":"term", "workspace_id":terminal["id"], "title":"shell", "cols":80, "rows":24, "running":true, "created_at":now_ms()}));
     auto_archive::archive_if_finished(&e.ctx, terminal["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &terminal).await?);
     paseo_core::lock(&terminals).clear();
-    // Work that is in neither trunk nor a pushed bookmark keeps it.
     std::fs::write(dir.join("a.txt"), "unpublished")?;
     auto_archive::archive_if_finished(&e.ctx, unlanded["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &unlanded).await?);
     assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "unpublished");
 
-    // A workspace with no agent yet stays.
     auto_archive::archive_if_finished(&e.ctx, fresh["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &fresh).await?);
-    // A finished workspace stays while its agents are inside the quiet period.
     auto_archive::archive_if_finished(&e.ctx, finished["id"].as_str().unwrap_or_default()).await?;
     assert!(!is_archived(&e, &finished).await?);
 
-    // Once the quiet period has passed, the sweep takes the finished ones and no others.
     age_agents(&agents, &["done", "term", "unlanded", "idle"]);
     auto_archive::pass(&e.ctx).await?;
     assert!(is_archived(&e, &finished).await?);
@@ -1757,7 +1669,6 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     Ok(())
 }
 
-/// Moves the agents' last change past the auto-archive quiet period (30 minutes).
 fn age_agents(agents: &FakeAgents, ids: &[&str]) {
     let old = now_ms() - 31 * 60_000;
     for a in paseo_core::lock(agents).iter_mut() {
@@ -1828,7 +1739,6 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
         w["path"].as_str().is_some_and(|p| p.starts_with(&root_s)),
         "{w}"
     );
-    // The agent sees its own workspace and the one it created, and may use it.
     let list = e
         .ctx
         .call_local(agent.clone(), "workspace.list", json!({}), None, None)
@@ -1843,7 +1753,6 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
             None,
         )
         .await?;
-    // Another agent in the same workspace did not create it.
     let other = Caller::Agent {
         name: "b".into(),
         agent_id: "agt_2".into(),
@@ -2091,7 +2000,6 @@ async fn service_and_autoname() -> anyhow::Result<()> {
     assert_eq!(again.id, w.id);
     assert_eq!(svc.get(&w.id).await?.id, w.id);
 
-    // Without an LlmService autoname is a no-op.
     let r = e
         .call(
             "workspace.autoname",
@@ -2127,7 +2035,6 @@ async fn service_and_autoname() -> anyhow::Result<()> {
             json!({"id": w.id, "text": "fix login"}),
         )
         .await?;
-    // Main's title is the folder name, not a placeholder: kept.
     assert_eq!(named.title, "myrepo");
     assert_eq!(named.bookmark, None);
 
@@ -2177,7 +2084,6 @@ async fn workspaces_topic_follows_create_rename_archive() -> anyhow::Result<()> 
     assert_eq!(snapshot.as_array().map(Vec::len), Some(1));
     assert_eq!(snapshot[0]["id"], json!(main_id));
 
-    // The next upsert of workspace `id`.
     async fn upsert_of(sub: &mut paseo_core::Subscription, id: &Value) -> anyhow::Result<Value> {
         loop {
             let d = next_delta(sub).await?;
@@ -2244,7 +2150,6 @@ async fn project_create_makes_a_new_dir_under_home_only() -> anyhow::Result<()> 
     assert!(home_p.join("fresh/.jj").is_dir() && home_p.join("fresh/.git").is_dir());
 
     let code = |r: ApiResult<Opened>| r.err().map(|e| e.code).unwrap_or_default();
-    // Inside a repository the new dir would open as the enclosing repo: refused.
     let inside_repo = home_p.join("repo");
     std::fs::create_dir(&inside_repo)?;
     sh(&inside_repo, &["init", "-q"]);
@@ -2253,7 +2158,6 @@ async fn project_create_makes_a_new_dir_under_home_only() -> anyhow::Result<()> 
         "bad_request"
     );
     assert!(!inside_repo.join("sub").exists());
-    // Inside the `.git` dir, or in a bare repository: refused too.
     let git_dir = inside_repo.join(".git").to_string_lossy().into_owned();
     assert_eq!(
         code(create_project_dir(&e.ctx, &home_p, &git_dir, "sub").await),
@@ -2277,7 +2181,6 @@ async fn project_create_makes_a_new_dir_under_home_only() -> anyhow::Result<()> 
         "forbidden"
     );
     assert!(!outside.path().join("x").exists());
-    // `..` in the parent resolves before the home check.
     let escape = format!("{parent}/../");
     assert_eq!(
         code(create_project_dir(&e.ctx, &home_p, &escape, "y").await),
@@ -2295,7 +2198,6 @@ async fn project_create_makes_a_new_dir_under_home_only() -> anyhow::Result<()> 
         "not_found"
     );
 
-    // Agents cannot call it at all.
     let (_, wid) = e.open().await?;
     let err = e
         .call_as(
@@ -2357,7 +2259,6 @@ async fn autoname_renames_placeholder_bookmark_and_jj_workspace_once() -> anyhow
     let pushed = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
-    // jj has this one's bookmark already (as after a push): its name stays.
     let pushed_name = pushed["bookmark"].as_str().unwrap_or_default();
     jj(
         &PathBuf::from(pushed["path"].as_str().unwrap_or_default()),
@@ -2384,17 +2285,14 @@ async fn autoname_renames_placeholder_bookmark_and_jj_workspace_once() -> anyhow
         .to_string();
     assert!(!names.contains(&old), "{names:?}");
 
-    // Once only: a second first prompt keeps the names.
     let again = autoname(&placeholder["id"]).await?;
     assert_eq!(again.bookmark.as_deref(), Some("fix/login-bug"));
     assert_eq!(again.jj, w.jj);
 
-    // A bookmark the caller chose is never renamed.
     let w = autoname(&named["id"]).await?;
     assert_eq!(w.bookmark.as_deref(), Some("mine"));
     assert_eq!(w.jj.map(|j| j.name).as_deref(), Some("paseo-mine"));
 
-    // Pushed: the bookmark and the jj workspace keep their names.
     let w = autoname(&pushed["id"]).await?;
     assert_eq!(w.bookmark.as_deref(), Some(pushed_name));
     assert_eq!(
@@ -2404,7 +2302,6 @@ async fn autoname_renames_placeholder_bookmark_and_jj_workspace_once() -> anyhow
     Ok(())
 }
 
-/// Titles a workspace `Task: <prompt>`; suggests no branch.
 struct EchoLlm;
 
 #[async_trait]
@@ -2424,7 +2321,6 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
             .call_internal::<Workspace>("workspace.autoname", json!({"id": id, "text": text}))
     };
 
-    // No title given: the bookmark stands in and autoname replaces it, once.
     let placeholder = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
@@ -2434,7 +2330,6 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
     let w = autoname(&placeholder["id"], "second").await?;
     assert_eq!(w.title, "Task: first", "an earlier auto-title stays");
 
-    // A bookmark the caller named still gets a real title.
     let branch_only = e
         .call(
             "workspace.create",
@@ -2443,7 +2338,6 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
         .await?;
     assert_eq!(autoname(&branch_only["id"], "x").await?.title, "Task: x");
 
-    // A title given to create is kept.
     let titled = e
         .call(
             "workspace.create",
@@ -2452,7 +2346,6 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
         .await?;
     assert_eq!(autoname(&titled["id"], "x").await?.title, "My work");
 
-    // A user rename is kept, even back to the placeholder text.
     let renamed = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
@@ -2468,8 +2361,6 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Without an `LlmService`, the prompting agent's provider names the
-/// workspace (V3 W7), and only while there is a placeholder to replace.
 #[tokio::test]
 async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()> {
     #[derive(Default)]
@@ -2496,7 +2387,6 @@ async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()
     let w = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
-    // No agent, no provider: nothing to run on.
     let same: Workspace = e
         .ctx
         .call_internal("workspace.autoname", json!({"id": w["id"], "text": "x"}))
@@ -2510,7 +2400,6 @@ async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()
         )
         .await?;
     assert_eq!(named.title, "By agt_1: fix it");
-    // The Main checkout has no placeholder: no session is started.
     let calls = paseo_core::lock(&p.0).len();
     let main: Workspace = e
         .ctx
@@ -2524,14 +2413,11 @@ async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()
     Ok(())
 }
 
-/// `on: name@remote` continues a remote bookmark: jj tracks it, and the
-/// workspace pushes back to it.
 #[tokio::test]
 async fn create_on_a_remote_bookmark_tracks_it() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     let remotes = tempfile::tempdir()?;
-    // `upstream` has `bar`, which this repo has never seen locally.
     let bare = remotes.path().join("upstream.git");
     sh(
         remotes.path(),
@@ -2599,8 +2485,6 @@ async fn create_on_a_remote_bookmark_tracks_it() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The names TS checks out in `git-mutation-service.test.ts`. jj reads most of them as an
-/// expression, or as another name, unless they are quoted.
 const BRANCH_NAMES: [&str; 8] = [
     "feature",
     "fix/#123-login",
@@ -2612,7 +2496,6 @@ const BRANCH_NAMES: [&str; 8] = [
     "say-\"hi\"",
 ];
 
-/// A workspace continues any branch git accepts: it starts on the branch and pushes back to it.
 #[tokio::test]
 async fn create_on_any_branch_name_git_accepts() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2621,7 +2504,6 @@ async fn create_on_any_branch_name_git_accepts() -> anyhow::Result<()> {
     std::fs::write(e.repo.join("side.txt"), "x\n")?;
     sh(&e.repo, &["add", "side.txt"]);
     sh(&e.repo, &["commit", "-q", "-m", "side"]);
-    // What `user@host` and `feat/c++` would name if they were read as expressions.
     for name in BRANCH_NAMES.iter().chain(&["feat/c"]) {
         sh(&e.repo, &["branch", name]);
     }
@@ -2655,7 +2537,6 @@ async fn create_on_any_branch_name_git_accepts() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `name@remote` keeps meaning the remote bookmark for those names, and a revset stays a revset.
 #[tokio::test]
 async fn create_on_a_remote_branch_with_any_name_and_on_revsets() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2709,7 +2590,6 @@ async fn create_on_a_remote_branch_with_any_name_and_on_revsets() -> anyhow::Res
 async fn clone_times_out_and_leaves_nothing_behind() -> anyhow::Result<()> {
     let e = env().await?;
     let dest = tempfile::tempdir()?;
-    // A server that accepts and never answers keeps git waiting.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let held = tokio::spawn(async move {
@@ -2737,7 +2617,6 @@ async fn clone_times_out_and_leaves_nothing_behind() -> anyhow::Result<()> {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(err.message.contains("timed out"), "{err:?}");
     held.abort();
-    // The staging dir goes with the killed git.
     let mut left = 0;
     for _ in 0..50 {
         left = std::fs::read_dir(dest.path())?.count();
@@ -2750,7 +2629,6 @@ async fn clone_times_out_and_leaves_nothing_behind() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Polls `workspace.setup.status` until the run is over.
 async fn setup_done(e: &Env, ws: &Value) -> anyhow::Result<Value> {
     for _ in 0..200 {
         let s = e
@@ -2808,21 +2686,18 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
     assert_eq!(cmds[2]["status"], "pending", "a failure stops the run");
     assert!(s["finished_at"].is_i64());
 
-    // The collection goes running, then failed.
     let d = next_delta(&mut setups).await?;
     assert_eq!(d["item"]["id"], wid);
     assert_eq!(d["item"]["status"], "running");
     let d = next_delta(&mut setups).await?;
     assert_eq!(d["item"]["id"], wid);
     assert_eq!(d["item"]["status"], "failed");
-    // The topic follows the run to the same final status.
     let mut last = topic.snapshot.clone().unwrap_or_default();
     while last["status"] != "failed" {
         last = next_delta(&mut topic).await?;
     }
     assert_eq!(last, s);
 
-    // Changed config in the workspace: untrusted again, so it does not run.
     let checkout = PathBuf::from(w["path"].as_str().unwrap_or_default());
     let marker_dir = tempfile::tempdir()?;
     let marker = marker_dir.path().join("marker");
@@ -2856,7 +2731,6 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
     let d = next_delta(&mut setups).await?;
     assert_eq!(d["item"]["status"], "running");
 
-    // Archiving stops it and forgets the status.
     e.call("workspace.archive", json!({"id": wid})).await?;
     assert_eq!(
         next_delta(&mut setups).await?,
@@ -2880,7 +2754,6 @@ async fn startup_refresh_picks_up_a_converted_repo() -> anyhow::Result<()> {
     }
     .build()
     .await?;
-    // As a pre-jj store left it: a project with no jj.
     let (p, main) =
         store::insert_project(&e.ctx, &e.repo.to_string_lossy(), "repo", None, None).await?;
     assert_eq!(p.jj, None);
@@ -2927,8 +2800,6 @@ async fn favorite_is_stored_per_workspace_and_listed() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `workspace.open` records `last_opened_at` for every subscriber, at most once a minute per
-/// workspace, and changes nothing else.
 #[tokio::test]
 async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2941,7 +2812,6 @@ async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> a
         sub: &mut paseo_core::Subscription,
         id: &Value,
     ) -> anyhow::Result<Option<Value>> {
-        // A quiet subscription yields nothing within the window.
         match tokio::time::timeout(Duration::from_millis(300), async {
             loop {
                 let d = next_delta(sub).await?;
@@ -2973,7 +2843,6 @@ async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> a
         "an open changes no other field"
     );
 
-    // Inside the minute: nothing is written or published.
     e.call("workspace.open", json!({"id": main_id})).await?;
     assert!(
         next_upsert(&mut sub, &json!(main_id)).await?.is_none(),
@@ -2982,8 +2851,6 @@ async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> a
     let again = e.call("workspace.get", json!({"id": main_id})).await?;
     assert_eq!(again["last_opened_at"], json!(stamp));
 
-    // A minute later it counts again.
-    // Simulate a minute passing by writing the old stamp straight to the row.
     let (id, old) = (main_id.clone(), stamp - 120_000);
     e.ctx
         .db
@@ -3004,11 +2871,8 @@ async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> a
     Ok(())
 }
 
-/// A shallow clone of `e.repo` (its history cut to one commit) with `url` as
-/// origin, opened as a jj repo. Returns its path.
 fn shallow_clone(e: &Env, name: &str, url: &str) -> std::path::PathBuf {
     let parent = e.repo.parent().expect("repo has a parent");
-    // Push the two-commit history, so a depth-1 clone is really shallow.
     jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
     sh(
         &e.repo,
@@ -3020,7 +2884,6 @@ fn shallow_clone(e: &Env, name: &str, url: &str) -> std::path::PathBuf {
             "main",
         ],
     );
-    // The bare origin holds `main`, the same trunk the full repo sees.
     let src = format!("file://{}", parent.join("origin.git").to_string_lossy());
     sh(
         parent,
@@ -3048,7 +2911,6 @@ async fn a_shallow_clone_omits_the_root_and_sets_shallow() -> anyhow::Result<()>
         json!(["remote:github.com/owner/repo"]),
         "{opened}"
     );
-    // A full clone reports neither a shallow flag nor a missing root.
     let full = e.call("project.open", json!({"path": e.repo})).await?;
     assert_eq!(full["project"].get("shallow"), None, "{full}");
     assert!(full["project"]["root_commit"].is_string(), "{full}");
@@ -3061,12 +2923,10 @@ async fn unshallowing_publishes_the_root_without_a_restart() -> anyhow::Result<(
     write(&e.repo.join("b.txt"), "two\n");
     jj(&e.repo, &["commit", "-m", "two"]);
     let dir = shallow_clone(&e, "unshallow", "https://github.com/owner/repo");
-    // The root of `main`, the trunk the daemon reads: its first commit.
     let origin = e.repo.parent().expect("parent").join("origin.git");
     let first = sh(&origin, &["rev-list", "--max-parents=0", "main"])
         .trim()
         .to_string();
-    // Fetch from the local source: the unshallow must reach a real remote.
     let src = format!(
         "file://{}",
         e.repo
@@ -3087,8 +2947,6 @@ async fn unshallowing_publishes_the_root_without_a_restart() -> anyhow::Result<(
         .subscribe_local(client(), "projects", Value::Null, None)
         .await?;
     sh(&dir, &["fetch", "-q", "--unshallow", "origin"]);
-    // A jj operation: the op-heads watcher re-reads the project.
-    // `git fetch --unshallow` writes no jj operation; a jj operation wakes the watcher.
     jj(&dir, &["bookmark", "create", "-r", "@", "probe"]);
     loop {
         let d = next_delta(&mut projects).await?;
@@ -3135,9 +2993,6 @@ async fn a_renamed_remote_keeps_the_root() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A create whose caller goes away partway (a client timeout, a dropped connection) must not leave
-/// a jj workspace the store does not know about: a retry would then pick a new name and make a
-/// duplicate of it.
 #[tokio::test]
 async fn a_cancelled_create_leaves_no_orphan_workspace() -> anyhow::Result<()> {
     let e = env().await?;
@@ -3152,7 +3007,6 @@ async fn a_cancelled_create_leaves_no_orphan_workspace() -> anyhow::Result<()> {
                 .await
         }
     });
-    // Cancel once jj has added the workspace, while the rest of the create is still to run.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !jj_workspaces(&e.repo)
         .iter()
@@ -3169,7 +3023,6 @@ async fn a_cancelled_create_leaves_no_orphan_workspace() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     call.abort();
-    // Whatever the daemon still owns gets time to finish.
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let rows = store::workspaces(&ctx, Some(pid.clone()), None).await?;
@@ -3325,8 +3178,6 @@ fn a_workspace_is_background_when_asked_or_when_its_caller_is() {
     );
 }
 
-/// A workspace an agent creates is hidden unless the agent says otherwise; user and app
-/// workspaces are not. Lists keep hidden workspaces, and `workspace.hidden.set` changes the flag.
 #[tokio::test]
 async fn a_workspace_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<()> {
     let e = env().await?;
@@ -3383,7 +3234,6 @@ async fn a_workspace_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<
     assert!(shown.get("hidden").is_none(), "{shown}");
     let listed = e.call("workspace.list", json!({})).await?;
     assert!(row(&listed, &made_id).get("hidden").is_none(), "{listed}");
-    // The background flag is untouched by it.
     assert!(
         row(&listed, &made_id).get("background").is_none(),
         "{listed}"
@@ -3509,9 +3359,6 @@ async fn project_icon_respects_file_boundaries() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS `workspace-directory.test.ts` / `mcp-server.test.ts`: `workspace.list` with `query`,
-/// `cwd` and `limit` returns a bounded, ranked page with the full count, and `workspace.inspect`
-/// without an id is the calling agent's own workspace (`inspect_workspace`).
 #[tokio::test]
 async fn workspace_list_queries_and_pages_and_get_defaults_to_the_callers_workspace()
 -> anyhow::Result<()> {
@@ -3529,7 +3376,6 @@ async fn workspace_list_queries_and_pages_and_get_defaults_to_the_callers_worksp
         )
         .await?;
     }
-    // Without the new params: every workspace, as a list.
     let all = e.call("workspace.list", json!({})).await?;
     assert_eq!(all.as_array().map(Vec::len), Some(3), "{all}");
     let page = e.call("workspace.list", json!({"limit": 2})).await?;
@@ -3961,7 +3807,6 @@ async fn projectless_reconciles_only_its_own_checkout() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The home host of `hst_far/agt_far`, a background agent.
 struct FarHost;
 
 #[async_trait]
@@ -3994,8 +3839,6 @@ impl paseo_core::Router for FarHost {
     }
 }
 
-/// TS `list_workspaces`, `inspect_workspace` and `create_workspace`: an agent sees every workspace
-/// on the host and creates in any project, from any host. Files keep their scope check.
 #[tokio::test]
 async fn agents_discover_and_create_workspaces_like_ts() -> anyhow::Result<()> {
     let e = env().await?;
@@ -4049,7 +3892,6 @@ async fn agents_discover_and_create_workspaces_like_ts() -> anyhow::Result<()> {
     };
     let w = create(local, "other-project").await?;
     assert_eq!(w["project_id"], project.as_str());
-    // A background agent's workspace is background too, on whichever host it is made.
     let w = create(remote("agt_far"), "from-afar").await?;
     assert_eq!(w["origin"]["source_id"], "hst_far/agt_far");
     assert_eq!(w["background"], true);
@@ -4059,7 +3901,6 @@ async fn agents_discover_and_create_workspaces_like_ts() -> anyhow::Result<()> {
         json!({"workspace_id": w["id"]}),
     )
     .await?;
-    // An agent its home host cannot describe still gets its workspace.
     let w = create(remote("agt_gone"), "unknown").await?;
     assert!(w.get("background").is_none(), "{w}");
     Ok(())

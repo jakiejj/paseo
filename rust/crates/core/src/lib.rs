@@ -1,9 +1,3 @@
-//! Daemon runtime shared by every feature crate.
-//!
-//! A feature crate exposes `pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()>`:
-//! it creates its tables, registers methods and topics, and stores any service
-//! other crates need in `ctx.services`. Crates never depend on each other.
-
 pub mod access;
 pub mod agent_api;
 pub mod attention;
@@ -44,14 +38,11 @@ pub use scope::{ScopeProvider, Scopes};
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-/// Turn any error into an internal API error, logging it.
 pub fn internal(e: impl std::fmt::Display) -> ApiError {
     tracing::warn!("internal error: {e}");
     ApiError::internal(e.to_string())
 }
 
-/// Lock a std mutex, ignoring poisoning: a panic elsewhere must not wedge the
-/// daemon, and every guarded value here stays valid between statements.
 pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

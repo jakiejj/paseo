@@ -1,20 +1,3 @@
-//! The agent interface for host services. Schedules, heartbeats and threads
-//! create, prompt, wait on, archive and read agents only through
-//! [`AgentApi`], never through the agent runtime itself.
-//!
-//! The interface is the `agent.*` methods in [`METHODS`]. Whatever runs this
-//! host's agents serves them: the in-process runtime (`paseo-agents`)
-//! registers them, and a daemon whose agents live in the agent session
-//! holder forwards them to it. [`missing`] lets a daemon refuse to start
-//! without them, so a host service never checks which one it runs on. A ref
-//! to another cluster host's agent (`<host>/agt_…`) goes to that host along
-//! the cluster route, where the same interface answers.
-//!
-//! Host services hear what agents do through the same interface: the
-//! runtime records each event once ([`record`]) in its change log, the
-//! [`EVENTS`] topic serves them, and [`follow`] keeps a host service's
-//! cursor so a daemon restart or replacement neither loses nor repeats one.
-
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::time::Duration;
@@ -32,7 +15,6 @@ use crate::ids::now_ms;
 use crate::registry::{MethodOpts, SubEvent};
 use crate::{ApiResult, Caller, Ctx, Registry, internal};
 
-/// Host-owned change requests count as work even before the pollers restart.
 #[async_trait]
 pub trait ChangeRequestWaits: Send + Sync {
     async fn counts(&self) -> anyhow::Result<HashMap<String, usize>>;
@@ -74,7 +56,6 @@ pub struct SessionProviderError {
     pub message: String,
 }
 
-/// The methods every daemon serves for its host services.
 pub const METHODS: &[&str] = &[
     "agent.get",
     "agent.list",
@@ -90,30 +71,18 @@ pub const METHODS: &[&str] = &[
     AGENT_ACCOUNT_CHANGED,
 ];
 
-/// An account was revoked or narrowed: the runtime cancels the running turns
-/// it may no longer run (see [`AgentApi::agent_account_changed`]).
 pub const AGENT_ACCOUNT_CHANGED: &str = "agent.account.changed";
 
-/// Ask a person to approve a change to this host in an agent's chat. Not in
-/// [`METHODS`]: a daemon runs beside an older holder without it, and says so
-/// when an agent asks.
 pub const HOST_APPROVAL_ASK: &str = "agent.host_approval.ask";
 
-/// The runtime reads the plugin settings again (see
-/// [`AgentApi::provider_plugins_reload`]).
 pub const PROVIDER_PLUGINS_RELOAD: &str = "provider.plugins.reload";
 
-/// How each provider account launches, for usage discovery. Carries no secret. Not in
-/// [`METHODS`]: a daemon runs beside an older holder without it.
 pub const PROVIDER_ACCOUNTS: &str = "provider.instances.launches";
 
-/// Agent events for host services; see [`follow`].
 pub const EVENTS: &str = "agent.events";
 
-/// The topics every daemon serves for its host services.
 pub const TOPICS: &[&str] = &[EVENTS];
 
-/// The interface methods and topics `reg` does not serve.
 pub fn missing(reg: &Registry) -> Vec<&'static str> {
     let methods = METHODS
         .iter()
@@ -126,39 +95,30 @@ pub fn missing(reg: &Registry) -> Vec<&'static str> {
     methods.chain(topics).collect()
 }
 
-/// What host services read of an agent. Lenient: a field a host does not
-/// send keeps its default.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct AgentView {
     pub id: String,
     pub workspace_id: String,
     pub title: String,
-    /// `idle`, `starting`, `running`, `blocked`, `error`, …
     pub status: String,
-    /// Parent agent ref (`<host>/agt_…`), for the agent scope rule.
     pub parent: Option<String>,
     pub archived: bool,
     pub provider: String,
     pub model: Option<String>,
     pub mode: Option<String>,
-    /// Unix ms.
     pub created_at: i64,
-    /// When the user last sent a prompt, unix ms.
     pub last_user_message_at: Option<i64>,
     pub archived_at: Option<i64>,
-    /// Last change, unix ms.
     pub updated_at: i64,
 }
 
 impl AgentView {
-    /// A turn is in flight, or waits on a permission or a question.
     pub fn busy(&self) -> bool {
         matches!(self.status.as_str(), "starting" | "running" | "blocked")
     }
 }
 
-/// `agent.create` for a host service.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewAgent {
     pub workspace_id: String,
@@ -167,58 +127,39 @@ pub struct NewAgent {
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Idempotency key: a retried create returns the first agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
-    /// A background agent. Omitted, the daemon's default applies (the calling agent's own value).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// Nobody watches it: without `mode` it starts in the provider's unattended mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
 }
 
-/// Where an [`EVENTS`] subscription starts.
 #[derive(Debug, Clone)]
 pub enum EventsFrom {
-    /// After `seq` of the log `log`. Another log (a new agent store) replays
-    /// all of its retained events.
     Cursor { log: String, seq: u64 },
-    /// The events recorded at or after this time (ms).
     Since(i64),
 }
 
-/// An [`EVENTS`] subscription.
 pub struct EventFeed {
-    /// The serving runtime's event log.
     pub log: String,
-    /// `false`: the requested range is gone (pruned, or the log is behind),
-    /// so the feed starts at `seq` and the events in between are lost.
     pub resumed: bool,
-    /// Every delta that follows has a larger seq.
     pub seq: u64,
     pub events: BoxStream<'static, SubEvent>,
 }
 
-/// One agent event, as recorded by the runtime.
 #[derive(Debug, Clone)]
 pub struct AgentEvent {
     pub seq: u64,
-    /// `agent.finished`, `agent.turn_finished`, `agent.error`, …
     pub kind: String,
     pub data: Value,
 }
 
-/// See the module docs. `agent` is an id on this host or a ref
-/// `<host>/agt_…`; `caller` is who the call is made for, and the serving
-/// side applies its permission and scope checks to it.
 #[async_trait]
 pub trait AgentApi: Send + Sync {
     async fn agent_get(&self, caller: &Caller, agent: &str) -> ApiResult<AgentView>;
-    /// This host's agents in `workspace_id` (all without), archived or not
-    /// (both without).
     async fn agent_list(
         &self,
         caller: &Caller,
@@ -228,7 +169,6 @@ pub trait AgentApi: Send + Sync {
         self.agent_list_with_background(caller, workspace_id, archived, false)
             .await
     }
-    /// Include background agents when listing the contents of a background workspace.
     async fn agent_list_with_background(
         &self,
         caller: &Caller,
@@ -236,16 +176,10 @@ pub trait AgentApi: Send + Sync {
         archived: Option<bool>,
         include_background: bool,
     ) -> ApiResult<Vec<AgentView>>;
-    /// Create on this host.
     async fn agent_create(&self, caller: &Caller, new: &NewAgent) -> ApiResult<AgentView>;
-    /// Until the agent's turn ends.
     async fn agent_wait(&self, caller: &Caller, agent: &str) -> ApiResult<AgentView>;
     async fn agent_archive(&self, caller: &Caller, agent: &str) -> ApiResult<()>;
-    /// Archive every live agent in a workspace (`workspace.archive`).
-    /// Returns how many.
     async fn agent_archive_workspace(&self, caller: &Caller, workspace_id: &str) -> ApiResult<u64>;
-    /// Hand `agent` off to a new agent in `workspace_id` on `host`, with the
-    /// whole transcript. Returns the new agent's id (on `host`).
     async fn agent_handoff(
         &self,
         caller: &Caller,
@@ -253,10 +187,7 @@ pub trait AgentApi: Send + Sync {
         host: &str,
         workspace_id: &str,
     ) -> ApiResult<String>;
-    /// Subscribe to this host's agent events. Host services use [`follow`].
     async fn agent_events(&self, caller: &Caller, from: EventsFrom) -> ApiResult<EventFeed>;
-    /// Queue `text` as `sender` through the agent's normal queue (sent at
-    /// once when it is idle; never interrupts). Returns the prompt id.
     async fn agent_queue_prompt(
         &self,
         caller: &Caller,
@@ -264,19 +195,11 @@ pub trait AgentApi: Send + Sync {
         text: &str,
         sender: &str,
     ) -> ApiResult<String>;
-    /// The plugin settings changed (`plugin.enable`, `plugin.disable`,
-    /// `plugin.reload`): the runtime reads them again from the daemon's
-    /// database, and the providers it launches follow from the next launch.
     async fn provider_plugins_reload(&self, caller: &Caller) -> ApiResult<()>;
-    /// The ids of the providers the runtime offers.
     async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>>;
-    /// `account_id` was revoked or its grants changed: cancel each running
-    /// turn of an agent it started, and each turn it prompted, unless it still
-    /// holds `workspace.write`. Returns how many turns were cancelled.
     async fn agent_account_changed(&self, caller: &Caller, account_id: &str) -> ApiResult<u64>;
 }
 
-/// The host and the id on it: `None` for this host.
 fn split(agent: &str) -> (Option<&str>, &str) {
     match agent.split_once('/') {
         Some((host, id)) => (Some(host), id),
@@ -297,7 +220,6 @@ async fn call<R: serde::de::DeserializeOwned>(
     serde_json::from_value(out).map_err(internal)
 }
 
-/// Through the registry, local or along the cluster route.
 #[async_trait]
 impl AgentApi for Ctx {
     async fn agent_get(&self, caller: &Caller, agent: &str) -> ApiResult<AgentView> {
@@ -322,7 +244,6 @@ impl AgentApi for Ctx {
     async fn agent_create(&self, caller: &Caller, new: &NewAgent) -> ApiResult<AgentView> {
         let params = serde_json::to_value(new).map_err(internal)?;
         let out = self.call(caller, None, "agent.create", params).await?;
-        // `agent.create` answers with the agent, or wraps it in `agent`.
         let agent = match out.get("agent") {
             Some(a) if a.is_object() => a.clone(),
             _ => out,
@@ -421,7 +342,6 @@ impl AgentApi for Ctx {
     }
 
     async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>> {
-        // No probe: the ids, not the models a new adapter would report.
         let out = self
             .call(caller, None, "provider.list", json!({"probe": false}))
             .await?;
@@ -434,9 +354,6 @@ impl AgentApi for Ctx {
     }
 }
 
-// ---------------------------------------------------------------- serving events
-
-/// Kv key of the id of this database's event log.
 const LOG_KEY: &str = "agent_events.log";
 
 /// [`EVENTS`] params.
@@ -450,15 +367,12 @@ struct EventsParams {
     after_ms: Option<i64>,
 }
 
-/// The snapshot an [`EVENTS`] subscription opens with.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct FeedHead {
     log: String,
     resumed: bool,
 }
 
-/// Record an agent event: in the change log, where [`EVENTS`] serves it, and
-/// on this process's event bus. The runtime records; host services follow.
 pub async fn record(ctx: &Ctx, agent_id: &str, kind: &str, data: Value) {
     let delta = json!({"kind": kind, "data": data});
     if let Err(e) = ctx.changes.emit(EVENTS, agent_id, delta).await {
@@ -467,8 +381,6 @@ pub async fn record(ctx: &Ctx, agent_id: &str, kind: &str, data: Value) {
     ctx.events.emit(kind, data);
 }
 
-/// Serve [`EVENTS`] from this process's change log, where [`record`] writes.
-/// The agent runtime registers it; tests that record events do too.
 pub fn register_events(reg: &mut Registry) {
     reg.topic::<EventsParams, _, _>(
         EVENTS,
@@ -486,7 +398,6 @@ pub fn register_events(reg: &mut Registry) {
                 .map_err(internal)?;
             let from = match (&p.log, req.from) {
                 (Some(l), Some(seq)) if *l == log => Some(seq),
-                // Another store's cursor: everything this one still has.
                 (Some(_), _) => Some(first_since(&ctx, 0).await?),
                 (None, _) => match p.after_ms {
                     Some(ms) => Some(first_since(&ctx, ms).await?),
@@ -506,8 +417,6 @@ pub fn register_events(reg: &mut Registry) {
     );
 }
 
-/// The seq right before the first event recorded at or after `ms`, else the
-/// log's position.
 async fn first_since(ctx: &Ctx, ms: i64) -> ApiResult<u64> {
     let current = ctx.changes.current_seq();
     let first: Option<i64> = ctx
@@ -524,7 +433,6 @@ async fn first_since(ctx: &Ctx, ms: i64) -> ApiResult<u64> {
     Ok(first.map_or(current, |s| (s as u64).saturating_sub(1)))
 }
 
-/// The seq of the last event recorded in this process's log (0 for none).
 pub async fn last_recorded(ctx: &Ctx) -> ApiResult<u64> {
     let last: Option<i64> = ctx
         .db
@@ -540,9 +448,6 @@ pub async fn last_recorded(ctx: &Ctx) -> ApiResult<u64> {
     Ok(last.unwrap_or_default() as u64)
 }
 
-// ---------------------------------------------------------------- following events
-
-/// A host service that follows agent events; see [`follow`].
 #[derive(Debug, Clone)]
 pub struct Listener {
     name: &'static str,
@@ -553,10 +458,6 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Keeps its cursor in this daemon's database (kv
-    /// `agent_events.cursor.<name>`): after a restart or a replacement it
-    /// resumes where the last one stopped, so every event is handled once
-    /// whichever process records it. The first run starts at this call.
     pub fn durable(name: &'static str, kinds: &'static [&'static str]) -> Self {
         Self {
             name,
@@ -567,7 +468,6 @@ impl Listener {
         }
     }
 
-    /// From this call on, while this process runs.
     pub fn live(name: &'static str, kinds: &'static [&'static str]) -> Self {
         Self {
             durable: false,
@@ -575,14 +475,11 @@ impl Listener {
         }
     }
 
-    /// One event at a time, in order. Without it, handlers run concurrently
-    /// (each starts in order).
     pub fn ordered(mut self) -> Self {
         self.ordered = true;
         self
     }
 
-    /// Start a first run at `ms` instead of now.
     pub fn since(mut self, ms: i64) -> Self {
         self.since_ms = ms;
         self
@@ -593,9 +490,7 @@ impl Listener {
     }
 }
 
-/// A running [`follow`]. Dropping it leaves the listener running.
 pub struct Following {
-    /// Every event up to this seq has been handled.
     pub progress: watch::Receiver<u64>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -605,8 +500,6 @@ impl Following {
         self.task.abort();
     }
 
-    /// Until every event recorded so far in `ctx`'s own log is handled
-    /// (in-process runtimes; tests).
     pub async fn settled(&self, ctx: &Ctx) -> ApiResult<()> {
         wait_handled(ctx, self.progress.clone()).await
     }
@@ -621,12 +514,9 @@ async fn wait_handled(ctx: &Ctx, mut progress: watch::Receiver<u64>) -> ApiResul
     Ok(())
 }
 
-/// The progress of every listener this process started, by name.
 #[derive(Default)]
 struct Followers(std::sync::Mutex<std::collections::HashMap<&'static str, watch::Receiver<u64>>>);
 
-/// Until listener `name` handled every event recorded so far in `ctx`'s own
-/// log (in-process runtimes; tests). Immediate when it never started here.
 pub async fn settled(ctx: &Ctx, name: &str) -> ApiResult<()> {
     let progress = ctx
         .services
@@ -638,8 +528,6 @@ pub async fn settled(ctx: &Ctx, name: &str) -> ApiResult<()> {
     }
 }
 
-/// Where a listener is: every event up to `seq` of `log` handled, plus the
-/// later ones in `done`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Cursor {
     log: String,
@@ -648,26 +536,13 @@ struct Cursor {
     done: BTreeSet<u64>,
 }
 
-/// What a durable listener keeps in kv.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Stored {
     Cursor(Cursor),
-    /// A first run that has not attached yet.
-    Since {
-        since_ms: i64,
-    },
+    Since { since_ms: i64 },
 }
 
-/// Follow this host's agent events through [`AgentApi::agent_events`]: the
-/// in-process runtime's or the agent session holder's, the same way. Calls
-/// `handler` for each event of `l`'s kinds; an event counts as handled when
-/// its future completes. Reconnects with backoff when the feed ends, from the
-/// listener's cursor.
-///
-/// A durable listener handles each recorded event once across restarts. A
-/// process that stops after a handler's side effect and before its cursor
-/// write repeats that one event.
 pub fn follow<F, Fut>(ctx: &Ctx, l: Listener, handler: F) -> Following
 where
     F: Fn(AgentEvent) -> Fut + Send + Sync + 'static,
@@ -688,9 +563,7 @@ struct FollowState {
     ctx: Ctx,
     l: Listener,
     cur: Option<Cursor>,
-    /// Started, not finished.
     running: BTreeSet<u64>,
-    /// Bumped when the log changes: handlers of the old one no longer count.
     generation: u64,
     progress: watch::Sender<u64>,
 }
@@ -704,7 +577,6 @@ impl FollowState {
                 .is_some_and(|c| seq <= c.seq || c.done.contains(&seq))
     }
 
-    /// A new feed: resume, or start over at its position.
     async fn open(&mut self, log: String, resumed: bool, seq: u64) {
         let same_log = self.cur.as_ref().is_some_and(|c| c.log == log);
         if same_log && resumed {
@@ -773,7 +645,6 @@ where
         match ctx.db.kv_get(&l.key()).await {
             Ok(raw) => match raw.and_then(|r| serde_json::from_str::<Stored>(&r).ok()) {
                 Some(Stored::Cursor(c)) => Some(c),
-                // A first run that stopped before it attached: start where it did.
                 Some(Stored::Since { since_ms }) => {
                     l.since_ms = since_ms;
                     None
@@ -832,9 +703,7 @@ where
                     backoff = Duration::from_millis(100);
                 }
                 Err(e) => {
-                    // Before the registry is installed the topic is unknown.
                     if e.code == paseo_protocol::code::UNKNOWN_METHOD {
-                        // Before the registry is installed: soon.
                         tracing::debug!(listener = st.l.name, "agent events: {}", e.message);
                         retry = tokio::time::Instant::now() + Duration::from_millis(100);
                     } else {
@@ -903,7 +772,6 @@ mod tests {
         record(ctx, agent, "agent.finished", json!({"agent_id": agent})).await;
     }
 
-    /// Handled agents in order; `stuck` never finishes on the first daemon.
     fn listen(ctx: &Ctx, done: &Arc<Mutex<Vec<String>>>, stuck: bool) -> Following {
         let done = done.clone();
         follow(ctx, Listener::durable("test", KINDS), move |ev| {
@@ -928,8 +796,6 @@ mod tests {
         anyhow::bail!("{n} events expected: {:?}", lock(done))
     }
 
-    /// A daemon replaced while a handler runs and while events are recorded
-    /// without it: the next one handles each event once, nothing twice.
     #[tokio::test]
     async fn a_durable_listener_handles_each_event_once_across_daemons() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -937,7 +803,6 @@ mod tests {
         let done: Arc<Mutex<Vec<String>>> = Arc::default();
 
         let first = daemon(&db)?;
-        // Recorded before the first run: not this listener's.
         finished(&first, "agt_old").await;
         tokio::time::sleep(Duration::from_millis(5)).await;
         let f = listen(&first, &done, true);
@@ -949,7 +814,6 @@ mod tests {
         first.cancel.cancel();
         assert_eq!(*lock(&done), ["agt_1", "agt_2"]);
 
-        // Recorded while no daemon follows.
         let second = daemon(&db)?;
         finished(&second, "agt_3").await;
         let f = listen(&second, &done, false);
@@ -974,8 +838,6 @@ mod tests {
         Ok(())
     }
 
-    /// A first run that stops before it attaches (its registry was never
-    /// installed) still starts the next process at the first one's start.
     #[tokio::test]
     async fn a_first_run_keeps_its_start_until_it_attaches() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1004,8 +866,6 @@ mod tests {
         Ok(())
     }
 
-    /// A store with another log (the agent session holder's, after the
-    /// cutover) replays all of it; a live listener starts now.
     #[tokio::test]
     async fn another_log_replays_and_live_starts_now() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1016,7 +876,6 @@ mod tests {
         until(&done, 1).await?;
         f.settled(&host).await?;
         f.stop();
-        // The cursor, as a daemon keeps it in its own database.
         let cursor = host.db.kv_get("agent_events.cursor.test").await?;
 
         let holder = daemon(&dir.path().join("holder.db"))?;

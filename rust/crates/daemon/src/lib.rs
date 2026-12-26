@@ -1,5 +1,3 @@
-//! Wires every crate into one daemon.
-
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -14,33 +12,23 @@ pub mod diagnostics;
 pub mod dump;
 #[cfg(feature = "cluster")]
 pub mod et;
-/// Computed by build.rs; compiled here for its tests.
 #[cfg(test)]
 mod holder_code;
 #[cfg(unix)]
 mod holder_fixture;
-/// The agent session holder's code id (`holder-<hex>`, from build.rs and
-/// `src/holder_code.rs`): what the holder reports as its build, so an
-/// upgrade refreshes the holder only when its code changed.
 pub const HOLDER_CODE: &str = env!("PASEO_HOLDER_CODE");
-/// `paseo daemon holder-probe`: the passive check an upgrade runs against
-/// the candidate and the standby before the drain.
 #[cfg(unix)]
 pub use holder_fixture::probe as holder_probe;
 #[cfg(unix)]
 pub mod holder_cutover;
 #[cfg(unix)]
 mod holder_owner;
-/// `paseo daemon holder-run`: the agent session holder of a marked home.
 #[cfg(unix)]
 pub use holder_owner::run as holder_run;
-/// `paseo daemon holder-stop`: stop the marked home's holder over its own socket.
 #[cfg(unix)]
 pub use holder_owner::stop as holder_stop;
-/// The holder's grant checks read the daemon's accounts.
 #[cfg(unix)]
 pub use holder_owner::use_host_accounts as holder_use_host_accounts;
-/// `paseo daemon holder-status`: the read-only diagnosis of a marked home's holder.
 #[cfg(unix)]
 pub mod holder_status;
 pub mod listeners;
@@ -58,8 +46,6 @@ pub mod status;
 pub mod update;
 pub mod upgrade;
 
-/// Built without the `cluster` feature there is no ET transport: an `et://`
-/// `--url` fails with a clear error instead.
 #[cfg(not(feature = "cluster"))]
 pub mod et {
     use paseo_core::client::Client;
@@ -80,33 +66,18 @@ pub mod et {
     }
 }
 
-/// How long shutdown waits for agents to stop after `serve` returns.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Published by the storage cutover outside the host database snapshot.
 const AGENT_STORE_OWNER_FILE: &str = "agent-store.owner";
 
-/// File in the home dir that caches the CLI's client token.
 pub const CLI_TOKEN_FILE: &str = "cli-token";
 
-/// Lifetime of the CLI's bootstrap token: it is used once right away, and
-/// lapses on its own if the CLI dies before revoking it.
 pub const BOOTSTRAP_TTL: Duration = Duration::from_secs(600);
 
-/// Open the context and initialize every feature crate. Does not serve.
-///
-/// Optional crates sit behind Cargo features of the same name (README
-/// "Smaller builds"); a compiled-out crate is neither registered nor started.
 pub async fn build(config: Config) -> anyhow::Result<Ctx> {
     build_with(config, upgrade::Process::default()).await
 }
 
-/// [`build`] for one kind of process. A `sandbox` daemon (the upgrade
-/// preflight, `daemon run --sandbox`) reaches nothing outside its home: no
-/// agent resume or adapter reaping (the rows may be a copy of a live
-/// database whose pids are running), no catalog probes, schedules,
-/// heartbeats or notifications, no cluster dialing or ET, no forge polling,
-/// and nothing written outside it (agent hooks, skills).
 pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow::Result<Ctx> {
     if process.sandbox {
         sandbox_config(&mut config);
@@ -120,8 +91,6 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
             !process.holder_fixture || marked,
             "the agent holder fixture requires a marked home"
         );
-        // An unmarked home runs its agents in process whatever `[holder]`
-        // says: only an upgrade's cutover marks a home.
         marked && (process.holder_fixture || HolderConfig::load(&config.home)?.enabled)
     };
     #[cfg(not(unix))]
@@ -143,8 +112,6 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
             !sandbox,
             "a sandboxed daemon does not attach to an agent holder"
         );
-        // Fail closed with the diagnosis: a holder that may still run
-        // providers is never replaced from here.
         if process.holder_start
             && let Err(e) =
                 holder_fixture::ensure_started(&config.home, &marker, &process.exe()).await
@@ -159,8 +126,6 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         None
     };
     let db = paseo_core::db::Db::open(&config.home.join("paseo.db"))?;
-    // Every crate's missing steps in one transaction, before any crate
-    // touches its tables; a database from a newer build fails here.
     let mut schemas = migrations();
     if marked {
         schemas.retain(|schema| schema.owner != paseo_agents::MIGRATIONS.owner);
@@ -170,13 +135,10 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     #[cfg(unix)]
     if let Some(holder) = holder {
         let holder = std::sync::Arc::new(holder);
-        // The holder issues and revokes the agents' tokens; it answers for
-        // them when an agent calls this daemon.
         ctx.auth
             .delegate_agent_tokens(std::sync::Arc::new(holder_fixture::HolderTokens(
                 holder.clone(),
             )));
-        // The agents half of the scope rule lives with the agents.
         ctx.scopes
             .add(std::sync::Arc::new(holder_fixture::HolderScope(
                 holder.clone(),
@@ -189,24 +151,18 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
         holder.serve_host(&ctx).await?;
     }
-    // Agent events and attention through the agent interface, in-process or
-    // from the agent session holder.
     paseo_core::attention::start_projection(&ctx);
     paseo_core::hooks::start(&ctx);
     paseo_terminals::start(&ctx).await?;
     paseo_plugins::start(&ctx).await?;
     if !sandbox {
-        // The holder starts its own runtime; the host services start the same
-        // way on either.
         if !marked {
             paseo_agents::start(&ctx).await?;
         }
-        // After the agents: archiving a vanished workspace archives its agents.
         paseo_workspaces::start(&ctx);
         paseo_workspaces::start_auto_archive(&ctx);
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
-        // Writes the selected skills into the agents' real skill dirs.
         #[cfg(feature = "skills")]
         paseo_skills::start(&ctx).await?;
         #[cfg(feature = "forge")]
@@ -219,10 +175,6 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     Ok(ctx)
 }
 
-/// `[holder]` in config.toml: run this home's agents in the agent session
-/// holder (`docs/agent-session-holder.md`). Off by default. With it on, the
-/// next `paseo daemon upgrade` cuts an unmarked home over, and a marked home
-/// attaches to its holder; a marked home refuses to start with it off.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HolderConfig {
@@ -230,16 +182,11 @@ pub struct HolderConfig {
 }
 
 impl HolderConfig {
-    /// Read from `config.toml` on disk, not a running daemon's copy: setting
-    /// it takes effect at the next upgrade or start without a restart.
     pub fn load(home: &std::path::Path) -> anyhow::Result<Self> {
         Config::load(home)?.section("holder")
     }
 }
 
-/// Whether the storage cutover marked `home`'s agent store as owned by the
-/// agent session holder. Any marker entry counts, even if its contents or
-/// target are unavailable.
 pub(crate) fn agent_store_marked(home: &std::path::Path) -> anyhow::Result<bool> {
     let marker = home.join(AGENT_STORE_OWNER_FILE);
     match std::fs::symlink_metadata(&marker) {
@@ -250,8 +197,6 @@ pub(crate) fn agent_store_marked(home: &std::path::Path) -> anyhow::Result<bool>
     }
 }
 
-/// Whether this daemon serves agents from an attached agent session holder
-/// instead of running them itself.
 #[cfg(unix)]
 pub(crate) fn holder_attached(ctx: &Ctx) -> bool {
     ctx.services.get::<holder_fixture::Front>().is_some()
@@ -262,7 +207,6 @@ pub(crate) fn holder_attached(_: &Ctx) -> bool {
     false
 }
 
-/// The config settings a sandbox overrides (see [`build_with`]).
 fn sandbox_config(config: &mut Config) {
     config.server.et_listen = Some("off".into());
     let mut set = |section: &str, key: &str, v: toml::Value| {
@@ -279,8 +223,6 @@ fn sandbox_config(config: &mut Config) {
     set("terminals", "agent_hooks", toml::Value::Boolean(false));
 }
 
-/// The migration lists of every crate in this build that owns tables (W2).
-/// A crate that adds tables adds its list here.
 pub fn migrations() -> Vec<&'static paseo_core::db::Migrations> {
     #[allow(unused_mut)]
     let mut all = vec![
@@ -303,9 +245,6 @@ pub fn migrations() -> Vec<&'static paseo_core::db::Migrations> {
     all
 }
 
-/// Initialize every feature crate into a fresh registry, without starting
-/// any of them. `build` uses it; so does `paseo-codegen`, which reads the
-/// methods and topics to write the TypeScript client.
 pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
     registry_with(ctx, upgrade::Process::default()).await
 }
@@ -322,8 +261,6 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     let holder = ctx.services.get::<holder_fixture::Front>();
     #[cfg(not(unix))]
     let holder: Option<()> = None;
-    // `daemon.update.apply` refuses a marked home; `daemon.upgrade.start`
-    // probes its holder before it drains.
     update::init(ctx, &mut reg);
     relay::init(ctx, &mut reg);
     if let Some(installed) = &process.exe {
@@ -343,13 +280,7 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;
     paseo_terminals::init(ctx, &mut reg).await?;
-    // The plugin host is the daemon's whichever runtime runs the agents:
-    // plugin management and usage sources here; the runtime loads the
-    // provider plugins it runs.
     paseo_plugins::init(ctx, &mut reg).await?;
-    // Provider profiles are the daemon's too, kept in its database; their
-    // listings read the usage engine the plugins crate built. The runtime
-    // reads a profile when it creates an agent.
     if let Some(engine) = ctx.services.get::<paseo_plugins::usage::UsageEngine>() {
         let usage: std::sync::Arc<dyn paseo_plugin::usage::ProfileUsage> = std::sync::Arc::new(
             paseo_plugins::usage::EngineProfileUsage(engine, ctx.clone()),
@@ -357,18 +288,13 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         ctx.services.put(usage);
     }
     paseo_agents::register_profiles(ctx, &mut reg)?;
-    // The agent interface (`paseo_core::agent_api`): the in-process runtime
-    // here, or the holder front below, which forwards every runtime name
-    // nothing else registered.
     if holder.is_none() {
         paseo_agents::init(ctx, &mut reg).await?;
     }
-    // Host services: they reach agents only through the agent interface.
     #[cfg(feature = "extras")]
     paseo_extras::init(ctx, &mut reg).await?;
     #[cfg(feature = "threads")]
     paseo_threads::init(ctx, &mut reg).await?;
-    // Skills write into the providers' skill dirs on this host's disk.
     #[cfg(feature = "skills")]
     paseo_skills::init(ctx, &mut reg).await?;
     #[cfg(feature = "forge")]
@@ -379,7 +305,6 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     if let Some(holder) = &holder {
         holder.register(&mut reg);
     }
-    // Agents reach this daemon's tools here, with the tokens their runtime issued.
     #[cfg(feature = "mcp")]
     paseo_mcp::init(ctx, &mut reg).await?;
     let missing = paseo_core::agent_api::missing(&reg);
@@ -391,8 +316,6 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     Ok(reg)
 }
 
-/// An account revoked or narrowed below `workspace.write` stops running
-/// agent turns, wherever the runtime runs (`agent.account.changed`).
 fn cancel_turns_on_account_change(ctx: &Ctx) {
     let weak = ctx.downgrade();
     ctx.auth
@@ -414,42 +337,25 @@ fn cancel_turns_on_account_change(ctx: &Ctx) {
         }));
 }
 
-/// How a run of the daemon ended.
 pub enum RunEnd {
-    /// Ctrl-C or SIGTERM.
     Stopped,
-    /// `daemon.update.apply`: re-exec this binary ([`update::restart_into`]).
     Restart(std::path::PathBuf),
-    /// Rebuild the front on the same listeners, starting a fresh agent holder.
     #[cfg(unix)]
     RestartHolder,
-    /// `daemon.upgrade.start` drained this daemon: stand by for the
-    /// candidate ([`upgrade::handover::standby`]).
     Handover(Box<upgrade::Plan>),
-    /// This candidate failed its trial and drained; the standby serves again.
     HandedBack,
 }
 
-/// What `daemon run` gives one run of the daemon.
 #[derive(Default)]
 pub struct RunOpts {
     pub process: upgrade::Process,
-    /// Set only on the first run after a failed handover.
     #[cfg(unix)]
     pub handed_back: Option<String>,
-    /// Serve on these; `None` binds `[server] listen` and the local socket.
     pub listeners: Option<listeners::RunListeners>,
-    /// Set when this daemon is an upgrade candidate: its trial runs.
     #[cfg(unix)]
     pub link: Option<std::sync::Arc<upgrade::handover::Link>>,
 }
 
-/// Build and serve until shutdown (Ctrl-C or SIGTERM), then stop terminals and
-/// agents before returning so the process does not exit under them.
-///
-/// Does not take the single-instance lock: `paseo daemon run` holds a
-/// [`pidfile::PidLock`] around this. Returns the binary to restart into when
-/// `daemon.update.apply` ended the run ([`update::restart_into`]).
 pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
     Ok(match run_with(config, RunOpts::default()).await? {
         RunEnd::Restart(b) => Some(b),
@@ -457,11 +363,7 @@ pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
     })
 }
 
-/// [`run`] with the process's sockets and upgrade role; see [`RunEnd`].
 pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
-    // Agents in jj workspaces get these first on PATH (paseo-agents adds them).
-    // Linked to the installed binary: an upgrade candidate runs from
-    // `<install>.candidate`, which is gone once the upgrade ends either way.
     let exe = opts.process.exe();
     #[cfg(unix)]
     if let Err(e) = paseo_build::shims::install(&config.home, &exe) {
@@ -489,7 +391,6 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         if let Some(u) = &upgrader {
             u.stop_requested();
         }
-        // A candidate stopped mid-trial tells the standby to stop too.
         #[cfg(unix)]
         if let Some(l) = &link
             && !l.decided()
@@ -515,8 +416,6 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         .map(|_| ()),
     };
     shutdown(&ctx).await;
-    // The relay slot is free once its sockets closed; the next run's relay
-    // starts only after this returns (main.rs serves runs one at a time).
     relay::finish_run(&ctx).await;
     res?;
     #[cfg(unix)]
@@ -565,7 +464,6 @@ async fn serve_listeners(ctx: &Ctx, l: listeners::RunListeners) -> anyhow::Resul
     let local = async {
         match l.unix {
             Some(u) => {
-                // Without it the CLI falls back to TCP and a token; not fatal.
                 if let Err(e) = paseo_core::server::serve_unix_on(ctx.clone(), u).await {
                     tracing::warn!("local socket: {e:#}");
                 }
@@ -579,7 +477,6 @@ async fn serve_listeners(ctx: &Ctx, l: listeners::RunListeners) -> anyhow::Resul
     tokio::try_join!(tcp, local).map(|_| ())
 }
 
-/// Run every future; the first error wins.
 async fn futures_join<F>(futs: impl Iterator<Item = F>) -> anyhow::Result<()>
 where
     F: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -591,12 +488,9 @@ where
     Ok(())
 }
 
-/// The local socket (`$PASEO_RS_HOME/paseo.sock`): local CLI calls without a
-/// token. TCP stays the way remote clients and the desktop app connect.
 async fn serve_local(ctx: Ctx) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
-        // Without it the CLI falls back to TCP and a token; not fatal.
         let path = ctx.config.home.join(paseo_core::server::SOCKET_FILE);
         if let Err(e) = paseo_core::server::serve_unix(ctx, &path).await {
             tracing::warn!("local socket {}: {e:#}", path.display());
@@ -610,8 +504,6 @@ async fn serve_local(ctx: Ctx) -> anyhow::Result<()> {
     }
 }
 
-/// Connect the CLI over this home's local socket, when there is one and a
-/// daemon answers on it.
 pub async fn local_connect(config: &Config) -> Option<Client> {
     #[cfg(unix)]
     {
@@ -634,12 +526,7 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
     }
 }
 
-/// Cancel background work, let go of the pty-holders (terminals keep
-/// running for the next daemon) and stop every agent adapter, waiting at
-/// most [`SHUTDOWN_TIMEOUT`] for the agents. An attached agent session
-/// holder is only released: its agents and providers keep running.
 pub async fn shutdown(ctx: &Ctx) {
-    // Before the agents go: buffered change-request updates are queued to them.
     #[cfg(feature = "forge")]
     paseo_forge::shutdown(ctx).await;
     ctx.cancel.cancel();
@@ -682,18 +569,10 @@ async fn shutdown_signal() {
 fn local_auth(config: &Config) -> anyhow::Result<paseo_core::auth::Auth> {
     fsutil::private_dir(&config.home)?;
     let db = paseo_core::db::Db::open(&config.home.join("paseo.db"))?;
-    // The real host id, so tokens issued here record this host as issuer.
     let host = paseo_core::ctx::host_id(&db)?;
     paseo_core::auth::Auth::open(&db, &host, paseo_core::events::Events::default())
 }
 
-/// Issue a client token by writing the local database directly. Owning the
-/// machine is the authority: this is how a phone gets a token over SSH.
-///
-/// No daemon hears about it, so cluster replication waits until the daemon
-/// next starts (it syncs tokens on start). Prefer `token.issue` through a
-/// running daemon; the CLI only falls back to this when none answers.
-/// `link:` names are refused, as through the daemon.
 pub async fn issue_local_token(config: &Config, name: &str) -> anyhow::Result<String> {
     Ok(local_auth(config)?.issue_client(name).await?.1)
 }
@@ -705,12 +584,8 @@ async fn bootstrap_token(
         .await
 }
 
-/// How long the CLI waits for the daemon while bootstrapping its token.
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether `url` reaches this home's daemon: a configured listen address, or
-/// a loopback address on its port. Only then may the CLI mint a token in the
-/// local database for it; a token sent elsewhere could never work and leaks.
 pub fn is_local_daemon_url(config: &Config, url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -730,14 +605,6 @@ pub fn is_local_daemon_url(config: &Config, url: &str) -> bool {
     })
 }
 
-/// The CLI's client token, from `$home/cli-token` or freshly issued.
-///
-/// A fresh one is issued by the running daemon at `url` (so its `Auth` emits
-/// `token.changed` and the cluster replicates it): the CLI writes a bootstrap
-/// token that expires after [`BOOTSTRAP_TTL`] and never replicates, uses it
-/// once to call `token.issue`, then revokes and deletes it. Fails when no daemon answers,
-/// leaving nothing live behind for long. Refuses a `url` that is not this
-/// home's daemon (see [`is_local_daemon_url`]).
 pub async fn cli_token(config: &Config, url: &str) -> anyhow::Result<String> {
     ensure_local(config, url)?;
     let path = config.home.join(CLI_TOKEN_FILE);
@@ -757,7 +624,6 @@ pub async fn cli_token(config: &Config, url: &str) -> anyhow::Result<String> {
             .call("token.issue", json!({ "name": "cli" }), None)
             .await;
         if r.is_ok() {
-            // Through the daemon, which cuts this connection's watch.
             let _ = client
                 .call("token.revoke", json!({ "token": boot.id }), None)
                 .await;
@@ -770,17 +636,12 @@ pub async fn cli_token(config: &Config, url: &str) -> anyhow::Result<String> {
     })
     .await
     .unwrap_or_else(|_| Err(anyhow::anyhow!("no daemon answered at {url}")));
-    // Covers every failure path. Deleted rather than left revoked, so
-    // `token ls` does not pile up bootstrap rows; it never replicated.
     auth.delete_expiring(&boot.id).await?;
     let token = issued?;
     fsutil::write_private(&path, token.as_bytes())?;
     Ok(token)
 }
 
-/// Connect the CLI to this home's daemon with [`cli_token`]. A cached token
-/// the daemon rejects (revoked, or from a wiped database) is dropped and a
-/// fresh one bootstrapped, once.
 pub async fn cli_connect(config: &Config, url: &str) -> anyhow::Result<Client> {
     let token = cli_token(config, url).await?;
     match Client::connect(url, &token).await {
@@ -806,7 +667,6 @@ fn ensure_local(config: &Config, url: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// The daemon's full registry, built as `paseo-codegen` builds it.
     async fn full_registry() -> anyhow::Result<(tempfile::TempDir, Ctx, Registry)> {
         let dir = tempfile::tempdir()?;
         let ctx = Ctx::open(Config::load(dir.path())?)?;
@@ -814,8 +674,6 @@ mod tests {
         Ok((dir, ctx, reg))
     }
 
-    /// docs/rs-accounts.md Phase 2: every method and topic a client or agent can
-    /// reach is classified, so none falls back to "every permission".
     #[tokio::test]
     async fn every_reachable_method_declares_a_permission() -> anyhow::Result<()> {
         let (_dir, ctx, reg) = full_registry().await?;
@@ -834,8 +692,6 @@ mod tests {
         Ok(())
     }
 
-    /// Agent tokens keep every method they could call before permissions: each
-    /// agent-callable method needs a permission agents hold.
     #[tokio::test]
     async fn agents_hold_every_permission_their_methods_need() -> anyhow::Result<()> {
         let (_dir, ctx, reg) = full_registry().await?;
@@ -876,7 +732,6 @@ mod tests {
                 .filter(|e| e.code == paseo_protocol::code::FORBIDDEN)
         };
 
-        // A viewer reads, and is refused a write with the permission named.
         call(as_account(&viewer), "workspace.list").await?;
         let err = forbidden(call(as_account(&viewer), "workspace.create").await)
             .ok_or_else(|| anyhow::anyhow!("a viewer created a workspace"))?;
@@ -886,13 +741,10 @@ mod tests {
         );
         assert!(forbidden(call(as_account(&viewer), "terminal.input").await).is_some());
 
-        // The owner is refused nothing: its write gets past the check to the
-        // handler, which rejects the empty params instead.
         let owner = Caller::client("phone");
         call(owner.clone(), "workspace.list").await?;
         assert!(forbidden(call(owner, "terminal.input").await).is_none());
 
-        // Topics need their read method's permission.
         let clients = ctx
             .subscribe_local(
                 as_account(&viewer),
@@ -903,10 +755,8 @@ mod tests {
             .await;
         assert!(matches!(clients, Err(e) if e.code == paseo_protocol::code::FORBIDDEN));
 
-        // A revoked account is refused even what it was granted.
         assert!(ctx.auth.revoke_account(&viewer).await?);
         assert!(forbidden(call(as_account(&viewer), "workspace.list").await).is_some());
-        // So is an account this host does not know.
         assert!(forbidden(call(as_account("acc_elsewhere"), "workspace.list").await).is_some());
         ctx.cancel.cancel();
         Ok(())
@@ -956,13 +806,10 @@ mod tests {
         let auth = local_auth(&config)?;
         let (info, secret) = bootstrap_token(&auth).await?;
         assert!(auth.verify(&secret).await?.is_some());
-        // Not replicated: a CLI killed before revoking leaves nothing cluster-wide,
-        // and the token lapses after BOOTSTRAP_TTL.
         assert!(
             auth.export_clients().await?.iter().all(|r| r.id != info.id),
             "bootstrap token must not replicate"
         );
-        // Issued under this host's real id.
         let (_, _) = auth.issue_client("phone").await?;
         let host =
             paseo_core::ctx::host_id(&paseo_core::db::Db::open(&config.home.join("paseo.db"))?)?;

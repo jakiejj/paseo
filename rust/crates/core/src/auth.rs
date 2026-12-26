@@ -1,17 +1,3 @@
-//! Tokens (D6). Client tokens: per device, full access. Agent tokens: one per
-//! agent, scoped to its workspace. Only sha256 hashes are stored.
-//!
-//! Client tokens are replicated across the cluster by `paseo-cluster`, which
-//! calls [`Auth::import_client`] / [`Auth::export_clients`]. Every local issue
-//! or revoke emits `token.changed` on the event bus so replication sees tokens
-//! made from Rust code as well as from the `token.*` methods.
-//!
-//! Revocation cuts live connections: a connection holds [`Auth::watch`] for
-//! the token it authenticated with, and every revoke path (`revoke`,
-//! `revoke_agent`, a replicated revocation through `import_client`) fires it.
-//! A delegated agent token is revoked in another process, so its watch asks
-//! that process again every [`DELEGATED_RECHECK`] while a connection holds it.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,25 +62,14 @@ pub struct AccountRecord {
     pub revoked_at: Option<i64>,
 }
 
-/// Emitted after a write to the accounts table, with `{"account_id": id}`
-/// for a change made on this host and `{"account_id": id, "replicated":
-/// true}` for one imported from the cluster record. `paseo-cluster`
-/// replicates the first kind; the `access.accounts` topic refreshes on both.
 pub const ACCOUNTS_CHANGED: &str = "access.accounts.changed";
 
-/// Decides whether this host may add a non-owner account now. `paseo-cluster`
-/// installs one ([`Auth::gate_accounts`]): older members cannot parse a
-/// replicated account, so it refuses while one is live.
 pub trait AccountGate: Send + Sync {
-    /// `Err` names why not (the members to update).
     fn may_add_accounts(&self) -> Result<(), String>;
 }
 
-/// The account every host seeds and every client token belongs to until
-/// accounts can be created. Matches the TS daemon's root account id.
 pub const OWNER_ACCOUNT: &str = "owner";
 
-/// [`OWNER_ACCOUNT`] as an owned string, for serde defaults.
 pub fn owner_account() -> String {
     OWNER_ACCOUNT.into()
 }
@@ -106,68 +81,42 @@ pub struct Auth {
     events: Events,
     watches: Arc<Watches>,
     authority: Arc<std::sync::OnceLock<Arc<dyn AgentTokenAuthority>>>,
-    /// Tokens the authority said no to, so a bad token costs it one round trip.
     refused: Arc<Mutex<Refused>>,
     recheck: Duration,
-    /// Account grants read so far; `None` for a revoked or unknown account.
-    /// Every account write here clears it. Unused once accounts are delegated.
     accounts: Arc<Mutex<HashMap<String, Option<PermissionSet>>>>,
     accounts_from: Arc<std::sync::OnceLock<Arc<dyn AccountAuthority>>>,
     gate: Arc<std::sync::OnceLock<Arc<dyn AccountGate>>>,
-    /// One token per account with forwarded subscriptions open on this
-    /// host; [`Auth::account_changed`] fires and forgets it.
     account_watches: Arc<Mutex<HashMap<String, CancellationToken>>>,
-    /// Delegated agent tokens verified here, by the account they act for:
-    /// [`Auth::account_changed`] cuts their connections as it does the
-    /// account's own tokens, which this database does not hold.
     delegated_accounts: Arc<Mutex<HashMap<String, HashSet<String>>>>,
-    /// Run by [`Auth::account_changed`], in order ([`Auth::on_account_changed`]).
     account_hooks: Arc<Mutex<Vec<AccountHook>>>,
 }
 
-/// What an [`AccountHook`] hears: an account's grants changed or it was
-/// revoked.
 #[derive(Clone, Debug)]
 pub struct AccountChange {
     pub account_id: String,
-    /// What the account holds now; `None` once it is revoked or unknown.
     pub grants: Option<PermissionSet>,
-    /// What it held before, when this host knows: `None` when no grant
-    /// check read them since the last change.
     pub before: Option<PermissionSet>,
-    /// Made on this host. `false` when it arrived through the cluster record,
-    /// where the host that made it already acted for the whole cluster.
     pub local: bool,
 }
 
 impl AccountChange {
-    /// Does the account still hold `p`?
     pub fn holds(&self, p: crate::permissions::Permission) -> bool {
         self.grants.is_some_and(|g| g.contains(p))
     }
 
-    /// Did it hold `p` before the change, or might it have (unknown)?
     pub fn may_have_held(&self, p: crate::permissions::Permission) -> bool {
         self.before.is_none_or(|g| g.contains(p))
     }
 }
 
-/// Stops what an account started once it may no longer run it: terminals,
-/// ET sessions, agent turns. Registered with [`Auth::on_account_changed`].
 pub type AccountHook =
     Arc<dyn Fn(AccountChange) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
-/// Where accounts live when this process is not the daemon that owns them
-/// (the agent session holder): [`Auth::account_permissions`] asks it on
-/// every check, because account changes are made and announced elsewhere.
 #[async_trait::async_trait]
 pub trait AccountAuthority: Send + Sync {
-    /// The account's grants; `None` when it is revoked or unknown.
     async fn account_permissions(&self, account_id: &str) -> anyhow::Result<Option<PermissionSet>>;
 }
 
-/// The daemon's database at a path, read only: the accounts a process
-/// beside the daemon checks callers against.
 pub struct HostAccounts(pub std::path::PathBuf);
 
 #[async_trait::async_trait]
@@ -201,48 +150,31 @@ impl AccountAuthority for HostAccounts {
     }
 }
 
-/// Where this host's agent tokens live when another process runs its agents
-/// (the agent session holder): it issues and revokes them in its own store,
-/// and answers for them here ([`Auth::delegate_agent_tokens`]).
 #[async_trait::async_trait]
 pub trait AgentTokenAuthority: Send + Sync {
-    /// `(token id, caller)` for a token it issued and has not revoked.
     async fn verify(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>>;
-    /// Whether the token with this id is still live.
     async fn is_active(&self, token_id: &str) -> anyhow::Result<bool>;
 }
 
-/// Token ids [`Auth::verify_id`] hands out for the authority's tokens.
 const DELEGATED: &str = "delegated:";
 
-/// How often a connection on a delegated token asks the authority whether
-/// it was revoked there. MCP over HTTP verifies every request instead.
 pub const DELEGATED_RECHECK: Duration = Duration::from_secs(2);
 
-/// Every token [`Auth::issue`] mints: this prefix, then [`SECRET_BYTES`] as hex.
 const TOKEN_PREFIX: &str = "psk_";
 const SECRET_BYTES: usize = 24;
 
-/// Could `token` be one that some [`Auth`] issued? Others never reach the authority.
 fn issued_shape(token: &str) -> bool {
     token
         .strip_prefix(TOKEN_PREFIX)
         .is_some_and(|s| s.len() == SECRET_BYTES * 2 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Whether `token` is a client token in the standard format: [`TOKEN_PREFIX`]
-/// and [`SECRET_BYTES`] as lowercase hex, as [`Auth::issue`] mints them. A
-/// client that chooses its own token for an invitation must send this shape.
 pub fn is_standard_token(token: &str) -> bool {
     token.strip_prefix(TOKEN_PREFIX).is_some_and(|s| {
         s.len() == SECRET_BYTES * 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 
-/// Insert an account row; returns its id. Both [`Auth::create_account`] and a
-/// redemption ([`Auth::redeem_invitation`]) create accounts through this and
-/// then [`Auth::account_created`], as does `access.account.upsert_external`
-/// (a `service` account with plugin `metadata`).
 pub(crate) fn insert_account(
     c: &rusqlite::Connection,
     label: &str,
@@ -266,8 +198,6 @@ pub(crate) fn insert_account(
     Ok(id)
 }
 
-/// Hashes of tokens the authority refused, for [`Refused::TTL`], at most
-/// [`Refused::CAP`] of them; the oldest go first. Errors are never kept.
 #[derive(Default)]
 struct Refused {
     at: HashMap<String, Instant>,
@@ -316,16 +246,12 @@ impl Refused {
     }
 }
 
-/// What a connection holds for its token: [`TokenWatch::cancelled`] fires
-/// when the token is revoked. For a delegated token it also keeps asking the
-/// authority until the watch is dropped.
 pub struct TokenWatch {
     revoked: CancellationToken,
     _recheck: Option<DropGuard>,
 }
 
 impl TokenWatch {
-    /// A watch that never fires: a connection without a token.
     pub fn none() -> Self {
         Self {
             revoked: CancellationToken::new(),
@@ -342,7 +268,6 @@ impl TokenWatch {
     }
 }
 
-/// One cancellation token per watched token id; revoking cancels and forgets it.
 #[derive(Default)]
 struct Watches(Mutex<HashMap<String, CancellationToken>>);
 
@@ -359,16 +284,10 @@ impl Watches {
 
 pub const TOKEN_CHANGED: &str = "token.changed";
 
-/// Name prefix of the per-host tokens cluster links authenticate with
-/// (`link:<host id>`). Such a token verifies as [`Caller::Peer`].
 pub const LINK_TOKEN_PREFIX: &str = "link:";
 
-/// SQL condition for the tokens a manager other than the owner administers:
-/// client tokens of accounts other than [`OWNER_ACCOUNT`], not `link:` ones.
-/// Tokens without an account belong to the owner.
 const NON_OWNER_TOKENS: &str = "kind='client' AND account_id IS NOT NULL AND account_id <> 'owner' AND substr(name, 1, 5) <> 'link:'";
 
-/// `link:` names are reserved for [`Auth::issue_link`].
 pub fn check_client_name(name: &str) -> anyhow::Result<()> {
     if name.starts_with(LINK_TOKEN_PREFIX) {
         anyhow::bail!("token names starting with {LINK_TOKEN_PREFIX:?} are reserved");
@@ -380,7 +299,6 @@ pub fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-/// Table `tokens`: part of core's baseline step ([`crate::ctx::MIGRATIONS`]).
 pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS tokens (
@@ -398,10 +316,6 @@ pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core migration step 2 ([`crate::ctx::MIGRATIONS`]): the `accounts` table with
-/// [`OWNER_ACCOUNT`] seeded, and `tokens.account_id`, set to it on every client
-/// token. Agent tokens keep it null: an agent is attributed by `origin.kind`.
-/// Each part checks first, so a database that already has one is left alone.
 pub(crate) fn add_accounts(c: &rusqlite::Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS accounts (
@@ -428,9 +342,6 @@ pub(crate) fn add_accounts(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core migration step 3 ([`crate::ctx::MIGRATIONS`]): each account's grants
-/// as permission strings (`permissions_json`) and its plugin data
-/// (`metadata_json`, which Paseo never reads). The owner gets every permission.
 pub(crate) fn add_account_permissions(c: &rusqlite::Connection) -> anyhow::Result<()> {
     for (column, default) in [("permissions_json", "'[]'"), ("metadata_json", "'{}'")] {
         let has: bool = c
@@ -469,7 +380,6 @@ impl Auth {
         })
     }
 
-    /// [`Auth::open`], with delegated watches asking again every `recheck`.
     #[doc(hidden)]
     pub fn open_with_recheck(
         db: &Db,
@@ -483,35 +393,24 @@ impl Auth {
         })
     }
 
-    /// From now on agent tokens are `authority`'s: agent tokens in this
-    /// database no longer verify (they predate the move), and a token this
-    /// database does not know is asked there. Only an agent of this host
-    /// comes back from it. Set once.
     pub fn delegate_agent_tokens(&self, authority: Arc<dyn AgentTokenAuthority>) {
         if self.authority.set(authority).is_err() {
             tracing::warn!("agent tokens were already delegated");
         }
     }
 
-    /// From now on accounts are `authority`'s: every grant check asks it,
-    /// and this database's own accounts are ignored. Set once.
     pub fn delegate_accounts(&self, authority: Arc<dyn AccountAuthority>) {
         if self.accounts_from.set(authority).is_err() {
             tracing::warn!("accounts were already delegated");
         }
     }
 
-    /// From now on a new non-owner account needs `gate`'s consent. Set once.
     pub fn gate_accounts(&self, gate: Arc<dyn AccountGate>) {
         if self.gate.set(gate).is_err() {
             tracing::warn!("accounts were already gated");
         }
     }
 
-    /// `Err` (`conflict`-worthy, naming why) when this host may not add a
-    /// non-owner account now. [`Auth::create_account`] checks it; check it
-    /// first wherever a failed creation must leave other state untouched
-    /// (an invitation's redemption).
     pub fn check_new_account(&self) -> anyhow::Result<()> {
         if let Some(gate) = self.gate.get() {
             gate.may_add_accounts().map_err(anyhow::Error::msg)?;
@@ -519,9 +418,6 @@ impl Auth {
         Ok(())
     }
 
-    /// Fires when `account_id`'s grants change or it is revoked on this
-    /// host, locally or through the cluster record. Forwarded subscriptions
-    /// end on it so they reopen under the new grants.
     pub fn account_watch(&self, account_id: &str) -> CancellationToken {
         crate::lock(&self.account_watches)
             .entry(account_id.to_string())
@@ -529,23 +425,14 @@ impl Auth {
             .clone()
     }
 
-    /// `account_id`'s grants changed or it was revoked on this host: drop the
-    /// cached grants, cut connections on its client and agent tokens (they
-    /// reconnect under the new grants), end its forwarded subscriptions, and
-    /// run the hooks that stop what it may no longer run. Calls already
-    /// running finish.
     pub async fn account_changed(&self, account_id: &str) -> anyhow::Result<()> {
         self.account_changed_from(account_id, true, None).await
     }
 
-    /// Run `hook` on every account change from now on, after the account's
-    /// connections are cut. A hook that does slow work spawns it.
     pub fn on_account_changed(&self, hook: AccountHook) {
         crate::lock(&self.account_hooks).push(hook);
     }
 
-    /// `before`: the grants it held, when the caller read them before the
-    /// write; else this host's cached copy, if any.
     async fn account_changed_from(
         &self,
         account_id: &str,
@@ -587,8 +474,6 @@ impl Auth {
         Ok(())
     }
 
-    /// Announce a local write to `account_id` for replication and the
-    /// `access.accounts` topic ([`ACCOUNTS_CHANGED`]).
     pub fn announce_account(&self, account_id: &str) {
         self.events.emit(
             ACCOUNTS_CHANGED,
@@ -596,9 +481,6 @@ impl Auth {
         );
     }
 
-    /// The account a prompt from `account_id` names as its author: `None`
-    /// for a `service` account (the Hub, plugins), which surfaces about
-    /// people leave out (TS `AccessSession.promptAuthor`).
     pub async fn prompt_author(&self, account_id: &str) -> anyhow::Result<Option<String>> {
         let id = account_id.to_string();
         let service: Option<bool> = self
@@ -615,7 +497,6 @@ impl Auth {
         Ok((service != Some(true)).then(|| account_id.to_string()))
     }
 
-    /// Does this host know any account but the owner, revoked or not?
     pub async fn has_other_accounts(&self) -> anyhow::Result<bool> {
         self.db
             .call(|c| {
@@ -625,7 +506,6 @@ impl Auth {
             .await
     }
 
-    /// Every account but the owner, for replication.
     pub async fn export_accounts(&self) -> anyhow::Result<Vec<AccountRecord>> {
         self.db
             .call(|c| {
@@ -663,10 +543,6 @@ impl Auth {
             .await
     }
 
-    /// Insert or update a replicated account. Revocation is permanent, and
-    /// the owner is never imported. A change to its grants or a revocation
-    /// cuts its connections and forwarded subscriptions
-    /// ([`Auth::account_changed`]); its tokens stop verifying once revoked.
     pub async fn import_account(&self, rec: AccountRecord) -> anyhow::Result<()> {
         if rec.id == OWNER_ACCOUNT {
             return Ok(());
@@ -716,7 +592,6 @@ impl Auth {
             })
             .await?;
         let (changed, held) = changed;
-        // A new account may already have tokens that arrived before it.
         if changed.unwrap_or(true) {
             self.account_changed_from(&rec.id, false, held).await?;
         }
@@ -727,13 +602,6 @@ impl Auth {
         Ok(())
     }
 
-    /// Fires when `token_id` is revoked. Every watcher of one token id shares
-    /// the revocation. Check [`Auth::is_active`] after taking the watch to
-    /// close the race with a revoke that landed just before.
-    ///
-    /// A delegated token is revoked in the authority's process, so while this
-    /// watch lives it asks there every [`DELEGATED_RECHECK`]. Only a definite
-    /// "not active" cuts: an unreachable authority keeps the connection.
     pub fn watch(&self, token_id: &str) -> TokenWatch {
         let revoked = crate::lock(&self.watches.0)
             .entry(token_id.to_string())
@@ -762,7 +630,6 @@ impl Auth {
         }
     }
 
-    /// Is the token with this id present and not revoked?
     pub async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
         if let Some(id) = token_id.strip_prefix(DELEGATED) {
             return match self.authority.get() {
@@ -784,15 +651,11 @@ impl Auth {
             .await
     }
 
-    /// New client token. Returns `(info, secret)`; the secret is shown once.
-    /// `link:` names are refused: only [`Auth::issue_link`] mints those.
     pub async fn issue_client(&self, name: &str) -> anyhow::Result<(TokenInfo, String)> {
         check_client_name(name)?;
         self.issue(name, "client", None, None, None).await
     }
 
-    /// A client token that stops verifying after `ttl` and never replicates
-    /// (the CLI's bootstrap token).
     pub async fn issue_client_expiring(
         &self,
         name: &str,
@@ -804,8 +667,6 @@ impl Auth {
             .await
     }
 
-    /// The cluster's link token for `host` (`link:<host>`), which verifies as
-    /// [`Caller::Peer`]. Only `paseo-cluster` calls this.
     pub async fn issue_link(&self, host: &str) -> anyhow::Result<(TokenInfo, String)> {
         self.issue(
             &format!("{LINK_TOKEN_PREFIX}{host}"),
@@ -827,8 +688,6 @@ impl Auth {
             .await
     }
 
-    /// [`Auth::issue_agent`] for an agent started on behalf of `account`,
-    /// whose grants then bound it on every host ([`Caller::Agent`]).
     pub async fn issue_agent_for(
         &self,
         name: &str,
@@ -855,7 +714,6 @@ impl Auth {
         workspace_id: Option<&str>,
         expires_at: Option<i64>,
     ) -> anyhow::Result<(TokenInfo, String)> {
-        // Client tokens are the owner's unless issued for another account.
         let account = (kind == "client").then_some(OWNER_ACCOUNT);
         self.issue_as(name, kind, agent_id, workspace_id, expires_at, account)
             .await
@@ -892,17 +750,12 @@ impl Auth {
             })
             .await?;
         tracing::info!(name = %info.name, kind, "token issued");
-        // Agent and expiring tokens never leave this host, so only the
-        // other client tokens need replicating.
         if kind == "client" && expires_at.is_none() {
             self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
         }
         Ok((info, token))
     }
 
-    /// The permissions `account_id` grants, or `None` when the account is
-    /// revoked or this host does not know it. Cached until an account
-    /// changes, unless [`Auth::delegate_accounts`] moved them elsewhere.
     pub async fn account_permissions(
         &self,
         account_id: &str,
@@ -930,9 +783,6 @@ impl Auth {
         Ok(grants)
     }
 
-    /// A new account holding `permissions`. Returns its id. Refused while
-    /// [`Auth::check_new_account`] refuses. Every account is made here, so
-    /// the cluster replicates it from the announcement.
     pub async fn create_account(
         &self,
         label: &str,
@@ -948,19 +798,11 @@ impl Auth {
         Ok(id)
     }
 
-    /// After an account row was inserted (and committed): announce it for
-    /// replication and the `access.accounts` topic.
     pub(crate) fn account_created(&self, id: &str) {
         crate::lock(&self.accounts).remove(id);
         self.announce_account(id);
     }
 
-    /// Redeem invitation `invite` for the client token `token` the client
-    /// chose, in one transaction: the invitation is checked and consumed, the
-    /// account it invites to is created (`new_account`), and `token` is stored
-    /// (hash only) for that account under `name`. Returns `(token id, caller)`
-    /// for the connection to proceed as, or why the hello is refused, in which
-    /// case nothing changed.
     pub async fn redeem_invitation(
         &self,
         invite: &str,
@@ -989,8 +831,6 @@ impl Auth {
             revoked_at: None,
         };
         let row = info.clone();
-        // The cluster gate for a first non-owner account, checked before the
-        // invitation is consumed so a refusal leaves it pending.
         let may_create = self.check_new_account().map_err(|e| format!("{e:#}"));
         let outcome = self
             .db
@@ -1048,8 +888,6 @@ impl Auth {
         Ok(Ok((info.id, self.bind_grants(caller).await?)))
     }
 
-    /// Revoke an account: its tokens stop verifying and its live connections
-    /// are cut. The owner cannot be revoked. Returns whether one was revoked.
     pub async fn revoke_account(&self, account_id: &str) -> anyhow::Result<bool> {
         anyhow::ensure!(
             account_id != OWNER_ACCOUNT,
@@ -1086,7 +924,6 @@ impl Auth {
         Ok(revoked)
     }
 
-    /// New client token for `account_id` (an account [`Auth::create_account`] made).
     pub async fn issue_client_for(
         &self,
         name: &str,
@@ -1097,13 +934,10 @@ impl Auth {
             .await
     }
 
-    /// Resolve a presented token to a caller.
     pub async fn verify(&self, token: &str) -> anyhow::Result<Option<Caller>> {
         Ok(self.verify_id(token).await?.map(|(_, c)| c))
     }
 
-    /// Resolve a presented token to `(token id, caller)`. Connections keep the
-    /// id to [`Auth::watch`] it.
     pub async fn verify_id(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
         let Some((id, caller)) = self.verify_unbound(token).await? else {
             return Ok(None);
@@ -1111,10 +945,6 @@ impl Auth {
         Ok(Some((id, self.bind_grants(caller).await?)))
     }
 
-    /// Fill in what `caller` may do from its account here, unless it already
-    /// says (an agent the holder verified): the account's grants, within the
-    /// agent preset for an agent. An account this host does not know (a
-    /// token that arrived before its account) grants nothing.
     async fn bind_grants(&self, caller: Caller) -> anyhow::Result<Caller> {
         if caller.grants().is_some() {
             return Ok(caller);
@@ -1140,8 +970,6 @@ impl Auth {
             Some((_, Caller::Agent { .. })) | None => {}
             found => return Ok(found),
         }
-        // A bad token costs the authority at most one round trip per
-        // `Refused::TTL`, and one that no Auth could have issued costs none.
         if !issued_shape(token) {
             return Ok(None);
         }
@@ -1229,8 +1057,6 @@ impl Auth {
         self.list_where("1").await
     }
 
-    /// The tokens a manager other than the owner may see and revoke: other
-    /// accounts' devices, never the owner's, a `link:` token or an agent's.
     pub async fn list_non_owner(&self) -> anyhow::Result<Vec<TokenInfo>> {
         self.list_where(NON_OWNER_TOKENS).await
     }
@@ -1258,8 +1084,6 @@ impl Auth {
             .await
     }
 
-    /// Revoke by id or name. Returns how many tokens were revoked. Live
-    /// connections using them are cut.
     pub async fn revoke(&self, id_or_name: &str) -> anyhow::Result<usize> {
         let ids = self.revoke_where("(id=?1 OR name=?1)", id_or_name).await?;
         if !ids.is_empty() {
@@ -1268,7 +1092,6 @@ impl Auth {
         Ok(ids.len())
     }
 
-    /// [`Auth::revoke`] limited to the tokens [`Auth::list_non_owner`] shows.
     pub async fn revoke_non_owner(&self, id_or_name: &str) -> anyhow::Result<usize> {
         let ids = self
             .revoke_where(
@@ -1282,8 +1105,6 @@ impl Auth {
         Ok(ids.len())
     }
 
-    /// Revoke the token with this id (never one with that name). Returns
-    /// whether one was revoked; live connections on it are cut.
     pub async fn revoke_id(&self, id: &str) -> anyhow::Result<bool> {
         let ids = self.revoke_where("id=?1", id).await?;
         if !ids.is_empty() {
@@ -1292,15 +1113,10 @@ impl Auth {
         Ok(!ids.is_empty())
     }
 
-    /// Drop the cached grants of `account_id` after a write to its row
-    /// elsewhere (`paseo_core::access`), so its next call reads them again.
     pub fn forget_account(&self, account_id: &str) {
         crate::lock(&self.accounts).remove(account_id);
     }
 
-    /// Delete a short-lived token (one with an expiry; those never replicate,
-    /// so no peer holds a row to tombstone). Returns whether one was deleted.
-    /// Tokens without an expiry are refused: they replicate and need a revoke.
     pub async fn delete_expiring(&self, id: &str) -> anyhow::Result<bool> {
         let k = id.to_string();
         let n = self
@@ -1316,12 +1132,7 @@ impl Auth {
         Ok(n > 0)
     }
 
-    /// Revoke every client token `host` issued (it was removed from the
-    /// cluster). Returns how many. `link:` tokens are not the removed host's
-    /// own: the member that accepted a join mints the joiner's, so another
-    /// member's link token would die with the host it happened to join through.
     pub async fn revoke_issued_by(&self, host: &str) -> anyhow::Result<usize> {
-        // `link:` is LINK_TOKEN_PREFIX; `revoke_where` takes a static condition.
         let ids = self
             .revoke_where("issuer=?1 AND name NOT LIKE 'link:%'", host)
             .await?;
@@ -1331,7 +1142,6 @@ impl Auth {
         Ok(ids.len())
     }
 
-    /// Revoke every token belonging to an agent (agent archived or deleted).
     pub async fn revoke_agent(&self, agent_id: &str) -> anyhow::Result<()> {
         self.revoke_where("agent_id=?1", agent_id).await?;
         Ok(())
@@ -1395,8 +1205,6 @@ impl Auth {
             .await
     }
 
-    /// Insert or update a replicated client token. Revocation is permanent.
-    /// A replicated revocation cuts live connections like a local one.
     pub async fn import_client(&self, rec: ClientTokenRecord) -> anyhow::Result<()> {
         if rec.revoked_at.is_some() {
             let id = rec.id.clone();
@@ -1408,7 +1216,6 @@ impl Auth {
     }
 
     async fn import_row(&self, rec: ClientTokenRecord) -> anyhow::Result<()> {
-        // A record from an older peer names no account: it is the owner's.
         let account = rec.account_id.unwrap_or_else(owner_account);
         self.db
             .call(move |c| {
@@ -1425,9 +1232,6 @@ impl Auth {
     }
 }
 
-/// Ask `authority` about `id` every `every` until it says the token is no
-/// longer active (then cut `token_id`'s watchers), the watch is cut, or its
-/// connection drops the watch (`stop`).
 async fn recheck_delegated(
     authority: Arc<dyn AgentTokenAuthority>,
     watches: Arc<Watches>,
@@ -1459,7 +1263,6 @@ async fn recheck_delegated(
 mod tests {
     use super::*;
 
-    /// Another store's auth, as the agent session holder keeps it.
     struct Elsewhere(Auth);
 
     #[async_trait::async_trait]
@@ -1472,7 +1275,6 @@ mod tests {
         }
     }
 
-    /// The holder's auth, counting what the front asks it; `fail` makes it unreachable.
     #[derive(Clone)]
     struct Counted {
         auth: Auth,
@@ -1534,9 +1336,7 @@ mod tests {
         let (_, smuggled) = holder.issue_client("smuggled").await?;
         assert!(issued_shape(&client) && issued_shape(&live));
 
-        // This store's own tokens never reach the authority.
         assert!(auth.verify(&client).await?.is_some());
-        // Nor does a token no Auth could have issued.
         for bad in [
             "",
             "nope",
@@ -1549,7 +1349,6 @@ mod tests {
         }
         assert_eq!(counted.verifies(), 0);
 
-        // An unknown well-formed token, and a non-agent answer, are asked once.
         let unknown = format!("{TOKEN_PREFIX}{}", secret(SECRET_BYTES));
         for _ in 0..3 {
             assert!(auth.verify(&unknown).await?.is_none());
@@ -1557,7 +1356,6 @@ mod tests {
         }
         assert_eq!(counted.verifies(), 2);
 
-        // A live token is asked every time, so a revocation there is seen at once.
         assert!(auth.verify(&live).await?.is_some());
         assert!(auth.verify(&live).await?.is_some());
         assert_eq!(counted.verifies(), 4);
@@ -1566,7 +1364,6 @@ mod tests {
         assert!(auth.verify(&live).await?.is_none());
         assert_eq!(counted.verifies(), 5);
 
-        // An unreachable authority is an error each time, never a cached refusal.
         let (_, later) = holder.issue_agent("agent:b", "b", "w").await?;
         counted.set_failing(true);
         assert!(auth.verify(&later).await.is_err());
@@ -1587,7 +1384,6 @@ mod tests {
         assert_eq!(refused.len(), Refused::CAP);
         assert!(!refused.contains("h0", start), "the oldest go first");
         assert!(refused.contains(&format!("h{}", Refused::CAP + 9), start));
-        // Refused again later: the newer entry is what counts.
         refused.insert("h500".into(), start + Duration::from_secs(30));
         let later = start + Refused::TTL;
         assert!(refused.contains("h500", later));
@@ -1608,7 +1404,6 @@ mod tests {
         let first = auth.watch(&id);
         let second = auth.watch(&id);
 
-        // An unreachable holder keeps the connections.
         counted.set_failing(true);
         tokio::time::sleep(every * 5).await;
         assert!(counted.actives() >= 2);
@@ -1622,7 +1417,6 @@ mod tests {
         })
         .await?;
 
-        // A dropped watch stops asking.
         let (_, other) = holder.issue_agent("agent:b", "b", "w").await?;
         let (id, _) = auth.verify_id(&other).await?.expect("the holder's token");
         let watch = auth.watch(&id);
@@ -1667,7 +1461,6 @@ mod tests {
         );
         assert!(id.starts_with(DELEGATED));
         assert!(auth.is_active(&id).await?);
-        // Only an agent of this host comes back.
         assert!(auth.verify(&holder_client).await?.is_none());
         let elsewhere = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
         elsewhere.delegate_agent_tokens(Arc::new(Elsewhere(foreign)));
@@ -1675,7 +1468,6 @@ mod tests {
             elsewhere.verify(&other_host).await?.is_none(),
             "an agent of another host"
         );
-        // Revoked there, gone here.
         holder.revoke_agent("a").await?;
         assert!(auth.verify(&live).await?.is_none());
         assert!(!auth.is_active(&id).await?);
@@ -1736,7 +1528,6 @@ mod tests {
             )?;
             Ok(())
         })?;
-        // Step 2 runs on open; running it again changes nothing.
         let auth = Auth::open(&db, "h1", Events::default())?;
         db.with(|c| crate::auth::add_accounts(c))?;
         let accounts: Vec<(String, String)> = db.with(|c| {
@@ -1764,7 +1555,6 @@ mod tests {
     async fn the_owner_is_granted_every_permission_once() -> anyhow::Result<()> {
         let db = Db::open_in_memory()?;
         let auth = Auth::open(&db, "h1", Events::default())?;
-        // Step 3 runs on open; running it again changes nothing.
         db.with(|c| crate::auth::add_account_permissions(c))?;
         let (grants, metadata): (String, String) = db.with(|c| {
             Ok(c.query_row(
@@ -1829,7 +1619,6 @@ mod tests {
         assert!(host.revoke_account(&viewer).await?);
         assert_eq!(holder.account_permissions(&viewer).await?, None);
 
-        // A database from before grants existed: only the owner, holding all.
         let old = dir.path().join("old.db");
         rusqlite::Connection::open(&old)?.execute_batch(
             "CREATE TABLE accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, revoked_at INTEGER);
@@ -1891,7 +1680,6 @@ mod tests {
             Box::pin(async {})
         }));
 
-        // An agent the operator started here, and one in the holder.
         let (local_info, _) = auth.issue_agent_for("agent:a", "a", "w", Some(&op)).await?;
         let (_, held) = holder
             .issue_agent_for("agent:b", "b", "w", Some(&op))
@@ -1951,7 +1739,6 @@ mod tests {
             created_at: 1,
             revoked_at: None,
         };
-        // A token that arrived before its account has no authority yet.
         auth.import_row(ClientTokenRecord {
             id: "tok_op".into(),
             name: "op-phone".into(),
@@ -1970,7 +1757,6 @@ mod tests {
         assert_eq!(auth.account_permissions("acc_op").await?, Some(write));
         let session = auth.watch("tok_op");
         let forwarded = auth.account_watch("acc_op");
-        // The same entry again changes nothing.
         auth.import_account(rec.clone()).await?;
         assert!(!session.is_cancelled() && !forwarded.is_cancelled());
         rec.permissions = read;
@@ -1990,7 +1776,6 @@ mod tests {
             None,
             "revocation is permanent"
         );
-        // The owner never travels.
         auth.import_account(AccountRecord {
             id: OWNER_ACCOUNT.into(),
             permissions: PermissionSet::EMPTY,
@@ -2027,7 +1812,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_record_from_an_older_peer_imports_as_the_owner() -> anyhow::Result<()> {
-        // An older peer's record has no `account_id`, and still parses.
         let rec: ClientTokenRecord = serde_json::from_value(serde_json::json!({
             "id": "tok_old", "name": "laptop", "hash": hash("psk_old"),
             "created_at": 1, "revoked_at": null, "issuer": "h2",
@@ -2049,8 +1833,6 @@ mod tests {
             auth.export_clients().await?[0].account_id.as_deref(),
             Some(OWNER_ACCOUNT)
         );
-        // A caller an older holder sent, without the account, reads as the
-        // owner's, and carries no grants: only the account here bounds it.
         let caller: Caller =
             serde_json::from_value(serde_json::json!({"kind": "client", "name": "web"}))?;
         assert_eq!(caller, Caller::client("web").with_grants(None));
@@ -2077,7 +1859,6 @@ mod tests {
         auth.revoke_agent("agt_1").await?;
         assert!(w.is_cancelled());
 
-        // A revocation replicated from another host.
         let (ci, _) = auth.issue_client("laptop").await?;
         let w = auth.watch(&ci.id);
         let mut rec = auth
@@ -2144,7 +1925,6 @@ mod tests {
             .into_iter()
             .find(|r| r.name == "tmp")
             .expect("exported");
-        // The same token as if replicated from h2.
         auth.revoke("tmp").await?;
         rec.id = "tok_h2".into();
         rec.hash = hash("psk_h2");
@@ -2154,8 +1934,6 @@ mod tests {
         assert_eq!(auth.revoke_issued_by("h2").await?, 1);
         assert_eq!(auth.verify("psk_h2").await?, None);
         assert!(auth.verify(&mine).await?.is_some(), "h1's tokens stay");
-        // A link token h2 minted for another host when it accepted that
-        // host's join belongs to that host and stays.
         let (_, link) = auth.issue_link("hst_3").await?;
         let mut rec = auth
             .export_clients()

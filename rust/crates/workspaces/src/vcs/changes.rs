@@ -1,7 +1,3 @@
-//! Changes: the log, diffs with conflict sides, and the methods that rewrite
-//! changes. Every write runs through `status::write`, so a stale working copy
-//! is updated before the command runs.
-
 use std::sync::Arc;
 
 use paseo_core::Permission;
@@ -15,7 +11,6 @@ use super::conflict::{ConflictSide, two_sides};
 use super::status::write;
 use super::{Vcs, jj_ws};
 
-/// The log when the caller names no revset: the stack and its trunk.
 const DEFAULT_LOG_REVSET: &str = "trunk()..@ | trunk()";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -187,7 +182,6 @@ pub struct ResolveParams {
     pub take: Take,
 }
 
-/// A change that must be non-blank: a revset, a change id, `@`.
 fn revset(s: &str) -> ApiResult<&str> {
     let t = s.trim();
     if t.is_empty() || t.starts_with('-') || t.chars().any(char::is_control) {
@@ -196,7 +190,6 @@ fn revset(s: &str) -> ApiResult<&str> {
     Ok(t)
 }
 
-/// The commit id of `rev` in the workspace as it was after operation `op`.
 async fn rev_at_op(ws: &Workspace, op: &str, rev: &str) -> ApiResult<String> {
     let out = ws
         .read()
@@ -213,8 +206,6 @@ async fn rev_at_op(ws: &Workspace, op: &str, rev: &str) -> ApiResult<String> {
     Ok(out.trim().to_string())
 }
 
-/// A diff side as jj takes it. `op:<id>` is the workspace's `@` at that
-/// operation; anything else is a revset.
 async fn side(ws: &Workspace, s: &str) -> ApiResult<String> {
     match s.strip_prefix("op:") {
         Some(op) => rev_at_op(ws, revset(op)?, "@").await,
@@ -222,7 +213,6 @@ async fn side(ws: &Workspace, s: &str) -> ApiResult<String> {
     }
 }
 
-/// The sides of the conflicted file `path` at `rev`.
 async fn conflict_view(ws: &Workspace, rev: &str, path: &str) -> ApiResult<ConflictView> {
     let text = ws
         .read()
@@ -279,7 +269,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                         files: decorate(ws, files, &target).await?,
                     });
                 }
-                // Without `to`, the new side is the change; without `from`, its parent.
                 let to = match &p.to {
                     Some(t) => side(ws, t).await?,
                     None => target,
@@ -388,7 +377,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 let ws = &jw.ws;
                 let rev = revset(&p.change_id)?.to_string();
-                // jj names, not Paseo ids: a workspace Paseo doesn't know still counts.
                 let target = ws
                     .log(&rev, 1, false)
                     .await?
@@ -459,8 +447,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 if original.parents.is_empty() {
                     return Err(ApiError::bad_request("the root change cannot be split"));
                 }
-                // jj keeps the change id on the first change; the rest is its
-                // only child (descendants of the original move onto the rest).
                 let id = original.change_id;
                 let mut args: Vec<String> = vec![
                     "split".into(),
@@ -515,8 +501,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                     }
                 }
                 args.push(format!("--onto={onto}"));
-                // An explicit target can be on a different branch. Check the rewritten
-                // commits in that case, without blaming pre-existing conflicts elsewhere.
                 let scope = if p.source.is_some() || p.branch.is_some() || p.revision.is_some() {
                     let before = ws.op_log(1).await?.into_iter().next()
                         .ok_or_else(|| paseo_core::internal("jj op log printed no operation"))?;
@@ -598,7 +582,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     );
 }
 
-/// Attach conflict sides to the conflicted files of a diff of `rev` (the new side).
 async fn decorate(ws: &Workspace, files: Vec<DiffFile>, rev: &str) -> ApiResult<Vec<JjDiffFile>> {
     let mut out = Vec::with_capacity(files.len());
     for file in files {

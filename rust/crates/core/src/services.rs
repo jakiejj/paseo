@@ -1,8 +1,3 @@
-//! Typed service map so feature crates can use each other without depending
-//! on each other. A crate stores `Arc<dyn Trait>` at init; others fetch it.
-//! Prefer calling registered methods with `Caller::Internal` (`ctx.call`);
-//! use a service only when a method would be awkward (hot paths, non-JSON data).
-
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -37,7 +32,6 @@ impl Services {
     }
 }
 
-/// Expand a leading home component, matching native workspace file targets.
 pub fn expand_home(path: &std::path::Path) -> std::path::PathBuf {
     match (path.strip_prefix("~"), dirs::home_dir()) {
         (Ok(rest), Some(home)) => home.join(rest),
@@ -45,25 +39,18 @@ pub fn expand_home(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// Provided by `paseo-workspaces`. Look workspaces up with [`Ctx::workspace`].
 #[async_trait]
 pub trait WorkspaceService: Send + Sync {
     async fn get(&self, id: &str) -> ApiResult<Workspace>;
-    /// Find an existing active workspace containing an absolute directory.
     async fn find_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
         Err(ApiError::unsupported(
             "workspace directory lookup is unavailable",
         ))
     }
-    /// The workspace for a directory, opening its project first when needed.
     async fn ensure_for_dir(&self, dir: &str) -> ApiResult<Workspace>;
 }
 
 impl Ctx {
-    /// Refuse a read of host directory `dir` for method `name` unless it is
-    /// inside an active workspace or `caller` holds `workspace.write`. A
-    /// Viewer reads workspace content only; an Operator already acts as the
-    /// host user through terminals (docs/rs-accounts.md, "Classification").
     pub async fn check_host_read(&self, caller: &Caller, dir: &str, name: &str) -> ApiResult<()> {
         let service = self.services.get::<dyn WorkspaceService>();
         if let Some(s) = service
@@ -75,8 +62,6 @@ impl Ctx {
             .await
     }
 
-    /// A workspace on this host by id, through the [`WorkspaceService`];
-    /// `unavailable` when no crate provides one.
     pub async fn workspace(&self, id: &str) -> ApiResult<Workspace> {
         match self.services.get::<dyn WorkspaceService>() {
             Some(s) => s.get(id).await,
@@ -84,10 +69,6 @@ impl Ctx {
         }
     }
 
-    /// The trusted project config for a workspace: `project.config` from
-    /// `paseo-workspaces`, which keys host overrides by the project path (a
-    /// worktree's path differs). Without that method (crate tests), the
-    /// workspace directory is loaded as its own project.
     pub async fn project_config(&self, workspace_id: &str) -> ApiResult<ProjectConfig> {
         match self
             .call_internal::<ProjectConfig>(
@@ -107,16 +88,11 @@ impl Ctx {
     }
 }
 
-/// Provided by `paseo-extras`: an OpenAI-compatible endpoint (`[llm]`, Groq by
-/// default), else a cluster host that has a key for it.
 #[async_trait]
 pub trait LlmService: Send + Sync {
-    /// This host answers itself: it has a key, or `[llm] base_url` names an
-    /// endpoint that needs none. Read per call (a stored key works at once).
     fn configured(&self) -> bool {
         true
     }
-    /// One structured-generation call. `schema` is a JSON Schema for the output.
     async fn generate_json(
         &self,
         instructions: &str,
@@ -125,11 +101,8 @@ pub trait LlmService: Send + Sync {
     ) -> ApiResult<Value>;
 }
 
-/// Provided by `paseo-agents`: structured generation by a short-lived,
-/// tool-less session on an agent's provider that never becomes an agent (W7).
 #[async_trait]
 pub trait ProviderLlm: Send + Sync {
-    /// `agent` (`<host>/<id>` or a local id) picks the provider.
     async fn generate_json(
         &self,
         agent: &str,
@@ -140,17 +113,11 @@ pub trait ProviderLlm: Send + Sync {
 }
 
 impl Ctx {
-    /// Whether [`Ctx::generate_json`] has a backend to try.
     pub fn can_generate(&self, agent: Option<&str>) -> bool {
         self.services.get::<dyn LlmService>().is_some()
             || (agent.is_some() && self.services.get::<dyn ProviderLlm>().is_some())
     }
 
-    /// Structured generation (W7). Order: this host's `[llm]` endpoint or Groq
-    /// key; else, given `agent`, a hidden session on that agent's provider;
-    /// else a cluster host with a key. Without `agent` the provider is skipped,
-    /// for callers that run often enough that a session per call would cost
-    /// too much.
     pub async fn generate_json(
         &self,
         agent: Option<&str>,
@@ -229,8 +196,6 @@ mod tests {
         let err = ctx.workspace("wks_2").await.err().map(|e| e.code);
         assert_eq!(err.as_deref(), Some(paseo_protocol::code::NOT_FOUND));
 
-        // No `project.config` method here: the workspace dir is the project.
-        // Untrusted gated sections are dropped until trusted.
         assert!(ctx.project_config("wks_1").await?.scripts.is_empty());
         project_config::set_trust(&ctx, dir.path(), false).await?;
         let pc = ctx.project_config("wks_1").await?;

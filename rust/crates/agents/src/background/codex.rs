@@ -1,10 +1,3 @@
-//! Codex's background tasks, over the adapter's Paseo task extension.
-//!
-//! The native Codex adapter answers [`TASKS_METHOD`] and [`TASK_STOP_METHOD`] and sends
-//! [`TASKS_CHANGED_METHOD`] when a command starts or ends or a turn finishes. Codex has no
-//! notification for a background terminal exiting on its own, so a non-empty set is also
-//! re-listed on a timer.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,9 +12,7 @@ use paseo_provider::acp::{
     RpcError, TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
 
-/// Change events within this window make one re-list.
 const DEBOUNCE: Duration = Duration::from_millis(100);
-/// How often a non-empty set is re-listed without an event.
 const POLL: Duration = Duration::from_secs(2);
 
 pub struct Codex;
@@ -36,7 +27,6 @@ impl BackgroundTasks for Codex {
         if session.init["_meta"]["paseo"]["backgroundTasks"] != true {
             return Ok(None);
         }
-        // Subscribe before the first list: a change between the two is then re-listed, not lost.
         let changes = session.adapter.notifications();
         let shared = Arc::new(Shared {
             adapter: session.adapter.clone(),
@@ -52,12 +42,10 @@ impl BackgroundTasks for Codex {
     }
 }
 
-/// What the watch and its stop share.
 struct Shared {
     adapter: Arc<dyn AdapterLink>,
     session_id: String,
     sink: TaskSink,
-    /// The last set sent; held across a re-list so two refreshes reach the sink in order.
     last: tokio::sync::Mutex<Vec<Task>>,
 }
 
@@ -75,7 +63,6 @@ impl Shared {
             .collect()
     }
 
-    /// Re-list and send the set when it changed. A failed list keeps the last set.
     async fn refresh(&self) {
         let mut last = self.last.lock().await;
         match self.list().await {
@@ -101,7 +88,6 @@ fn parse_task(v: &Value) -> Option<Task> {
     })
 }
 
-/// Keeps the follow loop running until dropped.
 struct Watch {
     shared: Arc<Shared>,
     task: JoinHandle<()>,
@@ -155,7 +141,6 @@ async fn run(shared: Arc<Shared>, mut changes: broadcast::Receiver<(String, Valu
     }
 }
 
-/// Wait out a burst of events. `false` when the adapter closed meanwhile.
 async fn settle(changes: &mut broadcast::Receiver<(String, Value)>) -> bool {
     let quiet = tokio::time::sleep(DEBOUNCE);
     tokio::pin!(quiet);
@@ -180,7 +165,6 @@ mod tests {
     use super::*;
     use paseo_plugin::ProviderLaunch;
 
-    /// Lists come back in order (the last one repeats); requests are recorded.
     struct FakeAdapter {
         events: broadcast::Sender<(String, Value)>,
         lists: Mutex<Vec<Value>>,
@@ -352,7 +336,6 @@ mod tests {
             .expect("codex test")
             .expect("watch");
 
-        // Same set again: re-listed, not sent.
         adapter
             .events
             .send((
@@ -367,7 +350,6 @@ mod tests {
         tokio::time::sleep(DEBOUNCE + Duration::from_millis(50)).await;
         assert_eq!(paseo_core::lock(&sunk).len(), 1);
 
-        // A new task: sent.
         adapter
             .events
             .send((

@@ -1,6 +1,3 @@
-//! A mirror is an outgoing subscription whose target is host-qualified.
-//! Poll the target host in batches. Never synthesize a finished event from
-//! an idle snapshot. Its own durable listener handles even very short turns.
 use super::*;
 use crate::runtime::Route;
 use futures::StreamExt;
@@ -114,8 +111,6 @@ async fn lost_host(agents: &Agents, ctx: &Ctx, host: &str, r: &Row) {
     remove(ctx, &r.id).await;
 }
 
-/// Keep the peer's delivery id through disconnects, outside the agent's
-/// active subscription list. The next observation acknowledges removal.
 pub(super) async fn retire(ctx: &Ctx, row: &Row) {
     let id = row.id.clone();
     if let Err(e) = ctx
@@ -203,7 +198,6 @@ async fn refresh(agents: &Agents, ctx: &Ctx, host: &str, rows: &[Row]) -> ApiRes
             continue;
         };
         if retired_owner(row).is_some() && row.observation.is_some() {
-            // The target now has a different subscription for this pair.
             remove(ctx, &row.id).await;
             continue;
         }
@@ -249,8 +243,6 @@ async fn track(agents: &Agents, ctx: &Ctx, p: Track) -> ApiResult<bool> {
     let target = p.target.clone();
     ctx.db
         .call(move |c| {
-            // Re-subscribing after restoring the agent supersedes any
-            // queued removal for this same pair.
             let tx = c.transaction()?;
             tx.execute(
                 "DELETE FROM agent_subscriptions
@@ -264,8 +256,6 @@ async fn track(agents: &Agents, ctx: &Ctx, p: Track) -> ApiResult<bool> {
         .await
         .map_err(internal)?;
     let rows = by_target(ctx, &p.target).await?;
-    // A replay of agent.create after an explicit unsubscribe must not
-    // resurrect the edge. Confirm against the target's actual row.
     if let Err(e) = refresh(agents, ctx, host, &rows).await {
         tracing::debug!(%host, "retrying initial subscription observation: {}",e.message);
     }

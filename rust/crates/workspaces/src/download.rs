@@ -1,13 +1,3 @@
-//! HTTP file download for clients that fetch a URL instead of reading
-//! `file.download` chunks (Paseo's `/api/files/download?token=…`).
-//!
-//! `file.download_token` checks the caller and the path, then hands out a
-//! random single-use token that lives in memory for five minutes. The GET
-//! route takes no other auth: the token is the capability, like Paseo's.
-//! The path is checked again when the token is spent, so a file swapped for
-//! a symlink in between is still refused. A swap racing that check and the
-//! open is refused too: see [`open_download`].
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -84,7 +74,6 @@ impl Tokens {
         token
     }
 
-    /// The grant behind `token`, removing it: a token works once.
     fn consume(&self, token: &str) -> Option<Grant> {
         lock(&self.0)
             .remove(token)
@@ -92,9 +81,6 @@ impl Tokens {
     }
 }
 
-/// The real path of a downloadable file: inside the workspace (symlinks
-/// resolved), not the root, not under `.git` before or after resolution, and
-/// a regular file. Returns it with its path relative to the canonical root.
 pub(crate) fn download_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, String)> {
     let (canon_root, _) = lexical_entry(root, rel)?;
     let real = files::resolve(root, Some(rel))?;
@@ -111,17 +97,10 @@ pub(crate) fn download_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, Str
     Ok((real, rel))
 }
 
-/// Open the file `rel` names for download, refusing anything that escapes
-/// the workspace or reaches `.git` between the check and the open. The final
-/// component is opened without following symlinks; a directory on the way
-/// swapped for a symlink is caught by resolving again after the open and
-/// requiring the same path and the same file (device and inode).
 pub(crate) fn open_download(root: &Path, rel: &str) -> ApiResult<(std::fs::File, u64, PathBuf)> {
     open_checked(root, rel, || {})
 }
 
-/// [`open_download`], running `between` after the check and before the open
-/// (tests swap paths there).
 fn open_checked(
     root: &Path,
     rel: &str,
@@ -168,7 +147,6 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
-/// No stable file identity off unix; the path re-check still applies.
 #[cfg(not(unix))]
 fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
     true
@@ -187,8 +165,6 @@ fn mime_type(path: &Path) -> String {
         .to_string()
 }
 
-/// `attachment` with an ASCII `filename` fallback and the exact name as
-/// RFC 5987 `filename*`.
 pub(crate) fn content_disposition(name: &str) -> String {
     let ascii: String = name
         .chars()
@@ -231,7 +207,6 @@ async fn serve(
         Ok(Err(e)) if e.code == "forbidden" => return error(StatusCode::FORBIDDEN, &e.message),
         _ => return error(StatusCode::NOT_FOUND, "File not found"),
     };
-    // Content-Length is promised: a file that grows meanwhile is cut there.
     let body = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), size);
     let stream = tokio_util::io::ReaderStream::new(body);
     let mut res = Body::from_stream(stream).into_response();
@@ -316,8 +291,6 @@ mod tests {
         );
     }
 
-    /// A workspace with `sub/f.txt` and, outside it, `outside/f.txt` and
-    /// `outside/secret.txt`.
     #[cfg(unix)]
     fn swap_fixture() -> anyhow::Result<(tempfile::TempDir, PathBuf, PathBuf)> {
         let t = tempfile::tempdir()?;
@@ -355,8 +328,6 @@ mod tests {
         Ok(())
     }
 
-    /// The directory swapped out and back between the open and the re-check:
-    /// the path checks out again, but the opened file is not the one there.
     #[cfg(unix)]
     #[test]
     fn open_refuses_a_file_that_is_not_the_one_rechecked() -> anyhow::Result<()> {
@@ -364,7 +335,6 @@ mod tests {
         let (sub, moved) = (root.join("sub"), root.join("sub-moved"));
         std::fs::rename(&sub, &moved)?;
         std::os::unix::fs::symlink(&outside, &sub)?;
-        // Opened through the symlink, then the real directory comes back.
         let file = open_nofollow(&sub.join("f.txt"))?;
         std::fs::remove_file(&sub)?;
         std::fs::rename(&moved, &sub)?;

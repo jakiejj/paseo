@@ -1,13 +1,3 @@
-//! The `groq` engine, with the host's Groq key: speech-to-text over Groq's OpenAI-style
-//! `/audio/transcriptions` (Whisper, one request per finished turn, as dictation sends), and
-//! text-to-speech over `/audio/speech` with the Orpheus models.
-//!
-//! Groq's API as of 2026-12 (console.groq.com/docs/text-to-speech): models
-//! `canopylabs/orpheus-v1-english` and `canopylabs/orpheus-arabic-saudi` (PlayAI was shut down
-//! 2025-12-31), WAV output only, at most 200 characters per request. A 429 carries
-//! `retry-after`; a short wait is retried once, a longer one answers [`RateLimited`] so voice mode
-//! can fall back to its default engine.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,9 +13,7 @@ const STT_SAMPLE_RATE: u32 = 16_000;
 const ARABIC_MODEL: &str = "canopylabs/orpheus-arabic-saudi";
 const DEFAULT_ENGLISH_VOICE: &str = "troy";
 const DEFAULT_ARABIC_VOICE: &str = "abdullah";
-/// Orpheus takes at most this many characters per request.
 const MAX_CHARS: usize = 200;
-/// A 429 asking for at most this long is waited out once.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(3);
 
 pub struct GroqEngine {
@@ -89,8 +77,6 @@ struct GroqTts {
     voice: String,
 }
 
-/// Split text into pieces of at most `max` characters, at sentence ends, then commas, then
-/// spaces, and mid-word only when a word alone is longer.
 pub fn chunks(text: &str, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text.trim();
@@ -113,8 +99,6 @@ pub fn chunks(text: &str, max: usize) -> Vec<String> {
     out
 }
 
-/// The PCM16 mono samples and rate of a WAV file. Streamed WAVs may give an unknown data
-/// length (0 or 0xFFFFFFFF): the data then runs to the end.
 pub fn parse_wav(bytes: &[u8]) -> anyhow::Result<(Vec<u8>, u32)> {
     let bad = || anyhow::anyhow!("Groq returned audio that is not a WAV file");
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -153,7 +137,6 @@ pub fn parse_wav(bytes: &[u8]) -> anyhow::Result<(Vec<u8>, u32)> {
             let pcm = if channels <= 1 {
                 data[..data.len() & !1].to_vec()
             } else {
-                // Keep the first channel.
                 let frame = 2 * usize::from(channels);
                 data.chunks_exact(frame)
                     .flat_map(|f| [f[0], f[1]])
@@ -166,7 +149,6 @@ pub fn parse_wav(bytes: &[u8]) -> anyhow::Result<(Vec<u8>, u32)> {
     Err(bad())
 }
 
-/// Groq's `{"error": {"message"}}`, or the start of the body.
 fn error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -183,8 +165,6 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
-/// Send the request `build` makes; a 429 asking for a short wait is retried once, a longer one
-/// is [`RateLimited`]. `what` names the service in errors ("text-to-speech").
 async fn send(
     what: &str,
     build: impl Fn() -> anyhow::Result<reqwest::RequestBuilder>,
@@ -365,7 +345,6 @@ mod tests {
     fn wav_to_pcm() -> anyhow::Result<()> {
         let wav = super::super::openai::wav(&[1, 0, 2, 0], 24_000);
         assert_eq!(parse_wav(&wav)?, (vec![1, 0, 2, 0], 24_000));
-        // A streamed WAV with an unknown data length.
         let mut streamed = wav.clone();
         streamed[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
         streamed.extend_from_slice(&[3, 0]);
@@ -374,8 +353,6 @@ mod tests {
         Ok(())
     }
 
-    /// A fake Groq answering 429s from `limits` (each a `retry-after`), then WAV, or a
-    /// transcription for `/audio/transcriptions`.
     async fn fake_groq(
         limits: Vec<&'static str>,
     ) -> anyhow::Result<(String, Arc<std::sync::Mutex<usize>>)> {
@@ -480,7 +457,6 @@ mod tests {
         assert_eq!(t.text, " hi there ");
         assert_eq!(t.language.as_deref(), Some("en"));
         assert!(!t.low_confidence);
-        // One 429 waited out, then the turn.
         assert_eq!(
             *calls
                 .lock()

@@ -1,5 +1,3 @@
-//! Drive `/mcp` over real HTTP against a real Ctx with fake methods.
-
 use paseo_core::Permission;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
@@ -32,7 +30,6 @@ async fn start() -> anyhow::Result<Server> {
     start_with(|_| {}).await
 }
 
-/// [`start`] plus extra methods registered by `extra`.
 async fn start_with(extra: impl FnOnce(&mut paseo_core::Registry)) -> anyhow::Result<Server> {
     let dir = tempfile::tempdir()?;
     let mut config = Config::load(dir.path())?;
@@ -73,7 +70,6 @@ async fn start_with(extra: impl FnOnce(&mut paseo_core::Registry)) -> anyhow::Re
             .mcp(),
         |_req, _: Empty| async move { Err::<Done, _>(ApiError::not_found("no such thing")) },
     );
-    // Echoes its params, so tests see what the MCP layer forwards.
     reg.method(
         "agent.wait",
         MethodOpts::agent("Fake wait")
@@ -137,7 +133,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
     let (_, client) = s.ctx.auth.issue_client("laptop").await?;
     let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
 
-    // Auth.
     let r = s
         .http
         .post(&s.url)
@@ -153,11 +148,9 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
         .await?;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
-    // No SSE stream.
     let r = s.http.get(&s.url).bearer_auth(&agent).send().await?;
     assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    // initialize + session header.
     let r = s
         .post(
             &agent,
@@ -183,7 +176,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
     let ping = s.rpc(&agent, "ping", Value::Null).await?;
     assert_eq!(ping["result"], json!({}));
 
-    // tools/list: mcp methods only, filtered by the caller's permission.
     let list = s.rpc(&agent, "tools/list", json!({})).await?;
     let mut names = tool_names(&list);
     names.sort();
@@ -205,7 +197,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
         vec!["agent_wait", "test_echo", "test_fail", "test_secret"]
     );
 
-    // tools/call success.
     let r = s
         .rpc(
             &agent,
@@ -226,7 +217,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
         json!({"text": "hi", "caller": "agent:a"})
     );
 
-    // Bad arguments and API errors are tool errors.
     let r = s
         .rpc(
             &agent,
@@ -246,7 +236,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
             .contains("no such thing")
     );
 
-    // An agent cannot call a client-only method; a client can.
     let r = s
         .rpc(
             &agent,
@@ -271,7 +260,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(r["result"]["structuredContent"]["text"], "secret");
 
-    // Non-mcp methods and unknown names are not reachable as tools.
     for name in ["test_hidden", "test.echo", "nope"] {
         let r = s
             .rpc(
@@ -283,7 +271,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
         assert_eq!(r["error"]["code"], -32602, "{name}");
     }
 
-    // Unknown JSON-RPC method, parse error, batch.
     let r = s.rpc(&agent, "resources/list", json!({})).await?;
     assert_eq!(r["error"]["code"], -32601);
     let r = s
@@ -309,7 +296,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
     assert_eq!(batch.as_array().map(Vec::len), Some(2));
     assert_eq!(batch[1]["id"], 2);
 
-    // A batch past the cap is refused whole; one at the cap runs.
     let pings = |n: usize| {
         Value::Array(
             (0..n)
@@ -329,7 +315,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(r.json::<Value>().await?["error"]["code"], -32600);
 
-    // A revoked token is rejected.
     s.ctx.auth.revoke_agent("agt_1").await?;
     let r = s
         .post(&agent, json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}))
@@ -342,7 +327,6 @@ async fn initialize_list_and_call() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn http_route_registered_through_call_local_registry() -> anyhow::Result<()> {
-    // `rpc.list` (core, via call_local) reports MCP-exposed methods the same way tools/list does.
     let s = start().await?;
     let (_, client) = s.ctx.auth.issue_client("laptop").await?;
     let methods = s
@@ -373,7 +357,6 @@ async fn http_route_registered_through_call_local_registry() -> anyhow::Result<(
     Ok(())
 }
 
-/// Records forwarded calls instead of reaching a real cluster.
 #[derive(Default)]
 struct FakeRouter {
     calls: std::sync::Mutex<Vec<(String, String, String, Value)>>,
@@ -416,7 +399,6 @@ async fn host_argument_routes_through_the_cluster() -> anyhow::Result<()> {
     let s = start().await?;
     let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
 
-    // Every tool advertises the optional `host`.
     let list = s.rpc(&agent, "tools/list", json!({})).await?;
     for t in list["result"]["tools"]
         .as_array()
@@ -429,7 +411,6 @@ async fn host_argument_routes_through_the_cluster() -> anyhow::Result<()> {
         );
     }
 
-    // Without a cluster another host is unavailable, never silently local.
     let r = s
         .rpc(
             &agent,
@@ -469,7 +450,6 @@ async fn host_argument_routes_through_the_cluster() -> anyhow::Result<()> {
         )]
     );
 
-    // This host's own id (or no host) runs locally; `host` is stripped.
     let r = s
         .rpc(
             &agent,
@@ -499,8 +479,6 @@ struct OwnHostParams {
     host: String,
 }
 
-/// A method whose params already have `host` keeps it: the schema is its own,
-/// the value reaches the method, and the call never leaves this host.
 #[tokio::test]
 async fn own_host_field_runs_locally() -> anyhow::Result<()> {
     let s = start_with(|reg| {
@@ -546,8 +524,6 @@ async fn own_host_field_runs_locally() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `initialize` with a version this server does not speak (or none) answers
-/// with the newest one it does.
 #[tokio::test]
 async fn initialize_falls_back_to_the_newest_version() -> anyhow::Result<()> {
     let s = start().await?;
@@ -586,7 +562,6 @@ async fn protocol_version_header() -> anyhow::Result<()> {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{v:?}");
         assert_eq!(r.json::<Value>().await?["error"]["code"], -32600);
     }
-    // No header at all is fine (older clients).
     let r = s.post(&agent, ping.clone()).await?;
     assert_eq!(r.status(), StatusCode::OK);
     s.ctx.cancel.cancel();
@@ -620,8 +595,6 @@ async fn agent_wait_timeout_is_capped() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The real agent methods: the ones agents need are tools, the ones kept
-/// from agents on purpose are not.
 #[tokio::test]
 async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -657,13 +630,10 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     ] {
         assert!(names.iter().any(|n| n == want), "{want} missing: {names:?}");
     }
-    // Answering is exposed but needs the user's grant (paseo_core::grants);
-    // setting another agent's mode stays client-only.
     for never in ["agent_set_mode", "permission_grant_create"] {
         assert!(!names.iter().any(|n| n == never), "{never} exposed");
     }
 
-    // provider_list carries models and modes, so agents can pick ids.
     let r = s
         .rpc(
             &agent,
@@ -680,7 +650,6 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     assert!(first["id"].is_string(), "{providers}");
     assert!(first["models"].is_array() && first["modes"].is_array());
 
-    // Scope stays with the daemon: an agent cannot delete one that is not its child.
     let r = s
         .rpc(
             &agent,
@@ -693,8 +662,6 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `terminal_input` decodes the escapes its schema documents before the
-/// method sees them: a model writes `\r` as two characters.
 #[tokio::test]
 async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
     let s = start_with(|reg| {
@@ -724,10 +691,6 @@ async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS `keeps a client with a 60 s tool timeout waiting while playback blocks the call`: a
-/// call that asked for progress gets an SSE stream with `notifications/progress` well inside
-/// a 60 s timeout that resets on progress, then its result. Without a progress token the
-/// reply stays plain JSON.
 #[tokio::test]
 async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<()> {
     let s = start_with(|reg| {
@@ -746,7 +709,6 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
     let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
     let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": "test_slow", "arguments": {}, "_meta": {"progressToken": "tok"}}});
-    // The stream opens at once, not when the tool is done.
     let mut resp =
         tokio::time::timeout(std::time::Duration::from_secs(60), s.post(&agent, call)).await??;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -754,8 +716,6 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
         resp.headers()["content-type"].to_str()?,
         "text/event-stream"
     );
-    // Skip the tool's 150 s. A paused clock also jumps while a real socket is busy, so
-    // nothing here may wait with a timeout; the number of updates shows their interval.
     tokio::time::pause();
     let mut buf = String::new();
     let mut messages: Vec<Value> = Vec::new();
@@ -775,7 +735,6 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
         .ok_or_else(|| anyhow::anyhow!("empty stream"))?;
     assert_eq!(result["id"], 7, "{result}");
     assert_eq!(result["result"]["structuredContent"], json!({"ok": true}));
-    // One every 10 s of the 150 s call; the last may lose to the result.
     assert!((14..=15).contains(&progress.len()), "{progress:?}");
     for (n, p) in progress.iter().enumerate() {
         assert_eq!(
@@ -787,7 +746,6 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
 
     tokio::time::resume();
 
-    // A client that does not accept a stream gets JSON, token or not.
     let plain = s
         .http
         .post(&s.url)
@@ -804,7 +762,6 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
     let r: Value = plain.json().await?;
     assert_eq!(r["result"]["structuredContent"]["text"], "hi", "{r}");
 
-    // No progress token: one JSON reply, as before.
     let r = s
         .rpc(
             &agent,

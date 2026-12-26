@@ -154,7 +154,6 @@ async fn browser_approval_pkce_and_single_use_exchange() -> anyhow::Result<()> {
             .contains("error=access_denied")
     );
 
-    // Filling the queue must leave an owner a way to approve from the browser.
     for i in 0..20 {
         let r = authorize(id, &format!("http://localhost:{}/cb", 5000 + i))
             .send()

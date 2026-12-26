@@ -1,28 +1,3 @@
-//! Terminal output fan-out: coalescing, bounded per-subscriber queues, and
-//! the queue feeding the vt100 mirror (docs/terminal-performance.md).
-//!
-//! The PTY reader only queues bytes here; parsing is far slower than a busy
-//! program writes (about 1 MB/s for `yes`), so the mirror parses on its own
-//! thread from [`Output::take_mirror`]. That queue keeps the newest
-//! [`MIRROR_BYTES`]: a mirror that falls further behind skips the oldest
-//! bytes, losing some scrollback but keeping the screen current. Whoever
-//! needs the mirror exact (capture, resize, a new subscriber's snapshot)
-//! parses what is queued first.
-//!
-//! PTY reads are delivered in batches. The coalescer is a leading and
-//! trailing throttle: the first chunk after a quiet [`WINDOW`] goes out at
-//! once so keystroke echo is not delayed, later chunks wait for the window's
-//! trailing flush or for [`FLUSH_BYTES`] to pile up.
-//!
-//! Each subscriber owns a queue bounded in bytes. A subscriber that falls more
-//! than the bound behind (its connection is not draining) gets `Resync` and
-//! its queue is dropped: it resubscribes for a fresh snapshot, and the PTY
-//! never waits for it.
-//!
-//! The newest [`HISTORY_BYTES`] are kept, so a subscriber that knows how far
-//! it got (a byte offset, the subscription's `seq`) can resume with only the
-//! bytes after it instead of a screen replay.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -34,46 +9,25 @@ use paseo_core::{ApiError, SubEvent, lock};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-/// Coalescing window.
 pub const WINDOW: Duration = Duration::from_millis(5);
-/// Flush before the window ends once this much is pending.
 pub const FLUSH_BYTES: usize = 64 * 1024;
-/// Largest single `Bytes` event handed to a subscriber.
 const EVENT_BYTES: usize = 256 * 1024;
-/// Unparsed bytes kept for the mirror; it skips older ones. More than a
-/// screenful, and little enough to parse at once when it must catch up.
 pub const MIRROR_BYTES: usize = 64 * 1024;
-/// Smallest per-subscriber bound: one flush holds up to [`FLUSH_BYTES`]
-/// pending plus a 64 KiB pty read, and a bound below that would make every
-/// subscriber resync on its first busy flush, again after each resubscribe.
 pub const MIN_SUBSCRIBER_BYTES: usize = 2 * FLUSH_BYTES;
-/// Output kept for resuming a subscription from a byte offset.
 pub const HISTORY_BYTES: usize = 256 * 1024;
-/// CAN: ends any escape sequence in progress, and does nothing on its own.
 const CAN: u8 = 0x18;
 
 pub struct Output {
-    /// Bytes seen so far; a subscription's `seq` is this offset (D7 seam).
     pub offset: u64,
-    /// Not yet parsed by the mirror, oldest first, at most [`MIRROR_BYTES`].
     mirror: VecDeque<Bytes>,
     mirror_bytes: usize,
-    /// Bytes were skipped since the mirror last took some: the parser may be
-    /// inside a sequence whose rest is gone.
     skipped: bool,
-    /// The reader ended or the terminal was removed: the mirror thread stops
-    /// once its queue is empty.
     pub closed: bool,
-    /// Parsed but not yet delivered.
     pending: Vec<u8>,
     last_flush: Option<Instant>,
-    /// A trailing flush is scheduled.
     trailing: bool,
     subs: Vec<Weak<Queue>>,
-    /// Per-subscriber queue bound in bytes.
     limit: usize,
-    /// The newest output, oldest first, at most [`HISTORY_BYTES`]; it ends
-    /// at `offset`.
     history: VecDeque<Bytes>,
     history_bytes: usize,
 }
@@ -92,7 +46,6 @@ struct QueueState {
 }
 
 impl Queue {
-    /// Queue a chunk; false once the subscriber overflowed.
     fn push(&self, b: &Bytes, limit: usize) -> bool {
         let mut s = lock(&self.state);
         if !s.overflow {
@@ -111,7 +64,6 @@ impl Queue {
         ok
     }
 
-    /// Everything queued as one event (up to [`EVENT_BYTES`]), or `Resync`.
     fn pop(&self) -> Option<SubEvent> {
         let mut s = lock(&self.state);
         if s.overflow {
@@ -160,12 +112,9 @@ impl Output {
         }
     }
 
-    /// Take a PTY chunk. Returns when to call [`Output::trailing_flush`] if a
-    /// trailing flush must be scheduled.
     pub fn push(&mut self, data: &[u8], now: Instant) -> Option<Instant> {
         self.offset += data.len() as u64;
         self.pending.extend_from_slice(data);
-        // One copy serves both: the history keeps more than the mirror.
         let tail = Bytes::copy_from_slice(&data[data.len().saturating_sub(HISTORY_BYTES)..]);
         let keep = tail.slice(tail.len().saturating_sub(MIRROR_BYTES)..);
         self.skipped |= keep.len() < data.len();
@@ -191,9 +140,6 @@ impl Output {
         self.mirror.is_empty()
     }
 
-    /// Up to `max` bytes (at least one chunk) for the mirror to parse,
-    /// after a CAN when bytes were skipped, so a sequence cut short is not
-    /// finished by unrelated bytes (and answered as a query).
     pub fn take_mirror(&mut self, max: usize) -> Vec<u8> {
         let mut buf = Vec::new();
         if std::mem::take(&mut self.skipped) {
@@ -210,7 +156,6 @@ impl Output {
         buf
     }
 
-    /// The scheduled trailing flush.
     pub fn trailing_flush(&mut self, now: Instant) {
         self.trailing = false;
         if !self.pending.is_empty() {
@@ -218,7 +163,6 @@ impl Output {
         }
     }
 
-    /// Deliver everything pending to every subscriber.
     pub fn flush(&mut self, now: Instant) {
         self.last_flush = Some(now);
         if self.pending.is_empty() {
@@ -231,14 +175,10 @@ impl Output {
         }
         let b = Bytes::from(std::mem::take(&mut self.pending));
         let limit = self.limit;
-        // An overflowed subscriber is gone: it resyncs.
         self.subs
             .retain(|w| w.upgrade().is_some_and(|q| q.push(&b, limit)));
     }
 
-    /// A terminal recovered from its pty-holder after a daemon restart: the
-    /// output so far ends at `end`, and `tail` is its newest bytes (already
-    /// parsed into the mirror). Subscribers can resume from inside `tail`.
     pub fn restore(&mut self, end: u64, tail: &[u8]) {
         self.offset = end;
         let tail = &tail[tail.len().saturating_sub(HISTORY_BYTES)..];
@@ -248,9 +188,6 @@ impl Output {
         }
     }
 
-    /// The holder skipped output this daemon never got (it fell behind the
-    /// holder's ring): continue at `offset`. The history no longer lines up
-    /// with offsets before it, so it is dropped, and the mirror resets its parser.
     pub fn skip_to(&mut self, offset: u64) {
         self.offset = offset;
         self.history.clear();
@@ -258,9 +195,6 @@ impl Output {
         self.skipped = true;
     }
 
-    /// A new subscriber. Pending bytes are delivered first, so the caller's
-    /// snapshot (taken under the same lock, with the mirror caught up) and
-    /// the queue line up exactly.
     pub fn subscribe(&mut self, now: Instant) -> Arc<Queue> {
         self.flush(now);
         let q = Arc::new(Queue::default());
@@ -269,7 +203,6 @@ impl Output {
     }
 }
 
-/// Drop the oldest bytes of `q` beyond `max`; true if any were dropped.
 fn trim(q: &mut VecDeque<Bytes>, bytes: &mut usize, max: usize) -> bool {
     let trimmed = *bytes > max;
     while *bytes > max
@@ -288,10 +221,6 @@ fn trim(q: &mut VecDeque<Bytes>, bytes: &mut usize, max: usize) -> bool {
 }
 
 impl Output {
-    /// A subscriber resuming after byte `from`: its queue starts with the
-    /// output since then. `None` when that is no longer kept (or `from` is
-    /// ahead, or the rest would not fit the subscriber's bound): the caller
-    /// sends a snapshot instead.
     pub fn resume(&mut self, from: u64, now: Instant) -> Option<Arc<Queue>> {
         let start = self.offset - self.history_bytes as u64;
         if from < start || from > self.offset || self.offset - from > self.limit as u64 {
@@ -311,8 +240,6 @@ impl Output {
     }
 }
 
-/// The subscriber's events: queued bytes, `Resync` after an overflow,
-/// `Closed(not_found)` once the terminal is removed and its queue drained.
 pub fn stream(q: Arc<Queue>, removed: CancellationToken) -> BoxStream<'static, SubEvent> {
     futures::stream::unfold(Some((q, removed)), |state| async move {
         let (q, removed) = state?;
@@ -356,17 +283,13 @@ mod tests {
         let t0 = Instant::now();
         let mut o = out(1 << 20);
         let q = o.subscribe(t0 - WINDOW * 2);
-        // Idle: the first chunk goes out at once.
         assert_eq!(o.push(b"a", t0), None);
         assert_eq!(drain(&q), b"a");
-        // Within the window: held, one trailing flush scheduled at the window's end.
         assert_eq!(o.push(b"b", t0 + WINDOW / 5), Some(t0 + WINDOW));
         assert_eq!(o.push(b"c", t0 + WINDOW / 2), None);
         assert!(drain(&q).is_empty());
         o.trailing_flush(t0 + WINDOW);
-        // Both arrive as one event.
         assert!(matches!(q.pop(), Some(SubEvent::Bytes(b)) if &b[..] == b"bc"));
-        // The size cap flushes without waiting.
         let big = vec![b'x'; FLUSH_BYTES];
         assert_eq!(o.push(&big, t0 + WINDOW + WINDOW / 5), None);
         assert_eq!(drain(&q).len(), FLUSH_BYTES);
@@ -379,7 +302,6 @@ mod tests {
         let mut o = out(1 << 20);
         o.push(b"hello ", t0);
         o.push(b"world", t0 + WINDOW * 2);
-        // Pending (not yet flushed) bytes count too.
         o.push(b"!", t0 + WINDOW * 2 + Duration::from_millis(1));
         let q = o.resume(3, t0 + WINDOW * 3).expect("kept");
         assert_eq!(drain(&q), b"lo world!");
@@ -387,7 +309,6 @@ mod tests {
         assert_eq!(drain(&q), b"more");
         let at_end = o.resume(o.offset, t0 + WINDOW * 6).expect("kept");
         assert!(drain(&at_end).is_empty());
-        // Ahead of the output: a snapshot.
         assert!(o.resume(o.offset + 1, t0 + WINDOW * 6).is_none());
     }
 
@@ -403,7 +324,6 @@ mod tests {
         assert!(o.resume(oldest - 1, t0 + WINDOW * 8).is_none());
         let q = o.resume(oldest, t0 + WINDOW * 8).expect("kept");
         assert_eq!(drain(&q).len(), HISTORY_BYTES);
-        // More than the subscriber's bound behind: a snapshot, not a resync.
         let mut small = out(MIN_SUBSCRIBER_BYTES);
         small.push(&vec![b'x'; HISTORY_BYTES], t0);
         assert!(small.resume(0, t0 + WINDOW).is_none());
@@ -417,8 +337,6 @@ mod tests {
         let early = o.subscribe(t0);
         o.push(b"one", t0 + WINDOW);
         o.push(b"two", t0 + WINDOW + Duration::from_millis(1));
-        // "two" is pending; a new subscriber gets it from the mirror's
-        // queue (parsed into its snapshot), not its own.
         let late = o.subscribe(t0 + WINDOW + Duration::from_millis(2));
         assert!(drain(&late).is_empty());
         assert_eq!(drain(&early), b"onetwo");
@@ -441,8 +359,6 @@ mod tests {
 
     #[test]
     fn a_tiny_buffer_still_holds_one_busy_flush() {
-        // Pending just under the flush size, then a full pty read: one batch
-        // of nearly 128 KiB, which a configured 1-byte bound must not refuse.
         let t0 = Instant::now();
         let mut o = out(1);
         let q = o.subscribe(t0);
@@ -458,11 +374,8 @@ mod tests {
         let t0 = Instant::now();
         let mut o = out(1 << 20);
         let mut screen = Screen::new(80, 24, 0);
-        // The mirror parsed up to the middle of a sequence...
         o.push(b"\x1b[", t0);
         assert!(screen.process(&o.take_mirror(usize::MAX)).reply.is_empty());
-        // ...then fell behind: what is left starts with the tail of another
-        // sequence, which must not complete `ESC [` into a cursor query.
         let mut flood = vec![b'z'; 10];
         flood.extend_from_slice(b"6n");
         flood.extend_from_slice(&vec![b'z'; MIRROR_BYTES - 2]);
@@ -470,7 +383,6 @@ mod tests {
         let bytes = o.take_mirror(usize::MAX);
         assert!(screen.process(&bytes).reply.is_empty());
         assert_eq!(&bytes[..3], b"\x186n");
-        // No skip, no CAN.
         o.push(b"ok", t0);
         assert_eq!(o.take_mirror(usize::MAX), b"ok");
     }
@@ -483,14 +395,11 @@ mod tests {
         let big = vec![b'x'; MIRROR_BYTES];
         o.push(&big, t0);
         o.push(b"new", t0);
-        // "old" and the oldest bytes of the big chunk were skipped (CAN
-        // marks the gap).
         let first = o.take_mirror(MIRROR_BYTES - 1);
         assert_eq!(first[0], CAN);
         assert_eq!(first.len(), 1 + MIRROR_BYTES - 3);
         assert_eq!(o.take_mirror(MIRROR_BYTES), b"new");
         assert!(o.mirror_idle());
-        // A chunk over the batch size still comes out whole.
         o.push(&big, t0);
         assert_eq!(o.take_mirror(10).len(), MIRROR_BYTES);
     }

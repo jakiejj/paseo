@@ -1,27 +1,3 @@
-//! Notifications through ntfy (spec 5.5). Anyone who knows the topic can read
-//! it, so a notification carries only provider names, workspace titles
-//! and a script name, or an upgrade verdict and short build hashes. Never agent titles (the prompt's first line until
-//! renamed), terminal titles (set by programs, often a path), prompt text,
-//! output, paths or error messages.
-//!
-//! The topic is the only secret: whoever knows it reads every notification
-//! and can post fake ones. Reading it takes `workspace.read`, as TS push
-//! registration does, and when an account that could read it is revoked or
-//! loses `workspace.read`, the host where that happened moves every reachable
-//! cluster host to a new random topic ([`Notifier::rotate_topic`]).
-//!
-//! Off by default: nothing is posted until `[notify] enabled = true`, the user
-//! runs `notify.test` (opts in this host and every reachable cluster host,
-//! stored in the kv table so it survives restarts), or `notify.config.set`
-//! turns it on.
-//!
-//! Tapping a notification opens its `Click` URL. It is an app deep link that
-//! expo-router maps onto the app's own routes (`packages/app/src/app/h/...`):
-//! `paseo-rs://h/<host>/agent/<agent>` and
-//! `paseo-rs://h/<host>/workspace/<workspace>?open=terminal:<terminal>`. The
-//! app adapter uses the host id as the app's `serverId`. `paseo-rs` is the
-//! Paseo RS app's scheme (`[notify] scheme`).
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,20 +20,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NotifyConfig;
 
-/// The seen check, title lookups and POST of one notification.
 type Push = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
-/// The agent events that notify.
 const AGENT_KINDS: &[&str] = &["agent.finished", "agent.permission", "agent.error"];
-/// Repeats of the same notification for one agent or terminal inside this window are dropped.
 const DEBOUNCE: Duration = Duration::from_secs(10);
-/// A finished, failed or blocked agent is pushed only if its attention item
-/// is still open this long after: the app clears a finished or error item at
-/// once when the user is looking at the agent, and answering a permission
-/// clears its item. An open timeline subscription is no sign of either (the
-/// app keeps it after navigating away).
 const SEEN_GRACE: Duration = Duration::from_secs(2);
-/// Budget for reaching one peer from `notify.test` / `notify.config.set`.
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 const OPT_IN_KEY: &str = "extras.notify_opt_in";
 const SETTINGS_KEY: &str = "extras.notify_settings";
@@ -68,26 +35,14 @@ pub struct Notifier {
     cfg: NotifyConfig,
     http: reqwest::Client,
     last: Mutex<HashMap<String, Instant>>,
-    /// `kind:target` (`terminal_waiting:reason:target` for a terminal) to the
-    /// attention item last pushed for it. An item keeps its id when raised
-    /// again and gets a new one once cleared (read), so the same id still
-    /// open means the user has not seen the earlier push.
     pushed: Mutex<HashMap<String, String>>,
-    /// The user ran `notify.test` here or on a cluster peer.
     opted_in: AtomicBool,
-    /// Set through `notify.config.set`; wins over `[notify]`.
     settings: Mutex<Settings>,
-    /// Held across `apply`'s read, patch and store.
     apply_lock: tokio::sync::Mutex<()>,
-    /// When `register` ran, before other crates start: agent recovery
-    /// records `agent.error` for turns a restart cut off before `spawn` runs,
-    /// and a first run follows agent events from here.
     since_ms: i64,
-    /// Subscribed in `register`, for the same reason (terminal attention).
     rx: Mutex<Option<tokio::sync::broadcast::Receiver<Event>>>,
 }
 
-/// Overrides stored by `notify.config.set`. `None` falls back to `[notify]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Settings {
     #[serde(default)]
@@ -283,7 +238,6 @@ pub fn register(
     );
     let weak = Arc::downgrade(&n);
     ctx.auth.on_account_changed(Arc::new(move |change| {
-        // Another host made the change and moved the cluster already.
         if change.local
             && change.may_have_held(Permission::WorkspaceRead)
             && !change.holds(Permission::WorkspaceRead)
@@ -300,15 +254,12 @@ pub fn register(
     Ok(n)
 }
 
-/// ntfy topic names: <https://docs.ntfy.sh/publish/>.
 fn valid_topic(t: &str) -> bool {
     (1..=64).contains(&t.len())
         && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// An http(s) base URL. No query or fragment: the topic is appended as a
-/// path segment and would otherwise land in one of them.
 fn valid_server(s: &str) -> bool {
     let rest = s
         .strip_prefix("https://")
@@ -317,8 +268,6 @@ fn valid_server(s: &str) -> bool {
         && !r.contains(|c: char| c.is_whitespace() || c == '?' || c == '#'))
 }
 
-/// The ntfy Android app's subscribe deep link
-/// (<https://docs.ntfy.sh/subscribe/phone/>): `ntfy://<host>/<topic>`.
 fn app_url(server: &str, topic: &str) -> String {
     let (rest, secure) = match server.strip_prefix("http://") {
         Some(r) => (r, false),
@@ -329,7 +278,6 @@ fn app_url(server: &str, topic: &str) -> String {
     format!("ntfy://{host}/{topic}?display=Paseo{insecure}")
 }
 
-/// `encodeURIComponent` for the characters our ids can hold.
 fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -342,8 +290,6 @@ fn enc(s: &str) -> String {
     out
 }
 
-/// The app's workspace path segment (`encodeWorkspaceIdForPathSegment` in
-/// packages/app/src/utils/host-routes.ts): the id when URL safe, else `b64_` + base64url.
 fn workspace_segment(id: &str) -> String {
     let safe = !id.is_empty()
         && id
@@ -356,12 +302,10 @@ fn workspace_segment(id: &str) -> String {
     }
 }
 
-/// Route `h/[serverId]/agent/[agentId]`: resolves the agent's workspace and opens it.
 fn agent_link(scheme: &str, host: &str, agent_id: &str) -> String {
     format!("{scheme}://h/{}/agent/{}", enc(host), enc(agent_id))
 }
 
-/// Route `h/[serverId]/workspace/[workspaceId]` with the `terminal:<id>` open intent.
 fn terminal_link(scheme: &str, host: &str, workspace_id: &str, terminal_id: &str) -> String {
     format!(
         "{scheme}://h/{}/workspace/{}?open={}",
@@ -371,8 +315,6 @@ fn terminal_link(scheme: &str, host: &str, workspace_id: &str, terminal_id: &str
     )
 }
 
-/// Only the serving daemon sends the verdict. Labels, installation paths
-/// and failure reasons can all contain private, user-supplied text.
 pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
     let body = format!("{from:.12} → {to:.12} · View host");
     notify_host(ctx, title, body);
@@ -380,9 +322,6 @@ pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
 
 const OLD_HOLDER: &str = "Agents still run an old build";
 
-/// Agents still run on the old build hours after an update. `busy` holds
-/// them up: each one's provider and workspace id. With notifications off,
-/// returns the text instead of posting it.
 pub async fn notify_old_holder(ctx: &Ctx, busy: &[(String, String)]) -> Option<String> {
     let n = ctx.services.get::<Notifier>()?;
     let mut names = Vec::new();
@@ -405,7 +344,6 @@ pub async fn notify_old_holder(ctx: &Ctx, busy: &[(String, String)]) -> Option<S
     None
 }
 
-/// Opens this host's Daemon settings when tapped.
 fn notify_host(ctx: &Ctx, title: &'static str, body: String) {
     let Some(n) = ctx.services.get::<Notifier>() else {
         return;
@@ -440,7 +378,6 @@ impl Notifier {
         lock(&self.settings).clone()
     }
 
-    /// `notify.config.set`, else `[notify] enabled`, else whether `notify.test` ran.
     fn enabled(&self) -> bool {
         self.settings()
             .enabled
@@ -466,7 +403,6 @@ impl Notifier {
         Ok(())
     }
 
-    /// Validate and store `notify.config.set` params on this host.
     async fn apply(&self, p: SetParams) -> ApiResult<()> {
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string());
         let (topic, server) = (clean(p.topic), clean(p.server));
@@ -484,12 +420,9 @@ impl Notifier {
                 "server must be an http:// or https:// URL",
             ));
         }
-        // Read, patch and store as one step: two concurrent sets would
-        // otherwise each patch the same old settings and one change is lost.
         let _held = self.apply_lock.lock().await;
         let mut next = self.settings();
         next.enabled = Some(p.enabled);
-        // Absent = unchanged, "" = back to `[notify]` / the cluster topic.
         if let Some(t) = topic {
             next.topic = Some(t).filter(|t| !t.is_empty());
         }
@@ -524,8 +457,6 @@ impl Notifier {
         })
     }
 
-    /// Best effort: the phone follows one topic for the whole cluster. Returns
-    /// the reachable-looking hosts the call failed on (unreachable ones too).
     async fn for_peers(&self, method: &str, params: Value) -> Vec<String> {
         let Ok(hosts) = self
             .ctx
@@ -555,14 +486,6 @@ impl Notifier {
         format!("{}/{topic}", self.server())
     }
 
-    /// Move to a new random topic after an account that could read the old
-    /// one lost it. The old topic gets one last notification telling its
-    /// subscribers to subscribe again from the settings, which show the new
-    /// one. A topic this host generated is replaced where it is kept; any
-    /// other (set with `notify.config.set`, the cluster's, `[notify] topic`)
-    /// is overridden with `notify.config.set`'s setting on this host and
-    /// every reachable cluster host. A host that cannot be reached keeps the
-    /// old topic.
     async fn rotate_topic(&self) -> ApiResult<()> {
         let old = self.topic().await?;
         if self.enabled() {
@@ -602,9 +525,6 @@ impl Notifier {
         Ok(())
     }
 
-    /// The topic set with `notify.config.set`; else the cluster's, so every
-    /// host posts to the one the phone follows; else `[notify] topic`; else a
-    /// random secret kept in the database.
     async fn topic(&self) -> ApiResult<String> {
         if let Some(t) = self.settings().topic {
             return Ok(t);
@@ -642,13 +562,9 @@ impl Notifier {
         if let Some(c) = &m.click {
             req = req.header("Click", c);
         }
-        let resp = req
-            .send()
-            .await
-            // Without the URL: its path is the topic, which anyone can subscribe to.
-            .map_err(|e| {
-                ApiError::unavailable(format!("ntfy request failed: {}", e.without_url()))
-            })?;
+        let resp = req.send().await.map_err(|e| {
+            ApiError::unavailable(format!("ntfy request failed: {}", e.without_url()))
+        })?;
         if !resp.status().is_success() {
             return Err(ApiError::unavailable(format!(
                 "ntfy returned {}",
@@ -658,10 +574,6 @@ impl Notifier {
         Ok(())
     }
 
-    /// Listen until the daemon stops, starting from the events since
-    /// `register`. Agent events come through the agent interface, wherever
-    /// the runtime runs, and each is pushed once across daemon restarts and
-    /// replacements; terminal attention comes from this daemon's event bus.
     pub fn spawn(self: Arc<Self>) {
         let n = self.clone();
         paseo_core::agent_api::follow(
@@ -686,7 +598,6 @@ impl Notifier {
                     ev = rx.recv() => ev,
                 };
                 match ev {
-                    // Agent events come from `follow` above.
                     Ok(ev) if ev.kind.starts_with("agent.") => {}
                     Ok(ev) => {
                         if let Some(push) = self.clone().on_event(ev) {
@@ -700,8 +611,6 @@ impl Notifier {
         });
     }
 
-    /// Filters synchronously (watched, debounce) so ordering is stable; the
-    /// returned push does the seen check, the title lookups and the POST.
     fn on_event(self: Arc<Self>, ev: Event) -> Option<Push> {
         let data = ev.data.clone();
         let str_at = move |k: &str| data.get(k).and_then(Value::as_str).map(String::from);
@@ -711,7 +620,6 @@ impl Notifier {
             "agent.finished" => ("Agent finished", "white_check_mark"),
             "agent.permission" => ("Permission needed", "lock"),
             "agent.error" => ("Agent error", "x"),
-            // `reason` tells a finished command from one waiting on input.
             _ if terminal => match ev.data.get("reason").and_then(Value::as_str) {
                 Some("finished") => ("Terminal finished", "white_check_mark"),
                 Some("needs_input") => ("Terminal needs input", "keyboard"),
@@ -728,8 +636,6 @@ impl Notifier {
             str_at("agent_id")
         };
         let target = target?;
-        // A terminal's item is reused when its reason changes, so the reason
-        // is part of the key: finished then needs_input is two pushes.
         let key = if terminal {
             let reason = ev.data.get("reason").and_then(Value::as_str);
             format!("terminal_waiting:{}", reason.unwrap_or("waiting"))
@@ -743,13 +649,10 @@ impl Notifier {
             _ => None,
         };
         let push_key = format!("{key}:{target}");
-        // Agents wait for their attention item instead (see SEEN_GRACE).
         if (terminal && self.ctx.is_watched(&target)) || !self.debounce(&push_key) {
             return None;
         }
         Some(Box::pin(async move {
-            // The attention item this push is for: the raised one for a
-            // terminal, the open one after the grace for an agent.
             let item = match seen_kind {
                 Some(kind) => {
                     tokio::time::sleep(SEEN_GRACE).await;
@@ -766,7 +669,6 @@ impl Notifier {
                 }
                 None => str_at("id").unwrap_or_default(),
             };
-            // Once per unread item: still open since the last push, skip.
             if !item.is_empty() {
                 let mut pushed = lock(&self.pushed);
                 if pushed.get(&push_key) == Some(&item) {
@@ -776,8 +678,6 @@ impl Notifier {
                 pushed.insert(push_key, item);
             }
             let (body, click) = if terminal {
-                // Never the terminal's title: programs set it, and it often
-                // holds a path or file name (`user@host: ~/src`, `vim a.rs`).
                 let ws = str_at("workspace_id").unwrap_or_default();
                 let name = self
                     .script_name(&ws, &target)
@@ -790,9 +690,6 @@ impl Notifier {
                 let click = terminal_link(&self.cfg.scheme, &self.ctx.host_id, &ws, &target);
                 (body, click)
             } else {
-                // Never the event's or agent's `title`: a permission title is
-                // the tool call, and an agent title is the prompt's first line
-                // until it is renamed (or never, with no LLM key).
                 let ws = str_at("workspace_id");
                 let body = self.body(&ev.kind, &target, ws).await;
                 (
@@ -835,7 +732,6 @@ impl Notifier {
         true
     }
 
-    /// The workspace script terminal `terminal_id` runs, if it runs one.
     async fn script_name(&self, workspace_id: &str, terminal_id: &str) -> Option<String> {
         let list: Value = self
             .ctx
@@ -863,8 +759,6 @@ impl Notifier {
         Some(ws.title).filter(|t| !t.is_empty())
     }
 
-    /// `<provider> finished in <workspace title>`: the provider's display
-    /// name and the workspace title, never the agent's title.
     async fn body(&self, kind: &str, agent_id: &str, workspace_id: Option<String>) -> String {
         let agent = self.ctx.agent_get(&Caller::Internal, agent_id).await.ok();
         let field = |f: fn(&paseo_core::agent_api::AgentView) -> &str| {
@@ -888,7 +782,6 @@ impl Notifier {
         agent_body(kind, &provider, workspace.as_deref())
     }
 
-    /// The provider's display name from `provider.list`, else its id.
     async fn provider_name(&self, id: &str) -> String {
         let list = self
             .ctx
@@ -936,7 +829,6 @@ mod tests {
         assert!(!n.debounce("agent.finished:agt_1"));
         assert!(n.debounce("agent.error:agt_1"));
 
-        // Off until opted in; the opt-in survives a restart.
         assert!(!n.enabled());
         n.opt_in().await?;
         assert!(n.enabled());
@@ -945,9 +837,6 @@ mod tests {
         Ok(())
     }
 
-    /// A target is pushed once per unread attention item: past the debounce,
-    /// a repeat while the earlier item is still open stays quiet; once the
-    /// item is cleared (read), the next one pushes again.
     #[tokio::test]
     async fn one_push_per_unread_item() -> anyhow::Result<()> {
         use paseo_core::attention;
@@ -1010,18 +899,15 @@ mod tests {
             let ctx = ctx.clone();
             async move { attention::raise(&ctx, AttentionKind::TerminalWaiting, terminal, "", "").await }
         };
-        // Stands in for the debounce window running out.
         let expire_debounce = || lock(&n.last).clear();
 
         finish("agt_1").await?;
         waiting("trm_1").await?;
         wait_for(2).await?;
         expire_debounce();
-        // Raised again, never read: the same items, no new push.
         finish("agt_1").await?;
         waiting("trm_1").await?;
         tokio::time::sleep(SEEN_GRACE + Duration::from_millis(500)).await;
-        // Read, then raised: new items, pushed.
         expire_debounce();
         attention::clear(&ctx, None, Some("agt_1".into()), None).await?;
         attention::clear(&ctx, None, Some("trm_1".into()), None).await?;
@@ -1030,8 +916,6 @@ mod tests {
         wait_for(4).await?;
         tokio::time::sleep(SEEN_GRACE + Duration::from_millis(500)).await;
         assert_eq!(lock(&bodies).len(), 4, "{:?}", lock(&bodies));
-        // The default scheme opens the Paseo RS app (scheme `paseo-rs` in
-        // packages/app/app.config.js), not the Paseo app.
         for click in lock(&clicks).iter() {
             assert!(click.starts_with("paseo-rs://h/"), "{click}");
         }
@@ -1039,8 +923,6 @@ mod tests {
         Ok(())
     }
 
-    /// Agent recovery runs before `extras::start` and emits `agent.error`
-    /// for turns a restart cut off; the notifier must still push those.
     #[tokio::test]
     async fn pushes_events_emitted_before_spawn() -> anyhow::Result<()> {
         use paseo_core::attention;
@@ -1101,7 +983,6 @@ mod tests {
             terminal_link("paseo", "hst_1", "wks_3", "trm_4"),
             "paseo://h/hst_1/workspace/wks_3?open=terminal%3Atrm_4"
         );
-        // Same as the app's encodeWorkspaceIdForPathSegment("/a b").
         assert_eq!(workspace_segment("/a b"), "b64_L2EgYg");
         assert_eq!(
             app_url("https://ntfy.sh/", "t1"),

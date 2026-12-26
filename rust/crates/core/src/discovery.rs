@@ -1,23 +1,15 @@
-//! Bounded, queryable discovery shared by `agent.list` and `workspace.list` (TS
-//! `queryAgents` / `queryWorkspaces`): ranked text matching, directory filters and page bounds.
-
 use std::cmp::Ordering;
 use std::path::{Component, Path, PathBuf};
 
-/// MCP discovery timestamps use the ISO format shared with the TypeScript tools.
 pub fn timestamp(ms: i64) -> Option<String> {
     jiff::Timestamp::from_millisecond(ms)
         .ok()
         .map(|t| format!("{t:.3}"))
 }
 
-/// The page size the MCP tools use when the caller names none.
 pub const DEFAULT_LIMIT: usize = 20;
-/// The largest page one call returns.
 pub const MAX_LIMIT: usize = 100;
 
-/// How closely a query matched, best first (TS `MatchClass`): every token at a word boundary,
-/// some token inside a word, or some token only scattered across one word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchClass {
     Word,
@@ -29,7 +21,6 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit()
 }
 
-/// One lowercased token against one lowercased field (TS `scoreMatch` without typo tolerance).
 fn token_class(token: &str, field: &str) -> Option<MatchClass> {
     let mut best: Option<MatchClass> = None;
     for (at, _) in field.match_indices(token) {
@@ -50,7 +41,6 @@ fn token_class(token: &str, field: &str) -> Option<MatchClass> {
     if best.is_some() {
         return best;
     }
-    // Characters in order within one whitespace-delimited word (TS `scoreSubsequenceMatch`).
     let want: Vec<char> = token.chars().collect();
     let mut i = 0;
     for c in field.chars() {
@@ -68,8 +58,6 @@ fn token_class(token: &str, field: &str) -> Option<MatchClass> {
     None
 }
 
-/// The class of the query's loosest token, or `None` when some token matches no field (TS
-/// `textFieldsMatchClass`). An empty query matches as [`MatchClass::Word`].
 pub fn text_fields_match_class(query: &str, fields: &[&str]) -> Option<MatchClass> {
     let fields: Vec<String> = fields.iter().map(|f| f.to_lowercase()).collect();
     let mut loosest = MatchClass::Word;
@@ -80,7 +68,6 @@ pub fn text_fields_match_class(query: &str, fields: &[&str]) -> Option<MatchClas
     Some(loosest)
 }
 
-/// Expand a leading `~` and drop `.` and `..` components, without touching the disk.
 fn normalize(path: &str) -> PathBuf {
     let expanded = crate::services::expand_home(Path::new(path.trim()));
     let mut out = PathBuf::new();
@@ -96,8 +83,6 @@ fn normalize(path: &str) -> PathBuf {
     out
 }
 
-/// Whether `candidate` is the directory `filter` names or lies inside it (TS
-/// `isSameOrDescendantPath` after `expandUserPath`). An empty filter matches everything.
 pub fn matches_cwd(filter: Option<&str>, candidate: &str) -> bool {
     match filter.map(str::trim).filter(|f| !f.is_empty()) {
         None => true,
@@ -105,13 +90,10 @@ pub fn matches_cwd(filter: Option<&str>, candidate: &str) -> bool {
     }
 }
 
-/// `limit` clamped to `1..=MAX_LIMIT`.
 pub fn clamp_limit(limit: usize) -> usize {
     limit.clamp(1, MAX_LIMIT)
 }
 
-/// The order of a ranked query result: match class first when there is a query, then most
-/// recent, then id (TS `queryWorkspaces` / `matchAndRankAgents`).
 pub fn compare_ranked(
     a: (Option<MatchClass>, i64, &str),
     b: (Option<MatchClass>, i64, &str),
@@ -136,9 +118,7 @@ mod tests {
         assert_eq!(f("fix", &["Fix auth bug"]), Some(MatchClass::Word));
         assert_eq!(f("uth", &["Fix auth bug"]), Some(MatchClass::InsideWord));
         assert_eq!(f("pasbab", &["paseo-babysit"]), Some(MatchClass::Scattered));
-        // Scattered characters may not cross words.
         assert_eq!(f("labdes", &["Label as Design"]), None);
-        // Every token has to match some field; the loosest decides.
         assert_eq!(
             f("auth uth", &["auth", "south"]),
             Some(MatchClass::InsideWord)

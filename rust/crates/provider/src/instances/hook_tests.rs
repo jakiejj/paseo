@@ -1,5 +1,3 @@
-//! Ported from `providers/instance-hooks.test.ts` and `providers/{claude,codex}/instance-hooks.test.ts`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,7 +11,6 @@ use super::claude::{self, ClaudeHooks, Keychain, keychain_service};
 use super::codex::{self, CodexHooks};
 use super::{InstanceError, InstanceHooks, InstancePort, InstanceRuntime, InstanceStorage};
 
-/// Records `security` calls and answers each with `exit`. The real Keychain is never touched.
 #[derive(Clone)]
 struct FakeKeychain {
     calls: Arc<Mutex<Vec<Vec<String>>>>,
@@ -276,7 +273,6 @@ async fn a_home_in_the_instances_own_env_is_signed_in_to_and_left_as_is() {
         assert!(!chosen.exists());
         assert!(entries(&fixture.managed()).is_empty());
 
-        // Both CLIs read an empty value as unset, which is the user's main account.
         let blank = fixture.port(settings, &[(p.variable, "")]);
         assert!(error(&blank).await.to_string().contains(p.variable));
         blank.sign_in_command().await.unwrap_err();
@@ -380,7 +376,6 @@ fn a_keychain_item_is_named_after_the_composed_path() {
 async fn removing_a_claude_instance_deletes_only_the_login_of_a_folder_paseo_made() {
     let managed = json!({"configDir": {"mode": "managed"}});
     let custom = json!({"configDir": {"mode": "custom", "path": "/user/claude"}});
-    // What the instance launched with, what it was switched to, and whether a login is deleted.
     for (first, last, deleted) in [
         (managed.clone(), managed.clone(), true),
         (managed.clone(), json!({}), true),
@@ -449,7 +444,6 @@ async fn a_managed_codex_home_keeps_its_login_in_a_file() {
     }
 }
 
-/// The `-c key=value` launch arguments as settings.
 fn overrides(args: &[String]) -> BTreeMap<String, Value> {
     args.chunks(2)
         .map(|pair| {
@@ -501,7 +495,6 @@ async fn a_codex_api_key_instance_points_codex_at_its_key_and_endpoint() {
     }
 }
 
-// codex-app-server-agent.test.ts "custom provider config": Codex reads no `OPENAI_BASE_URL`.
 #[test]
 fn a_codex_endpoint_in_the_environment_becomes_a_model_provider() {
     let args = |env: &[(&str, &str)]| {
@@ -513,7 +506,6 @@ fn a_codex_endpoint_in_the_environment_becomes_a_model_provider() {
 
     let own = overrides(&args(&[("OPENAI_BASE_URL", "https://relay.test/")]));
     assert_eq!(own["model_provider"], json!("paseo:work"));
-    // The bare id too, which older threads were saved with.
     for key in ["paseo:work", "work"] {
         let field = |name: &str| own.get(&format!("model_providers.{key}.{name}")).cloned();
         assert_eq!(field("name"), Some(json!("Work")));

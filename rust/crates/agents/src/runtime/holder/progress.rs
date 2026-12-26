@@ -1,16 +1,6 @@
-//! Waiting on a process that is alive but slow, without a fixed timeout.
-//!
-//! A loaded host stalls fsync and page faults for minutes (Bakery saw a
-//! 100 s stall), so a fixed deadline on a holder's start, stop or reply
-//! fails work that would have finished. A [`Progress`] lets a wait go on
-//! while the process lives and shows signs of work, up to a generous
-//! `limit`, and ends it after `stall` with no sign at all: a deadlocked
-//! process uses no CPU and waits on no disk.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How long a wait may last, and how long it may see no progress.
 #[derive(Clone, Copy, Debug)]
 pub struct Patience {
     pub limit: Duration,
@@ -18,35 +8,25 @@ pub struct Patience {
 }
 
 impl Patience {
-    /// A holder starting, stopping or answering one request.
     pub const HOLDER: Self = Self::PROCESS;
-    /// Any daemon process doing one step: starting, staging an upgrade,
-    /// answering a call.
     pub const PROCESS: Self = Self {
         limit: Duration::from_secs(600),
         stall: Duration::from_secs(180),
     };
 }
 
-/// The signs of work a process shows at one moment.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct Sign {
-    /// User plus system CPU time, in clock ticks, of all its threads.
     cpu: u64,
-    /// Length of the log it writes.
     log: u64,
 }
 
-/// What one look at the process found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// It is gone (or a zombie): stop waiting on it.
     Gone,
-    /// It runs; the wait may go on.
     Working,
 }
 
-/// One wait on `pid` (when known), with `log` (when it writes one).
 pub struct Progress {
     what: String,
     pid: Option<u32>,
@@ -76,7 +56,6 @@ impl Progress {
         }
     }
 
-    /// Follow another process from now on (the pid that took over).
     pub fn follow(&mut self, pid: Option<u32>) {
         if pid != self.pid {
             self.pid = pid;
@@ -85,14 +64,11 @@ impl Progress {
         }
     }
 
-    /// Look once. `Err` when the wait should end: past the limit, or no
-    /// sign of progress for the stall time.
     pub fn check(&mut self) -> anyhow::Result<Seen> {
         let now = Instant::now();
         let seen = match self.pid {
             Some(pid) => match look(pid) {
                 None => return Ok(Seen::Gone),
-                // Nothing it does moves until someone resumes it.
                 Some(Look::Stopped) => anyhow::bail!(
                     "{} is stopped by a signal or a debugger (pid {pid})",
                     self.what
@@ -109,7 +85,6 @@ impl Progress {
                     Seen::Working
                 }
             },
-            // Nothing to look at: only the limit applies.
             None => {
                 self.moved = now;
                 Seen::Working
@@ -140,9 +115,6 @@ impl Progress {
     }
 }
 
-/// Await `work`, which process `pid` does (a holder answering on its
-/// socket), for as long as that process runs and makes progress within
-/// `patience`. Fails when it is gone, stalls or runs past the limit.
 pub async fn patiently<T>(
     what: &str,
     pid: Option<u32>,
@@ -158,7 +130,6 @@ pub async fn patiently<T>(
             done = &mut work => return Ok(done),
             _ = look.tick() => {
                 if progress.check()? == Seen::Gone {
-                    // Its socket closes too; give the work a moment to see it.
                     return tokio::time::timeout(Duration::from_secs(1), work)
                         .await
                         .map_err(|_| anyhow::anyhow!("{what}: the process exited"));
@@ -168,19 +139,13 @@ pub async fn patiently<T>(
     }
 }
 
-/// What one look at a live process saw.
 enum Look {
-    /// Its CPU time, and whether a thread of it waits on the disk.
     Running(Sign, bool),
-    /// Stopped by a signal (SIGSTOP) or a debugger.
     Stopped,
 }
 
-/// The process as it is now; `None` when it is gone or a zombie.
 #[cfg(target_os = "linux")]
 fn look(pid: u32) -> Option<Look> {
-    // After the command name, which may hold spaces: state, ppid, ...;
-    // utime and stime are fields 14 and 15 of the whole line.
     fn fields(stat: &str) -> Option<Vec<&str>> {
         Some(stat.rsplit_once(") ")?.1.split_whitespace().collect())
     }
@@ -205,7 +170,6 @@ fn look(pid: u32) -> Option<Look> {
     Some(Look::Running(Sign { cpu, log: 0 }, waiting_on_disk))
 }
 
-/// Without `/proc`: alive counts as progress, so only the limit applies.
 #[cfg(not(target_os = "linux"))]
 fn look(pid: u32) -> Option<Look> {
     let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
@@ -251,7 +215,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let stalled = stalled.expect("a sleeping process never stalled");
-        // A stopped one ends the wait at once.
         let pid = sleeper.id().to_string();
         std::process::Command::new("kill")
             .args(["-STOP", &pid])
@@ -277,7 +240,6 @@ mod tests {
             format!("{stalled:#}").contains("made no progress"),
             "{stalled:#}"
         );
-        // A process that writes its log is making progress.
         let log = tempfile::NamedTempFile::new()?;
         let mut wait = Progress::new(
             "a sleeper with a log",

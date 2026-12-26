@@ -1,9 +1,3 @@
-//! A JSON value that keeps object keys in file order. The hook installers
-//! rewrite the user's own config files, and `serde_json::Value` (built
-//! without `preserve_order`) would sort every key in them. Pretty-printed it
-//! matches `JSON.stringify(value, null, 2)`, so a file the TS daemon wrote
-//! and one written here are byte-identical.
-
 use std::fmt;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -20,7 +14,6 @@ pub enum Json {
     Obj(Obj),
 }
 
-/// An object: keys in order, each once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Obj(Vec<(String, Json)>);
 
@@ -29,7 +22,6 @@ impl Obj {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    /// Replace `key`'s value in place, or append it.
     pub fn set(&mut self, key: &str, value: Json) {
         match self.0.iter_mut().find(|(k, _)| k == key) {
             Some((_, v)) => *v = value,
@@ -75,7 +67,6 @@ impl Json {
         serde_json::from_str(raw)
     }
 
-    /// Two-space indented with a trailing newline, as the TS daemon writes.
     pub fn pretty(&self) -> String {
         let mut s = serde_json::to_string_pretty(self).unwrap_or_default();
         s.push('\n');
@@ -156,7 +147,6 @@ impl<'de> Visitor<'de> for JsonVisitor {
         Ok(Json::Arr(items))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-        // A repeated key keeps its first position and its last value, as JSON.parse.
         let mut o = Obj::default();
         while let Some((k, v)) = map.next_entry::<String, Json>()? {
             o.set(&k, v);

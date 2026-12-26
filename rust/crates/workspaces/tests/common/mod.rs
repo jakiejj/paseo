@@ -1,7 +1,3 @@
-//! Shared test harness: a real `Ctx` with the workspaces crate registered and
-//! a project folder in a temp dir. Also included by the crate's unit tests
-//! (`src/tests.rs`), so it names the crate as `paseo_workspaces`.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -15,25 +11,16 @@ use serde_json::{Value, json};
 
 pub struct Env {
     _tmp: tempfile::TempDir,
-    /// Canonical path of the project folder.
     pub repo: PathBuf,
     pub ctx: Ctx,
 }
 
 pub struct Setup<'a> {
-    /// Folder name of the project (its project name).
     pub name: &'a str,
-    /// `git init` and commit `files`.
     pub git: bool,
-    /// With `git`: colocate jj (`jj git init --colocate`), as users do once
-    /// per repo.
     pub jj: bool,
-    /// With `git`: a bare `origin` that has `main`, so `trunk()` is
-    /// `main@origin` (without a remote it is the root commit).
     pub origin: bool,
-    /// `(relative path, content)`.
     pub files: &'a [(&'a str, &'a str)],
-    /// Daemon config TOML.
     pub config: &'a str,
 }
 
@@ -55,7 +42,6 @@ impl Setup<'_> {
         self.build_with(|_| {}).await
     }
 
-    /// `extra` registers more methods (test doubles) next to the crate's.
     pub async fn build_with(self, extra: impl FnOnce(&mut Registry)) -> anyhow::Result<Env> {
         let tmp = tempfile::tempdir()?;
         let repo = tmp.path().join(self.name);
@@ -93,7 +79,6 @@ impl Setup<'_> {
         config.home = tmp.path().join("home");
         let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
         let mut reg = ctx.new_registry();
-        // Where the agent runtime records its events (turn checkpoints).
         paseo_core::agent_api::register_events(&mut reg);
         paseo_workspaces::init(&ctx, &mut reg).await?;
         extra(&mut reg);
@@ -132,7 +117,6 @@ impl Env {
             .await
     }
 
-    /// `ok <result>` or the error code.
     pub async fn code(&self, method: &str, params: Value) -> String {
         match self.call(method, params).await {
             Ok(v) => format!("ok {v}"),
@@ -140,7 +124,6 @@ impl Env {
         }
     }
 
-    /// Opens the project folder; returns (project id, main workspace id).
     pub async fn open(&self) -> anyhow::Result<(String, String)> {
         let r = self
             .call("project.open", json!({"path": self.repo}))
@@ -152,7 +135,6 @@ impl Env {
     }
 }
 
-/// Run git in `dir`; panics on failure.
 pub fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(args)
@@ -165,7 +147,6 @@ pub fn sh(dir: &Path, args: &[&str]) -> String {
     }
 }
 
-/// Run jj in `dir` and return its stdout; panics on failure.
 pub fn jj(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("jj")
         .args(["--no-pager", "--color", "never"])
@@ -179,7 +160,6 @@ pub fn jj(dir: &Path, args: &[&str]) -> String {
     }
 }
 
-/// jj's workspace names in the repo at `dir`.
 pub fn jj_workspaces(dir: &Path) -> Vec<String> {
     jj(
         dir,
@@ -204,7 +184,6 @@ pub fn git_ok(dir: &Path, args: &[&str]) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Write a file, creating its parent directories.
 pub fn write(path: &Path, text: &str) {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).unwrap_or_default();
@@ -212,8 +191,6 @@ pub fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap_or_default();
 }
 
-/// The next delta, skipping other events. The limit is only for a lost event: a
-/// busy Mac can take over 10 s to deliver a file event.
 pub async fn next_delta(sub: &mut Subscription) -> anyhow::Result<Value> {
     loop {
         match tokio::time::timeout(Duration::from_secs(30), sub.events.next()).await? {
@@ -224,7 +201,6 @@ pub async fn next_delta(sub: &mut Subscription) -> anyhow::Result<Value> {
     }
 }
 
-/// True when a git status lists `path`.
 pub fn has_path(status: &Value, path: &str) -> bool {
     status["files"]
         .as_array()

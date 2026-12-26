@@ -1,4 +1,3 @@
-//! Index Claude transcripts for session resume and the subagent panel.
 use crate::claude_native::history::{self, Digest};
 use crate::sessions::{self, ClaudeRecords};
 use paseo_protocol::types::Timestamp;
@@ -9,13 +8,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// What each agent wrote in one transcript: `None` is the main conversation.
 type Digests = Vec<(Option<String>, Arc<Digest>)>;
 
 static CLAUDE_CACHE: LazyLock<SummaryCache<Digests>> = LazyLock::new(Mutex::default);
 
-/// The agent a sidechain record belongs to. Claude Code wrote children into the
-/// main transcript before it gave each its own file.
 pub fn sidechain_agent(v: &Value) -> Option<&str> {
     (v["isSidechain"] == true).then(|| v["agentId"].as_str())?
 }
@@ -38,19 +34,14 @@ fn claude_digests(path: &Path) -> std::io::Result<Digests> {
     Ok(out.into_iter().map(|(a, d)| (a, Arc::new(d))).collect())
 }
 
-/// A session's transcripts, as `indexHistory` (claude/transcript-history.ts) finds them.
 pub struct ClaudeHistory {
-    /// The main conversation's file, whether or not it exists.
     pub(crate) transcript: PathBuf,
     pub replay: history::Replay,
-    /// The files that hold each child's records, by agent id.
     files: HashMap<String, Vec<PathBuf>>,
-    /// The transcripts of each workflow run's own agents, by run id.
     pub runs: HashMap<String, Vec<PathBuf>>,
     pub workflows: Vec<history::Workflow>,
 }
 
-/// A directory's entries by name, as Node lists them; none when it does not exist.
 fn dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     let mut entries = match std::fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>)
     {
@@ -62,9 +53,6 @@ fn dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     Ok(entries)
 }
 
-/// The children and workflows of a session, or `None` when it has no transcript. One that
-/// exists and cannot be read is an error, never a shorter history. `now` dates a child whose
-/// records have no time.
 pub fn claude_history(
     state_dir: &Path,
     cwd: &Path,
@@ -97,7 +85,6 @@ pub fn claude_history(
                 continue;
             };
             if name.ends_with(".jsonl") {
-                // A workflow's agents, `workflows/<run>/…`, belong to its row.
                 let run = path.strip_prefix(&root).ok().and_then(|p| {
                     let parts: Vec<_> = p.iter().collect();
                     (parts.len() >= 3 && parts[0] == "workflows").then(|| parts[1].to_owned())
@@ -166,7 +153,6 @@ fn read_text(path: &Path) -> Option<String> {
 }
 
 impl ClaudeHistory {
-    /// The files of the child listed as `id`, with the agents whose records it owns.
     pub fn child_files(&self, id: &str) -> Vec<(&str, &Path)> {
         self.replay
             .tasks

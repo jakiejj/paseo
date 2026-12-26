@@ -1,17 +1,3 @@
-//! `paseo pty-holder` (V6): a small process that owns the PTYs and a ring
-//! of each terminal's newest output, and nothing else, so terminals outlive
-//! a daemon restart. The emulator, titles and activity stay in the daemon,
-//! which rebuilds its mirror from the ring after a restart.
-//!
-//! The daemon starts it on first use; it detaches (`setsid`) and serves
-//! `<home>/pty-<version>.sock` (mode 0600, protocol in [`crate::holder_proto`]).
-//! It exits once it holds no running terminal and no daemon of its own
-//! version is connected. Exited terminals keep it up only while some daemon
-//! is connected, or for a linger time after the last one left (so a daemon
-//! restarting can still take their final output). It kills its terminals
-//! and exits if its socket goes away (the home was deleted, or another
-//! holder took the name).
-
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,25 +21,15 @@ use crate::holder_proto::{
 };
 use crate::{procs, reader};
 
-/// How long a kill waits for the process group to exit after SIGHUP, and
-/// then after SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
-/// A fresh holder waits this long for its first terminal before it exits idle.
 const IDLE_START: Duration = Duration::from_secs(30);
 
-/// How long a holder left with only exited terminals and no daemon waits for
-/// one to come back before it exits (`[terminals] holder_linger_ms`).
 pub const LINGER: Duration = Duration::from_secs(10);
 
-/// How often the holder checks whether it should exit.
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 
-/// Run as `paseo pty-holder`: detach from the daemon's session and serve
-/// `socket` until there is nothing left to hold.
 pub async fn run(socket: &Path, linger: Duration) -> anyhow::Result<()> {
-    // The daemon's child, not a group leader, so this succeeds: the holder
-    // leaves the daemon's session and its terminal's signals.
     if let Err(e) = nix::unistd::setsid() {
         tracing::debug!("setsid: {e}");
     }
@@ -65,8 +41,6 @@ pub async fn run(socket: &Path, linger: Duration) -> anyhow::Result<()> {
     .await
 }
 
-/// Serve on a thread of this process (tests, and a daemon that is not the
-/// `paseo` binary). Same protocol and socket as the separate process.
 pub fn spawn_in_process(socket: PathBuf, version: String, linger: Duration) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -86,14 +60,6 @@ pub fn spawn_in_process(socket: PathBuf, version: String, linger: Duration) {
     });
 }
 
-/// Bind `socket` (mode 0600), replacing a stale one, and return the listener
-/// with the socket's owner uid. Fails if a live holder answers there.
-///
-/// `bind` creates the file with the umask's mode, so the socket is bound in
-/// a fresh 0700 directory, tightened, then hard-linked into place: it is
-/// never reachable with a wider mode, and the link fails if another holder
-/// took the name meanwhile. Connecting through the link reaches the same
-/// socket after the staging name is gone.
 fn bind(socket: &Path) -> anyhow::Result<(UnixListener, u32)> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if socket.exists() {
@@ -103,7 +69,6 @@ fn bind(socket: &Path) -> anyhow::Result<(UnixListener, u32)> {
         std::fs::remove_file(socket)?;
     }
     let dir = socket.parent().unwrap_or(Path::new("."));
-    // Short: the staged path must fit a socket address as well.
     let stage = dir.join(format!(".{}", paseo_core::ids::new_id("b")));
     std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
     let staged = stage.join("s");
@@ -119,8 +84,6 @@ fn bind(socket: &Path) -> anyhow::Result<(UnixListener, u32)> {
     Ok((l, owner))
 }
 
-/// Connections from the socket's owner or root only. The file mode already
-/// says so; the peer check backs it up (as on the daemon's `paseo.sock`).
 fn peer_allowed(peer: Option<u32>, owner: u32) -> bool {
     peer.is_some_and(|p| p == owner || p == 0)
 }
@@ -184,21 +147,14 @@ struct Holder {
     version: String,
     terms: Mutex<HashMap<String, Arc<HTerm>>>,
     had_terms: AtomicBool,
-    /// Connections whose `hello` named this holder's version: the current daemon.
     same_version_clients: AtomicUsize,
-    /// Connections of any version that said `hello`.
     clients: AtomicUsize,
     started: Instant,
-    /// How long exited terminals keep the holder up with no daemon connected.
     linger: Duration,
-    /// Since when the holder has held only exited terminals with no daemon.
     unattended_since: Mutex<Option<Instant>>,
 }
 
 impl Holder {
-    /// No running terminal and no daemon of this version that may ask for
-    /// more. Exited terminals hold the holder while any daemon is connected
-    /// (it may still read or forget them), then for [`Holder::linger`].
     fn done(&self) -> bool {
         let (any, running) = {
             let terms = lock(&self.terms);
@@ -231,12 +187,9 @@ impl Holder {
 #[derive(Default)]
 struct Ring {
     buf: VecDeque<u8>,
-    /// Bytes written so far; `buf` ends here.
     end: u64,
-    /// The reader saw EOF: every holder of the pty slave is gone.
     eof: bool,
     exit: Option<(i32, Option<i32>)>,
-    /// Forgotten: readers stop.
     forgotten: bool,
 }
 
@@ -253,7 +206,6 @@ impl Ring {
         self.buf.extend(data);
     }
 
-    /// Up to `max` bytes from `from` (clamped to the start) and their offset.
     fn read(&self, from: u64, max: usize) -> (u64, Vec<u8>) {
         let from = from.clamp(self.start(), self.end);
         let skip = (from - self.start()) as usize;
@@ -272,17 +224,11 @@ struct HTerm {
     size: Mutex<Size>,
     input: Mutex<Option<std::sync::mpsc::Sender<WriteJob>>>,
     ring: Mutex<Ring>,
-    /// Bumped on every ring change.
     changed: watch::Sender<u64>,
-    /// The leader was reaped: its pid may be reused from then on.
     reaped: AtomicBool,
-    /// Something still holds the pty slave (the reader has not seen EOF).
     pty_open: AtomicBool,
-    /// What was left of the leader's session when it was reaped (macOS
-    /// only, see [`procs::session`]).
     left_behind: Mutex<Vec<procs::Proc>>,
     exited: watch::Receiver<bool>,
-    /// Write end of the reader's stop pipe.
     stop_reader: Mutex<Option<FileDescriptor>>,
 }
 
@@ -292,9 +238,6 @@ impl HTerm {
     }
 
     fn signal(&self, sig: Signal) {
-        // The child is a session leader (portable-pty calls setsid), so its
-        // pid is the process group. Once the leader is reaped, its pid stays
-        // reserved only while the session still holds the pty.
         if self.reaped.load(Ordering::SeqCst) && !self.pty_open.load(Ordering::SeqCst) {
             return;
         }
@@ -317,13 +260,7 @@ impl HTerm {
         ties
     }
 
-    /// SIGHUP the process group (what closing a terminal window does), then
-    /// SIGKILL if it is still around after a grace period. Then SIGKILL what
-    /// it started that left the group (shell jobs, `setsid` daemons, holders
-    /// of the pty): those miss the group's SIGHUP or ignore it.
     async fn kill(self: &Arc<Self>) {
-        // Before the signals: once the leader dies its children are
-        // reparented and no longer findable as descendants.
         let t = self.clone();
         let before = tokio::task::spawn_blocking(move || t.ties())
             .await
@@ -348,7 +285,6 @@ impl HTerm {
         .await;
     }
 
-    /// Stop the reader and the writer and wake readers: the terminal is forgotten.
     fn close(&self) {
         lock(&self.ring).forgotten = true;
         lock(&self.stop_reader).take();
@@ -372,8 +308,6 @@ impl HTerm {
     }
 }
 
-/// Reap the child: its exit code, `128 + signal` when a signal killed it,
-/// and the signal. portable-pty's own `wait` reports every signal death as 1.
 fn wait_child(
     child: &mut (dyn portable_pty::Child + Send + Sync),
 ) -> std::io::Result<(i32, Option<i32>)> {
@@ -433,7 +367,6 @@ fn create(
         .slave
         .spawn_command(c)
         .map_err(|e| format!("spawn {cmd}: {e}"))?;
-    // Our copy of the slave must go, or reads never see EOF after the child exits.
     drop(pair.slave);
     let (input_tx, input_rx) = std::sync::mpsc::channel::<WriteJob>();
     let (exit_tx, exit_rx) = watch::channel(false);
@@ -481,8 +414,6 @@ fn create(
             *lock(&wt.left_behind) = procs::session(pid as i32);
         }
         wt.reaped.store(true, Ordering::SeqCst);
-        // Let the reader take what the child wrote before it exited. A
-        // background job still holding the pty would keep it open, so bound the wait.
         let _ = done_rx.recv_timeout(Duration::from_secs(1));
         let exit = status.unwrap_or_else(|e| {
             tracing::warn!("wait for terminal {}: {e}", wt.id);
@@ -502,7 +433,6 @@ fn create(
 
 type Out = mpsc::Sender<(Value, Bytes)>;
 
-/// One client connection: `hello`, then requests handled concurrently.
 async fn conn(h: Arc<Holder>, stream: UnixStream) {
     let (mut r, mut w) = stream.into_split();
     let (out, mut out_rx) = mpsc::channel::<(Value, Bytes)>(64);
@@ -652,7 +582,6 @@ async fn write(h: &Holder, id: &str, data: Bytes) -> Result<(), String> {
     }
 }
 
-/// A `read`: the result, then output from `from` as it comes, the exit, and `eof`.
 async fn stream(t: Arc<HTerm>, req: Value, from: u64, out: Out) {
     let mut changed = t.changed.subscribe();
     let (start, end) = {
@@ -715,8 +644,6 @@ mod tests {
         assert!(!peer_allowed(None, 1000));
     }
 
-    /// The socket is bound in a private staging directory and only then
-    /// linked into place, so it never appears with the umask's mode.
     #[tokio::test]
     async fn bind_links_a_private_socket_into_place() -> anyhow::Result<()> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -727,22 +654,18 @@ mod tests {
         assert!(meta.file_type().is_socket());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(owner, meta.uid());
-        // Nothing but the socket is left in the directory.
         let names: Vec<_> = std::fs::read_dir(dir.path())?
             .map(|e| e.map(|e| e.file_name()))
             .collect::<Result<_, _>>()?;
         assert_eq!(names, vec![std::ffi::OsString::from("pty-test.sock")]);
-        // The listener answers at the final path.
         let client = tokio::net::UnixStream::connect(&socket);
         let (accepted, client) = tokio::join!(listener.accept(), client);
         let (stream, _) = accepted?;
-        // Kept open: macOS reports no peer credentials once the client is gone.
         let _client = client?;
         assert!(peer_allowed(
             stream.peer_cred().ok().map(|c| c.uid()),
             owner
         ));
-        // A second holder on the same name is refused while this one lives.
         assert!(bind(&socket).is_err());
         Ok(())
     }
@@ -757,7 +680,6 @@ mod tests {
         r.push(&vec![b'x'; RING_BYTES]);
         assert_eq!(r.start(), 5);
         assert_eq!(r.end, 5 + RING_BYTES as u64);
-        // Asking for a byte that is gone starts at the oldest kept.
         let (at, chunk) = r.read(0, 3);
         assert_eq!((at, chunk.as_slice()), (5, &b"xxx"[..]));
     }

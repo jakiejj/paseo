@@ -1,5 +1,3 @@
-//! Agent operations shared by the daemon's API and in-process callers.
-
 use std::future::Future;
 
 pub(crate) mod updates;
@@ -9,8 +7,6 @@ use crate::commands::SlashCommand;
 use crate::search::{self, SearchHit};
 use crate::seed::{self, Seed};
 
-// RS callers block on agent.wait. A dropped RPC ends the wait too. Overlapping
-// calls for the same worker contribute once until the last call leaves.
 struct AgentWait {
     lead: Arc<AgentRt>,
     target: String,
@@ -30,9 +26,6 @@ impl State {
 }
 
 impl Agents {
-    /// A remote observation or a forge watch can change without a turn
-    /// on the subscriber. Reconcile only subscribers, watch owners and
-    /// previously active rows, including the last edge disappearing.
     pub(super) fn start_wait_projection(self: &Arc<Self>) {
         let agents = self.clone();
         tokio::spawn(async move {
@@ -142,8 +135,6 @@ pub(crate) enum Configuration {
     Apply(ProviderSwitch),
 }
 
-/// The CLI a provider's installation is read from, and whether `<cli> update` updates it.
-/// `None`: the provider reports no installation.
 fn provider_cli(provider: &str) -> Option<(&'static str, bool)> {
     match provider {
         "codex" => Some(("codex", true)),
@@ -153,9 +144,7 @@ fn provider_cli(provider: &str) -> Option<(&'static str, bool)> {
     }
 }
 
-/// How long `<cli> --version` may run; the TypeScript daemon's inspect deadline.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a read is reused; the TypeScript daemon's inspect cache.
 const INSPECT_CACHE: Duration = Duration::from_secs(30);
 
 /// A provider CLI's installed state, shaped as the protocol's `ProviderInstallationInspection`.
@@ -192,8 +181,6 @@ pub(crate) struct Verified {
 
 type CachedInspection = Option<(Instant, CliInspection)>;
 
-/// Cached `<cli> --version` reads, one lane per provider: concurrent reads of one provider run the
-/// CLI once, and a slow CLI holds up only its own provider.
 #[derive(Default)]
 pub(crate) struct CliInspections {
     updates: Mutex<HashMap<String, Arc<updates::Lane>>>,
@@ -208,8 +195,6 @@ impl CliInspections {
             .clone()
     }
 
-    /// The cached read of `provider` unless `refresh` or it expired, else a new read of
-    /// `executable` (`None`: not on the PATH).
     pub(crate) async fn read(
         &self,
         provider: &str,
@@ -232,7 +217,6 @@ impl CliInspections {
         inspection
     }
 
-    /// Drops `provider`'s cached read, so the next one runs the CLI again.
     pub(crate) async fn clear(&self, provider: &str) {
         *self.lane(provider).lock().await = None;
     }
@@ -265,13 +249,11 @@ async fn read_cli_version(executable: &std::path::Path) -> CliInspection {
 }
 
 impl Agents {
-    /// The provider's installed CLI version, read with `<cli> --version` and cached.
     pub(crate) async fn inspect_provider_cli(
         &self,
         provider: &str,
         refresh: bool,
     ) -> ProviderInstallationInfo {
-        // An account runs the CLI of the provider it extends, which is where it is updated.
         let base = self.providers.base(provider);
         if refresh {
             self.installations.clear_failed_update(&base);
@@ -343,9 +325,7 @@ impl Agents {
         }
 
         new.tool_policy = self.tool_policy_for(&mut new).await?;
-        // The host resolves and authorizes the seed only for a new agent.
         let seed = seed.await?;
-        // A failed upload must not leave an empty agent with a successful create receipt.
         if let Some(prompt) = &mut first_prompt {
             prompt.save_images(&self.ctx).await?;
         }
@@ -365,14 +345,11 @@ impl Agents {
         Ok(rt.agent())
     }
 
-    /// The tool policy a new agent runs under: its own, checked, with a parent's refusal
-    /// carried over (TS `withInheritedToolPolicy`). Only a parent on this host is read.
     async fn tool_policy_for(&self, new: &mut NewAgent) -> ApiResult<Option<ToolPolicy>> {
         if let Some(policy) = &mut new.tool_policy {
             let pc = host::project_config(&self.ctx, &new.workspace_id)
                 .await
                 .unwrap_or_default();
-            // The daemon adds its own server at launch, so a request never carries it.
             let servers: Vec<String> = std::iter::once("paseo".to_string())
                 .chain(pc.mcp.keys().cloned())
                 .collect();
@@ -412,8 +389,6 @@ impl Agents {
         let Some(key) = op.map(str::trim).filter(|op| !op.is_empty()) else {
             return self.admit_message(&rt, prompt, None).await;
         };
-        // One op-keyed prompt per agent at a time: a concurrent retry waits
-        // here, then finds the first attempt's receipt.
         let _guard = self.lock_operation(Operation::Prompt(id.to_owned())).await;
         let op = PromptOp {
             key,
@@ -435,8 +410,6 @@ impl Agents {
         self.admit_message(&rt, prompt, Some(&op)).await
     }
 
-    // Only newly admitted messages count. An op retry in a later turn
-    // must not suppress that turn's report.
     async fn admit_message(
         &self,
         rt: &Arc<AgentRt>,
@@ -596,14 +569,12 @@ impl Agents {
             .await
     }
 
-    /// [`AgentRt::queue_switch`].
     pub(crate) async fn queue_switch(&self, id: &str, switch: ProviderSwitch) -> ApiResult<()> {
         self.runtime(id).await?.queue_switch(switch).await?;
         crate::fleet::watch(&self.ctx, id);
         Ok(())
     }
 
-    /// [`AgentRt::force_switch`].
     pub(crate) async fn force_switch(
         &self,
         id: &str,
@@ -773,9 +744,6 @@ impl Agents {
         Ok((side, open, rt.subscribe()))
     }
 
-    /// Whether Paseo drives the session ([`AgentRt::driving`]). An
-    /// adapter whose background subagents still run writes their results to
-    /// the transcript between turns: those writes are its own too.
     pub(crate) async fn driving(&self, id: &str) -> bool {
         let Ok(rt) = self.runtime(id).await else {
             return false;
@@ -789,7 +757,6 @@ impl Agents {
         items: Vec<(TimelineKind, Value)>,
     ) -> ApiResult<bool> {
         let rt = self.runtime(id).await?;
-        // Subagent progress belongs to the current adapter.
         if self.subagents_running(&rt).await {
             return Ok(false);
         }
@@ -839,7 +806,6 @@ impl Agents {
         since_rev: Option<u64>,
     ) -> ApiResult<paseo_core::Subscription> {
         let rt = self.runtime(id).await?;
-        // Before the snapshot, so no live version is missed.
         let live = rt.live_items();
         let page = match since_rev {
             Some(rev) => Page::SinceRev(rev),
@@ -894,7 +860,6 @@ mod tests {
 
     use super::{CliInspection, CliInspections};
 
-    /// A fake CLI: `--version` prints `version-file`'s contents, `update` writes `2.0.0` to it.
     fn fake_cli(dir: &Path) -> anyhow::Result<PathBuf> {
         let version = dir.join("version");
         std::fs::write(&version, "1.0.0 (Fake CLI)\n")?;
@@ -972,18 +937,15 @@ mod tests {
         );
         let status = std::process::Command::new(&cli).arg("update").status()?;
         assert!(status.success());
-        // Cached: still the old version.
         assert_eq!(
             inspections.read("fake", Some(cli.clone()), false).await,
             installed("1.0.0")
         );
-        // `refresh` skips the cache.
         assert_eq!(
             inspections.read("fake", Some(cli.clone()), true).await,
             installed("2.0.0")
         );
         std::fs::write(dir.path().join("version"), "3.0.0\n")?;
-        // What an update does: the next read runs the CLI again.
         inspections.clear("fake").await;
         assert_eq!(
             inspections.read("fake", Some(cli), false).await,

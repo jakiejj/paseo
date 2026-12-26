@@ -1,9 +1,5 @@
-//! Agent options, profiles and idle release.
-
 use super::*;
 
-/// Spec 2.18: an adapter idle for `agents.idle_stop_secs` is stopped; the
-/// next prompt starts a new one and resumes the session with `session/load`.
 #[tokio::test]
 async fn idle_adapters_are_stopped_and_resume_on_the_next_prompt() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -28,7 +24,6 @@ async fn idle_adapters_are_stopped_and_resume_on_the_next_prompt() -> anyhow::Re
     assert_eq!(a.status, AgentStatus::Idle);
     assert_eq!(procs(), 1);
     until("idle adapter stopped", || procs() == 0).await?;
-    // Stopping an idle adapter is not an error.
     let after = e.wait(&a.id).await?;
     assert_eq!(after.status, AgentStatus::Idle);
     assert!(of_kind(&e.items(&a.id).await?, TimelineKind::Error).is_empty());
@@ -46,13 +41,10 @@ async fn idle_adapters_are_stopped_and_resume_on_the_next_prompt() -> anyhow::Re
     assert_eq!(loads[0]["params"]["sessionId"], json!(a.session_id));
     let items = e.items(&a.id).await?;
     assert_eq!(of_kind(&items, TimelineKind::TurnEnd).len(), 2);
-    // The replayed history is dropped, not duplicated.
     assert_eq!(of_kind(&items, TimelineKind::UserMessage).len(), 2);
     Ok(())
 }
 
-/// An agent whose adapter reports the mode and model as config options only, in mode `plan`,
-/// after its idle adapter was stopped.
 async fn asleep_config_agent() -> anyhow::Result<(Env, Agent)> {
     let dir = tempfile::tempdir()?;
     write_config_with(
@@ -88,7 +80,6 @@ async fn asleep_config_agent() -> anyhow::Result<(Env, Agent)> {
     Ok((e, a))
 }
 
-/// `(mode, model, effort)` as the agent and its options show them.
 async fn shown_config(e: &Env, id: &str) -> anyhow::Result<[Option<String>; 3]> {
     let a: Agent = serde_json::from_value(e.call("agent.get", json!({"id": id})).await?)?;
     let options = e.call("agent.options.list", json!({"id": id})).await?;
@@ -104,7 +95,6 @@ async fn shown_config(e: &Env, id: &str) -> anyhow::Result<[Option<String>; 3]> 
     Ok([a.mode, a.model, current("effort")])
 }
 
-/// TS "asleep set ... wake zero sessions": an option set after the mode keeps the new mode.
 #[tokio::test]
 async fn an_option_set_on_an_idle_agent_keeps_its_new_mode() -> anyhow::Result<()> {
     let (e, a) = asleep_config_agent().await?;
@@ -119,7 +109,6 @@ async fn an_option_set_on_an_idle_agent_keeps_its_new_mode() -> anyhow::Result<(
         shown_config(&e, &a.id).await?,
         config("default", "m1", "high")
     );
-    // Nothing woke the provider; the next session gets the settings.
     assert!(!e.log().iter().any(|m| m["method"] == "session/load"));
     e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
         .await?;
@@ -154,12 +143,9 @@ async fn config_applied_to_an_idle_agent_keeps_its_mode_and_model() -> anyhow::R
     Ok(())
 }
 
-/// The stored choices are the old model's (TS clears a sleeping agent's controls when its model
-/// changes), so the next session checks the effort.
 #[tokio::test]
 async fn an_idle_agents_new_model_takes_its_own_effort() -> anyhow::Result<()> {
     let (e, a) = asleep_config_agent().await?;
-    // The model the agent already has keeps its choices.
     e.call("agent.set_model", json!({"id": a.id, "model": "m1"}))
         .await?;
     let max = json!({"id": a.id, "key": "effort", "value": "max"});
@@ -185,7 +171,6 @@ async fn an_idle_agents_new_model_takes_its_own_effort() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS "applyAgentConfig rejects an archived agent without resuming it".
 #[tokio::test]
 async fn archived_agents_take_no_config_edits() -> anyhow::Result<()> {
     let e = env().await?;
@@ -213,7 +198,6 @@ async fn archived_agents_take_no_config_edits() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS "empty or whitespace modeId rejects identically on awake and asleep sessions".
 #[tokio::test]
 async fn blank_modes_are_rejected_awake_and_asleep() -> anyhow::Result<()> {
     let e = env().await?;

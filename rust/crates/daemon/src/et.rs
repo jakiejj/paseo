@@ -1,10 +1,3 @@
-//! The CLI against an `et://` address (`--url et://user@host`, V5).
-//!
-//! No `--token` needed: the CLI SSHes to the host, runs `paseo token issue`
-//! there (the same flow the app uses) and caches the token per address in
-//! `$PASEO_RS_HOME/et-tokens.json` (0600). A cached token the daemon refuses
-//! is dropped and issued again once. Transport: [`paseo_cluster::et`].
-
 use std::collections::BTreeMap;
 
 use paseo_cluster::et::{self, EtAddress};
@@ -17,7 +10,6 @@ pub const ET_TOKENS_FILE: &str = "et-tokens.json";
 
 pub use et::is_et;
 
-/// Connect the CLI to the daemon behind `url`, with `token` or a cached / freshly issued one.
 pub async fn connect(config: &Config, url: &str, token: Option<&str>) -> anyhow::Result<Client> {
     let key = EtAddress::parse(url)?.to_string();
     let home = &config.home;
@@ -35,13 +27,10 @@ pub async fn connect(config: &Config, url: &str, token: Option<&str>) -> anyhow:
     et::connect_client(home, url, &t, PING_INTERVAL, IDLE_TIMEOUT).await
 }
 
-/// Issue a client token on the host behind `url` over SSH (`paseo token
-/// issue --json --name <name>` there). Works without a running daemon there.
 pub async fn issue_token(config: &Config, url: &str, name: &str) -> anyhow::Result<String> {
     et::issue_token(&config.home, url, name).await
 }
 
-/// `cli-<this machine's hostname>`, so `token ls` on the remote host says whose it is.
 fn cli_token_name() -> String {
     let host = std::fs::read_to_string("/etc/hostname")
         .ok()

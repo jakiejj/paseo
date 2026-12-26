@@ -1,10 +1,3 @@
-//! Finding another cluster host that can serve a capability (a Groq key for
-//! dictation or LLM calls). Peers are judged by their own key, read live with
-//! `groq.key.own`, never by `capabilities`: a host without a key may
-//! advertise `dictation` dynamically, and forwarding to it would go nowhere.
-//! `host.info.own_capabilities` is fixed at startup, so it misses a key
-//! stored or cleared with `groq.key.set` since.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,12 +6,9 @@ use paseo_core::{Caller, Ctx, lock};
 use serde_json::Value;
 use tokio::sync::watch;
 
-/// Per-peer `groq.key.own` budget, so one dead link cannot stall the search.
 const PEER_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long a lookup answer (found or not) is reused.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// The first reachable other host with its own key for `cap` (`dictation` or `llm`).
 pub async fn find(ctx: &Ctx, cap: &str) -> Option<String> {
     let hosts: Vec<HostInfo> = ctx.call_internal("host.list", Value::Null).await.ok()?;
     for h in hosts
@@ -36,10 +26,6 @@ pub async fn find(ctx: &Ctx, cap: &str) -> Option<String> {
     None
 }
 
-/// [`find`] with a short-lived cache, for lookups on hot paths (every
-/// `hello`, every auto-naming call). Single-flight: concurrent callers share
-/// one lookup, which runs in its own task so it fills the cache even when
-/// the caller gives up first (the 2s capability budget).
 pub struct PeerCache {
     cap: &'static str,
     state: Arc<Mutex<Slot>>,
@@ -47,7 +33,6 @@ pub struct PeerCache {
 
 struct Slot {
     state: State,
-    /// Bumped per lookup; a lookup fills the slot only while it still owns it.
     generation: u64,
 }
 
@@ -83,7 +68,6 @@ impl PeerCache {
             let mut slot = lock(&self.state);
             match &slot.state {
                 State::Done(at, host) if at.elapsed() < CACHE_TTL => return host.clone(),
-                // A lookup whose task died (panic, shutdown) never answers; start over.
                 State::Pending(_, rx) if rx.has_changed().is_ok() => rx.clone(),
                 _ => {
                     slot.generation += 1;
@@ -95,8 +79,6 @@ impl PeerCache {
                         let host = fut.await;
                         {
                             let mut slot = lock(&state);
-                            // A `reset` meanwhile dropped this lookup, and a newer one may own
-                            // the slot; the answer still serves this lookup's waiters.
                             if matches!(&slot.state, State::Pending(g, _) if *g == generation) {
                                 slot.state = State::Done(Instant::now(), host.clone());
                             }
@@ -111,7 +93,6 @@ impl PeerCache {
         answer.flatten()
     }
 
-    /// Forget the answer, e.g. after the cached host failed a call.
     pub fn reset(&self) {
         lock(&self.state).state = State::Empty;
     }
@@ -126,8 +107,6 @@ mod tests {
         rx.await.ok().map(str::to_string)
     }
 
-    /// An older lookup finishing after a `reset` must not overwrite the newer
-    /// lookup's slot with its stale host.
     #[tokio::test]
     async fn a_stale_lookup_does_not_fill_a_newer_slot() -> anyhow::Result<()> {
         let cache = Arc::new(PeerCache::new("llm"));
@@ -161,8 +140,6 @@ mod tests {
         Ok(())
     }
 
-    /// A lookup whose task died leaves a Pending slot nobody will fill; the
-    /// next caller starts a new lookup instead of waiting on it.
     #[tokio::test]
     async fn a_dead_lookup_is_retried() {
         let cache = PeerCache::new("llm");

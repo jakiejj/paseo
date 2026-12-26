@@ -1,35 +1,25 @@
-//! The skills Paseo can install: the bundle compiled into the daemon plus
-//! the optional `[skills] source` directory (same name wins over bundled).
-
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::disk::{MANIFEST, no_symlinks, valid_name};
 
-/// One installable skill: a directory with a `SKILL.md`. Listing a skill
-/// records file names and sizes only; contents are read when installing.
 #[derive(Debug, Clone)]
 pub struct Skill {
     pub name: String,
     pub description: String,
-    /// From `[skills] source`, not the bundle.
     pub custom: bool,
-    /// Relative path (`/`-separated) → size in bytes.
     pub files: BTreeMap<String, u64>,
     origin: Origin,
 }
 
 #[derive(Debug, Clone)]
 enum Origin {
-    /// Contents held in memory (the bundle, which is small).
     Memory(BTreeMap<String, Vec<u8>>),
-    /// A skill directory under `[skills] source`.
     Dir(PathBuf),
 }
 
 impl Skill {
-    /// A skill whose contents are in memory.
     pub fn in_memory(
         name: &str,
         description: &str,
@@ -48,8 +38,6 @@ impl Skill {
         }
     }
 
-    /// The contents of `rel`, one of [`Skill::files`]. Fails when the file
-    /// changed size since listing, so the listing caps bound what is read.
     pub fn read(&self, rel: &str) -> anyhow::Result<Vec<u8>> {
         let size = *self
             .files
@@ -74,8 +62,6 @@ impl Skill {
     }
 }
 
-/// The catalog as loaded. `complete` is false when part of `[skills] source`
-/// could not be read: callers must not treat a missing skill as removed.
 #[derive(Debug)]
 pub struct Catalog {
     pub skills: Vec<Skill>,
@@ -88,7 +74,6 @@ macro_rules! bundled {
     };
 }
 
-/// Bundled skills: name → SKILL.md. Each is a single file.
 const BUNDLE: &[(&str, &str)] = bundled!(
     "paseo",
     "paseo-build",
@@ -98,8 +83,6 @@ const BUNDLE: &[(&str, &str)] = bundled!(
     "paseo-handoff"
 );
 
-/// Every installable skill, sorted by name. A custom skill that cannot be
-/// listed (too many files, too large, unreadable) is skipped and logged.
 pub fn load(source: Option<&Path>) -> Catalog {
     let mut out: BTreeMap<String, Skill> = BUNDLE
         .iter()
@@ -130,8 +113,6 @@ pub fn load(source: Option<&Path>) -> Catalog {
     }
 }
 
-/// Subdirectories of `dir` that hold a `SKILL.md`, and whether every one
-/// could be listed. Symlinks inside a skill are skipped.
 fn read_source(dir: &Path) -> anyhow::Result<(Vec<Skill>, bool)> {
     let mut out = Vec::new();
     let mut complete = true;
@@ -163,7 +144,6 @@ fn read_source(dir: &Path) -> anyhow::Result<(Vec<Skill>, bool)> {
     Ok((out, complete))
 }
 
-/// `None` when the directory has no `SKILL.md`.
 fn read_skill(path: &Path, name: &str) -> anyhow::Result<Option<Skill>> {
     let Some(text) = read_skill_md(path)? else {
         return Ok(None);
@@ -180,15 +160,12 @@ fn read_skill(path: &Path, name: &str) -> anyhow::Result<Option<Skill>> {
     }))
 }
 
-/// `dir/SKILL.md` when it is a regular file (not a symlink, FIFO or device)
-/// within the size cap; `None` when it does not exist. Never follows a link.
 pub(crate) fn read_skill_md(dir: &Path) -> anyhow::Result<Option<String>> {
     let path = dir.join("SKILL.md");
     if !skill_md_is_file(dir)? {
         return Ok(None);
     }
     let file = std::fs::File::open(&path).map_err(|e| anyhow::anyhow!("SKILL.md: {e}"))?;
-    // Swapped for something else between the check and the open.
     anyhow::ensure!(file.metadata()?.is_file(), "SKILL.md is not a regular file");
     let mut buf = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut buf)?;
@@ -201,8 +178,6 @@ pub(crate) fn read_skill_md(dir: &Path) -> anyhow::Result<Option<String>> {
     ))
 }
 
-/// Whether `dir/SKILL.md` exists. Fails when it is a symlink, not a
-/// regular file, or larger than the skill size cap.
 pub(crate) fn skill_md_is_file(dir: &Path) -> anyhow::Result<bool> {
     let meta = match std::fs::symlink_metadata(dir.join("SKILL.md")) {
         Ok(m) => m,
@@ -219,7 +194,6 @@ pub(crate) fn skill_md_is_file(dir: &Path) -> anyhow::Result<bool> {
 }
 
 const MAX_FILES: usize = 1000;
-/// Total size of one skill's files.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 fn walk(
@@ -238,7 +212,6 @@ fn walk(
         };
         let ty = entry.file_type()?;
         if ty.is_dir() && name == ".git" {
-            // Skills added from a git URL keep their clone metadata.
             continue;
         } else if ty.is_dir() {
             walk(&entry.path(), &rel, files, total)?;
@@ -253,7 +226,6 @@ fn walk(
     Ok(())
 }
 
-/// The `description:` line of the YAML front matter, or "".
 pub fn description(text: &str) -> String {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
@@ -317,13 +289,11 @@ mod tests {
         let d = dir.path();
         std::fs::create_dir_all(d.join("good"))?;
         std::fs::write(d.join("good/SKILL.md"), "---\ndescription: ok\n---\n")?;
-        // Too many files.
         std::fs::create_dir_all(d.join("many"))?;
         std::fs::write(d.join("many/SKILL.md"), "x")?;
         for i in 0..MAX_FILES {
             std::fs::write(d.join(format!("many/{i}")), "")?;
         }
-        // Too many bytes (sparse, so it costs no disk).
         std::fs::create_dir_all(d.join("big"))?;
         std::fs::write(d.join("big/SKILL.md"), "x")?;
         std::fs::File::create(d.join("big/blob"))?.set_len(MAX_BYTES + 1)?;
@@ -359,7 +329,6 @@ mod tests {
         std::fs::create_dir_all(d.join("good"))?;
         std::fs::write(d.join("good/SKILL.md"), "x")?;
 
-        // Reading the FIFO would block forever; run it where a hang shows as a failure.
         let (tx, rx) = std::sync::mpsc::channel();
         let src = d.to_path_buf();
         std::thread::spawn(move || {

@@ -1,4 +1,3 @@
-//! Shared client terminal commands. Keep native CLI and agent responses unchanged.
 use super::*;
 use paseo_core::Permission;
 use screen::{Colors, Palette};
@@ -34,7 +33,6 @@ struct TerminalDescriptor {
     workspace_id: String,
     created_at: Option<String>,
     is_script: bool,
-    // Spawn precedes any shell activity. The first mark arrives via the directory.
     activity: (),
 }
 

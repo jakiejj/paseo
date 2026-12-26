@@ -1,6 +1,3 @@
-//! Cost of the daemon's vt100 mirror alone (what the pty reader thread does per
-//! read). `cargo test --release -p paseo-bench --test vt100_parse -- --ignored --nocapture`
-
 use std::time::Instant;
 
 fn run(label: &str, chunk: &[u8], total: usize, scrollback: usize) {

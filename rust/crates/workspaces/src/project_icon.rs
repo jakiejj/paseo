@@ -1,5 +1,3 @@
-//! Automatic project icons. Validate during traversal so a rejected candidate
-//! never masks a usable one later in the same directory or search order.
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -222,7 +220,6 @@ fn le32(data: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(off..off + 4)?.try_into().ok()?))
 }
 
-// Native clients can display the largest embedded PNG directly.
 fn ico_png(data: &[u8]) -> Option<&[u8]> {
     if !data.starts_with(&[0, 0, 1, 0]) {
         return None;

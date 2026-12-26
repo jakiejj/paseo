@@ -1,11 +1,8 @@
-//! Codex item projections through the agent timeline.
 mod items {
     mod tests {
         use paseo_codex::codex::items::{history, replay, tool_call};
         use serde_json::{Value, json};
 
-        /// Feeds ACP updates through the daemon's timeline and returns each tool call's
-        /// `(tool_call_id, name, status, detail, error)` as the app reads them.
         fn tool_rows(updates: &[Value]) -> Vec<(String, String, String, Value, Option<String>)> {
             let mut tl = crate::timeline::Timeline::new("agt", 0);
             let now = std::time::Instant::now();
@@ -39,7 +36,6 @@ mod items {
             json!({"type": "plain_text", "label": label, "icon": "wrench", "text": text})
         }
 
-        /// TS: "emits a Codex sleep item as a running tool call and settles it on completion".
         #[test]
         fn a_sleep_item_runs_then_settles() {
             let item = json!({"type": "sleep", "id": "sleep-live", "durationMs": 300_000});
@@ -70,7 +66,6 @@ mod items {
             );
         }
 
-        /// TS: "replays Codex sleep items from history, leaving an unfinished sleep running".
         #[test]
         fn replayed_sleeps_stay_running_only_while_their_turn_is_on_them() {
             let thread = json!({"turns": [
@@ -111,7 +106,6 @@ mod items {
             );
         }
 
-        /// TS: "describes a Codex sleep item %j as %j".
         #[test]
         fn sleep_durations_read_as_ts_formats_them() {
             for (fields, label, text) in [
@@ -150,7 +144,6 @@ mod items {
             }
         }
 
-        /// TS tool-call-mapper: "reports command exit code %i without changing failed status".
         #[test]
         fn a_failed_command_reports_its_exit_code() {
             for code in [1, 127] {
@@ -171,8 +164,6 @@ mod items {
             }
         }
 
-        /// TS: "keeps generic failure for an invocation failure" and "preserves an explicit
-        /// command error even with an exit code".
         #[test]
         fn a_command_that_could_not_start_keeps_the_generic_failure() {
             for code in [json!(-1), Value::Null] {
@@ -185,7 +176,6 @@ mod items {
             "command": "pwd", "exitCode": 1, "error": {"message": "Invocation denied", "code": "DENIED"}});
             let rows = tool_rows(&[tool_call(&item, false).unwrap()]);
             assert_eq!(rows[0].4.as_deref(), Some("Invocation denied"));
-            // A command that exits 0 is not failed and carries no message.
             let ok = json!({"type": "commandExecution", "id": "ok", "status": "completed",
             "command": "true", "exitCode": 0});
             assert_eq!(
@@ -194,7 +184,6 @@ mod items {
             );
         }
 
-        /// TS: "replays failed command exit codes and invocation errors from Codex history".
         #[test]
         fn replayed_failed_commands_keep_their_exit_codes() {
             let thread = json!({"turns": [{"completedAt": 1, "items": [
@@ -231,7 +220,6 @@ mod items {
             );
         }
 
-        /// The timeline's search detail of a finished Codex item.
         fn codex_detail(item: Value) -> Value {
             let mut tl = crate::timeline::Timeline::new("a", 0);
             let mut last = Value::Null;
@@ -244,7 +232,6 @@ mod items {
             last["detail"].clone()
         }
 
-        /// TS codex/tool-call-mapper.test.ts: "maps Codex web search results to webResults".
         #[test]
         fn web_search_results_are_web_results() {
             let opened = codex_detail(json!({
@@ -297,7 +284,6 @@ mod items {
             );
         }
 
-        /// TS: "maps results for a page opened by reference ID without a display query".
         #[test]
         fn web_search_results_without_a_display_query() {
             let d = codex_detail(json!({

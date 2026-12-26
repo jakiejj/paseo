@@ -1,11 +1,3 @@
-//! Everything Claude asks the user, decided the way the TypeScript session decides it. A
-//! `can_use_tool` ask is approved by Bypass, shown as an ACP prompt, or denied when it cannot
-//! be shown; the reply becomes the CLI's answer. Ports: agent.ts `decidePermission`,
-//! `respondToPermission`, `resolveDeniedPermission`, `recordDeniedPermissionTimeline` and the
-//! request builders, with rs-worker-permissions.ts in `permissions/request.rs`. Pure: the
-//! transport does the I/O, and the runtime's shadow of the worker's decisions uses the same
-//! functions.
-
 mod bypass;
 mod request;
 
@@ -16,19 +8,11 @@ pub(crate) use request::{Request, permission_request};
 
 use super::timeline::tool_fields;
 
-/// `DENY_MESSAGE` of the answer the SDK gives when Paseo has no message: the request denied
-/// without a reason (`resolveDeniedPermission`).
 const DENIED: &str = "Permission request denied";
-/// The deny message a denied request's timeline row shows (`recordDeniedPermissionTimeline`).
 const DENIED_ROW: &str = "Permission denied";
-/// The error an ask the turn was cancelled under answers with (`rejectAllPendingPermissions`).
 pub(crate) const CANCELED: &str = "Permission request canceled";
-/// The error an ask the CLI withdrew answers with: the SDK's abort of `canUseTool`.
 pub(crate) const ABORTED: &str = "Permission request aborted";
 
-/// The SDK's `canUseTool` options for a CLI `can_use_tool` request (`processControlRequest`
-/// in the bundled SDK): the names the decisions read, in the SDK's camelCase. The MCP server
-/// is its name.
 pub(crate) fn sdk_options(cli: &Value) -> Map<String, Value> {
     const KEYS: [(&str, &str); 5] = [
         ("permission_suggestions", "suggestions"),
@@ -43,7 +27,6 @@ pub(crate) fn sdk_options(cli: &Value) -> Map<String, Value> {
             options.insert(sdk.into(), v.clone());
         }
     }
-    // The SDK reads these two only when they are strings, and the bypass check on them.
     for (wire, sdk) in [
         ("decision_reason_type", "decisionReasonType"),
         ("decision_reason_code", "decisionReasonCode"),
@@ -64,8 +47,6 @@ pub(crate) fn sdk_options(cli: &Value) -> Map<String, Value> {
     options
 }
 
-/// The request as the worker shows it: `handlePermissionRequest`'s `AgentPermissionRequest`,
-/// without the tool call detail (only the runtime-facing fields).
 fn request_json(
     id: &str,
     tool: &str,
@@ -113,7 +94,6 @@ fn request_json(
         request.insert("mcp".into(), json!({"server": server, "tool": name}));
     }
     request.insert("kind".into(), json!(kind));
-    // `readNonEmptyString(stripAnsi(decisionReason ?? ""))?.trim()`
     let reason = strip_ansi(
         options
             .get("decisionReason")
@@ -141,8 +121,6 @@ fn request_json(
     Value::Object(request)
 }
 
-/// `buildClaudeQuestionPermissionSummary`: the first question as the title, its option labels
-/// as the description.
 fn question_summary(input: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     let Some(questions) = input["questions"].as_array() else {
@@ -173,7 +151,6 @@ fn question_summary(input: &Value) -> Map<String, Value> {
     out
 }
 
-/// `normalizeClaudeAskUserQuestionRequestInput`: every question allows an "Other" answer.
 fn question_input_normalized(input: &Value) -> Value {
     let Some(questions) = input["questions"].as_array() else {
         return input.clone();
@@ -194,7 +171,6 @@ fn question_input_normalized(input: &Value) -> Value {
     Value::Object(out)
 }
 
-/// `buildClaudePlanPermissionActions`.
 fn plan_actions(resume: Option<&str>) -> Value {
     let mut actions = vec![
         json!({"id": "reject", "label": "Reject", "behavior": "deny", "variant": "danger", "intent": "dismiss"}),
@@ -217,8 +193,6 @@ fn plan_actions(resume: Option<&str>) -> Value {
     Value::Array(actions)
 }
 
-/// `resolveClaudeAskUserQuestionAnswers`: the answers the response delivers, keyed by full
-/// question text; `None` without a question list and an answers map.
 fn resolve_answers(
     updated: Option<&Value>,
     fallback: Option<&Value>,
@@ -249,8 +223,6 @@ fn resolve_answers(
     Some(out)
 }
 
-/// `normalizeClaudeAskUserQuestionUpdatedInput`: the request's questions with the answers
-/// keyed by full question text, without the UI's `allowOther`.
 fn question_input(updated: Option<&Value>, fallback: Option<&Value>) -> Value {
     let object = |v: Option<&Value>| v.filter(|v| is_metadata(v)).map(spread).unwrap_or_default();
     let mut merged = object(fallback);
@@ -268,8 +240,6 @@ fn question_input(updated: Option<&Value>, fallback: Option<&Value>) -> Value {
     Value::Object(merged)
 }
 
-/// `readClaudeMcpTool` (tool-call-mapper.ts): the server and tool of an `mcp__` name, the
-/// longest configured server prefix winning.
 fn mcp_tool(name: &str, servers: &[String]) -> Option<(String, String)> {
     let qualified = name.strip_prefix("mcp__")?;
     let configured = servers
@@ -288,7 +258,6 @@ fn mcp_tool(name: &str, servers: &[String]) -> Option<(String, String)> {
             (server, format!("{safe}__"))
         })
         .filter(|(_, prefix)| qualified.starts_with(prefix.as_str()))
-        // The longest prefix wins; the first of equal ones.
         .fold(None::<(&String, String)>, |best, next| match best {
             Some(b) if b.1.len() >= next.1.len() => Some(b),
             _ => Some(next),
@@ -302,8 +271,6 @@ fn mcp_tool(name: &str, servers: &[String]) -> Option<(String, String)> {
     (separator > 0 && !tool.is_empty()).then(|| (qualified[..separator].into(), tool.into()))
 }
 
-/// `strip-ansi` 7 (ansi-regex 6): OSC sequences up to the first string terminator, and CSI
-/// sequences.
 fn strip_ansi(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -343,7 +310,6 @@ fn csi(c: &[char], i: usize) -> Option<usize> {
     while matches!(c.get(j), Some('[' | ']' | '(' | ')' | '#' | ';' | '?')) {
         j += 1;
     }
-    // Every end of `(?:\d{1,4}(?:[;:]\d{0,4})*)?`, longest first, as the regex backtracks.
     let mut ends = vec![j];
     let mut k = j;
     let digits = |from: usize, max: usize| {
@@ -374,8 +340,6 @@ fn csi(c: &[char], i: usize) -> Option<usize> {
         .map(|e| e + 1)
 }
 
-/// JavaScript `String.prototype.trim`: the WhiteSpace and LineTerminator set, which includes
-/// U+FEFF and not U+0085.
 pub(crate) fn js_trim(s: &str) -> String {
     s.trim_matches(|c: char| {
         matches!(
@@ -397,17 +361,14 @@ fn js_trim_or_empty(s: Option<&str>) -> String {
     s.map(js_trim).unwrap_or_default()
 }
 
-/// `readNonEmptyString`: the string itself when it has non-whitespace.
 fn non_empty(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !js_trim(s).is_empty())
 }
 
-/// `isMetadata`: a non-null object, arrays included.
 fn is_metadata(v: &Value) -> bool {
     v.is_object() || v.is_array()
 }
 
-/// `{...v}`: an object's entries, an array's by index, nothing for anything else.
 fn spread(v: &Value) -> Map<String, Value> {
     match v {
         Value::Object(m) => m.clone(),
@@ -420,55 +381,43 @@ fn spread(v: &Value) -> Map<String, Value> {
     }
 }
 
-/// What a `can_use_tool` ask becomes (`handlePermissionRequest`).
 pub(crate) enum Asked {
-    /// Bypass approves it: the SDK's result now (`decidePermission`), without `toolUseID`.
     Approved(Value),
-    /// Shown to the user: the ACP request to send, `sessionId` included.
-    Prompt { method: &'static str, params: Value },
-    /// The worker cannot show it: denied now, with the timeline row it settles.
+    Prompt {
+        method: &'static str,
+        params: Value,
+    },
     Denied {
         result: Value,
         timeline: Option<Value>,
     },
 }
 
-/// The ask's question, as `canUseTool` receives it.
 pub(crate) struct Asking<'a> {
-    /// The Paseo request id, which the ask is pending under.
     pub id: &'a str,
     pub tool: &'a str,
     pub input: &'a Value,
-    /// The SDK's options (`sdk_options`).
     pub options: &'a Map<String, Value>,
-    /// The session's mode.
     pub mode: Option<&'a str>,
 }
 
-/// Where the ask happens: its session, MCP server names and working directory.
 pub(crate) struct Scope<'a> {
     pub session_id: &'a str,
     pub servers: &'a [String],
     pub cwd: &'a str,
 }
 
-/// `respondToPermission`'s answer to a reply.
 pub(crate) struct Answer {
-    /// `{result, mode?}`, or `{error}` when the ask stays pending.
     pub outcome: Value,
-    /// The timeline row the answer settles.
     pub timeline: Option<Value>,
 }
 
 struct Pending {
     request: Value,
-    /// `None` when the worker could not show the request: it is denied, and its answer is
-    /// the plain denial.
     prompt: Option<Request>,
 }
 
 impl Pending {
-    /// The Paseo response (`AgentPermissionResponse`) the reply becomes.
     fn response(&self, reply: Option<&Value>) -> Value {
         match (&self.prompt, reply) {
             (Some(prompt), Some(reply)) => prompt.answer(reply),
@@ -477,17 +426,13 @@ impl Pending {
     }
 }
 
-/// One session's permission state: the asks awaiting an answer and the mode a plan returns to.
 #[derive(Default)]
 pub(crate) struct Ledger {
-    /// Pending by Paseo request id, in the order the asks came (`withdraw_all` keeps it).
     pending: Vec<(String, Pending)>,
-    /// `planResumeMode`: the mode a plan approval can return to.
     plan_resume: Option<String>,
 }
 
 impl Ledger {
-    /// `setMode` in agent.ts: entering plan remembers the mode it came from.
     pub(crate) fn set_mode(&mut self, previous: Option<&str>, mode: &str) {
         if mode == "plan" {
             if previous != Some("plan") {
@@ -498,7 +443,6 @@ impl Ledger {
         }
     }
 
-    /// `observePermissionMode`: a mode the CLI reports, at init or in a status.
     pub(crate) fn observe_mode(&mut self, mode: &str) {
         if mode != "plan" {
             self.plan_resume = Some(mode.into());
@@ -510,8 +454,6 @@ impl Ledger {
         self.plan_resume.as_deref()
     }
 
-    /// `canUseTool` (`decidePermission`). An ask the worker cannot show stays pending until it
-    /// is answered or withdrawn: the caller withdraws it at once.
     pub(crate) fn ask(&mut self, ask: Asking, scope: Scope) -> Result<Asked, String> {
         if ask.mode == Some("bypassPermissions")
             && bypass_approves(ask.tool.into(), Value::Object(ask.options.clone()))?
@@ -557,15 +499,12 @@ impl Ledger {
         Some(self.pending.remove(at).1)
     }
 
-    /// The prompt again, for a reply that could not be delivered.
     pub(crate) fn reprompt(&self, id: &str) -> Option<(&'static str, Value)> {
         self.get(id)
             .and_then(|p| p.prompt.as_ref())
             .map(|p| (p.method, p.params.clone()))
     }
 
-    /// `respondToPermission`: the user's reply (`reply` is the ACP result, `None` when there is
-    /// none) as the SDK's result. `None` when the ask is not pending.
     #[cfg(test)]
     pub(crate) fn answer(&mut self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
         let answer = self.decide(id, reply, cwd)?;
@@ -575,8 +514,6 @@ impl Ledger {
         Some(answer)
     }
 
-    /// [`Ledger::answer`] that leaves the ask pending, for an answer that must wait for a
-    /// mode change. [`Ledger::withdraw`] ends it.
     pub(crate) fn decide(&self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
         let pending = self.get(id)?;
         let response = pending.response(reply);
@@ -587,7 +524,6 @@ impl Ledger {
                 timeline: None,
             });
         }
-        // A plan's approval row is recorded as it is allowed; a denial records its row.
         let timeline = if response["behavior"] == "allow" {
             (pending.request["kind"] == "plan")
                 .then(|| plan_row(&pending.request))
@@ -598,12 +534,10 @@ impl Ledger {
         Some(Answer { outcome, timeline })
     }
 
-    /// Ends an ask that is answered or no longer wanted. False when it already ended.
     pub(crate) fn withdraw(&mut self, id: &str) -> bool {
         self.take(id).is_some()
     }
 
-    /// Forgets every ask still pending, and returns their ids in arrival order.
     pub(crate) fn withdraw_all(&mut self) -> Vec<String> {
         self.pending.drain(..).map(|(id, _)| id).collect()
     }
@@ -612,8 +546,6 @@ impl Ledger {
         self.pending.is_empty()
     }
 
-    /// `recordDeniedPermissionTimeline`: a denied call's failed row, or a plan's row when its
-    /// approval was rejected.
     fn denied_row(&self, request: &Value, response: &Value, cwd: &str) -> Option<Value> {
         let message = response["message"].as_str().unwrap_or(DENIED_ROW);
         match request["kind"].as_str() {
@@ -624,7 +556,6 @@ impl Ledger {
     }
 }
 
-/// The SDK's result for an answer: `canUseTool`'s result, with the tool use it answers.
 pub(crate) fn sdk_result(mut result: Value, tool_use_id: Option<&Value>) -> Value {
     if let Some(id) = tool_use_id {
         result["toolUseID"] = id.clone();
@@ -632,8 +563,6 @@ pub(crate) fn sdk_result(mut result: Value, tool_use_id: Option<&Value>) -> Valu
     result
 }
 
-/// The call an ask belongs to: its tool use id, else the request's own id
-/// (`toolCallId ?? request.id` in rs-worker-permissions.ts).
 fn tool_call_id(request: &Value) -> Value {
     match request["metadata"]["toolUseId"].as_str() {
         Some(id) => json!(id),
@@ -641,8 +570,6 @@ fn tool_call_id(request: &Value) -> Value {
     }
 }
 
-/// A denied tool call's failed row (`mapClaudeFailedToolCall`, settled as the worker's
-/// `tool_call_update`).
 fn tool_row(request: &Value, message: &str, cwd: &str) -> Option<Value> {
     let name = request["name"].as_str()?;
     let input = if request["input"].is_null() {
@@ -663,8 +590,6 @@ fn tool_row(request: &Value, message: &str, cwd: &str) -> Option<Value> {
     }))
 }
 
-/// A plan's approval row: `plan_approval`, completed whether approved or rejected
-/// (`mapClaudeToolCall` settles a failed plan as completed).
 fn plan_row(request: &Value) -> Option<Value> {
     let plan = request["input"]["plan"].as_str()?;
     Some(json!({
@@ -678,8 +603,6 @@ fn plan_row(request: &Value) -> Option<Value> {
     }))
 }
 
-/// agent.ts `respondToPermission`: the SDK's result for the reply, and the mode a plan
-/// switches to, or the error that leaves the request pending.
 fn respond(request: &Value, response: &Value, plan_resume_mode: Option<&str>) -> Value {
     let input = request.get("input").filter(|v| !v.is_null());
     let updated = response.get("updatedInput").filter(|v| !v.is_null());
@@ -744,9 +667,6 @@ mod tests {
 
     use super::*;
 
-    /// The worker's recorded decisions, driven through the native path: each ask's CLI request
-    /// is rebuilt from the recorded SDK options and mapped back by `sdk_options`, and each
-    /// reply is answered by the ledger.
     #[test]
     fn native_path_replays_the_worker_fixture() {
         let cases = include_str!("../../../agents/tests/fixtures/claude-permissions.jsonl");
@@ -815,7 +735,6 @@ mod tests {
                         }
                     };
                     for (key, want) in expected.as_object().expect("expected") {
-                        // Claude Code keeps a session grant itself, so native tracks none.
                         if key == "retained" {
                             continue;
                         }
@@ -852,12 +771,10 @@ mod tests {
         ledger.get(id).expect("the ask is pending").request.clone()
     }
 
-    /// The SDK options the fixture records, as the SDK's `canUseTool` passes them.
     fn recorded_options(v: &Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap_or_default()
     }
 
-    /// The CLI's `can_use_tool` request that the recorded SDK options came from.
     fn cli_request(input: &Value, options: &Map<String, Value>) -> Value {
         let mut cli = json!({"tool_name": input["toolName"], "input": input["input"]});
         for (sdk, wire) in [

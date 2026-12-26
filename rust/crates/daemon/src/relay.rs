@@ -1,19 +1,3 @@
-//! The relay route to this host: `[relay]` in config.toml, the daemon's
-//! keypair, and `relay.status.get`, `relay.enabled.set`, `relay.enabled.request`,
-//! `relay.offer.create`.
-//! TS reference: `packages/server/src/server/relay-runtime.ts` (start, stop,
-//! the enabled flag) and `pairing-offer.ts` (the offer's defaults).
-//!
-//! One run of the daemon owns the relay slot. [`start_run`] runs as a run
-//! begins serving; [`finish_run`] waits for the relay's sockets to close after
-//! the run's `ctx.cancel`. `main.rs` only starts the next run (a candidate, or
-//! the standby after a failed trial) once `run_with` returned, so a draining
-//! daemon never holds the slot while its successor serves.
-//!
-//! A relay failure never stops the daemon: a bad `[relay]` section leaves the
-//! relay off, and a keypair or transport error is logged and reported by
-//! `relay.status.get`.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,23 +17,16 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// The `welcome` capability: this build can serve the relay route.
 pub const CAPABILITY: &str = "relay";
 
-/// The public relay's endpoint (TS `DEFAULT_RELAY_ENDPOINT`).
 pub const DEFAULT_ENDPOINT: &str = "relay.paseo.sh:443";
 
-/// Connections the relay may hand over before the server takes them.
 const BACKLOG: usize = 16;
 
-/// How long a run waits for the relay to close its sockets on the way out.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long an approved request waits for the relay before it reports back.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-/// `[relay]` in config.toml, as written. Absent keys take the TS defaults in
-/// [`Settings`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Section {
@@ -60,14 +37,11 @@ struct Section {
     public_use_tls: Option<bool>,
 }
 
-/// The relay's settings with the defaults applied.
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub enabled: bool,
-    /// Where this daemon dials the relay.
     pub endpoint: String,
     pub use_tls: bool,
-    /// What an offer tells the phone to dial.
     pub public_endpoint: String,
     pub public_use_tls: bool,
 }
@@ -87,10 +61,6 @@ impl Settings {
         }
     }
 
-    /// `[relay]` as config.toml says it now. Read from disk, not from a
-    /// running daemon's copy, so a value saved before an upgrade's candidate
-    /// starts is the one it serves with. A section that does not parse leaves
-    /// the relay off; the daemon still starts.
     pub fn load(home: &Path) -> Self {
         match Config::load(home).and_then(|c| c.section::<Section>("relay")) {
             Ok(s) => Self::resolve(s),
@@ -102,10 +72,8 @@ impl Settings {
     }
 }
 
-/// The relay route of one run of the daemon.
 pub struct Relay {
     home: PathBuf,
-    /// The host id, the relay's `serverId`.
     host_id: String,
     settings: Settings,
     state: Mutex<State>,
@@ -113,11 +81,8 @@ pub struct Relay {
 
 #[derive(Default)]
 struct State {
-    /// The desired state: set at start from config.toml, then by `relay.enabled.set`.
     enabled: bool,
-    /// The latest run. Cancelled when the relay is disabled or the run ends.
     run: Option<Run>,
-    /// Why no run exists while enabled (the keypair could not load).
     error: Option<String>,
 }
 
@@ -141,8 +106,6 @@ impl Relay {
         }
     }
 
-    /// Start the route if it is enabled. Never fails: problems are logged and
-    /// reported by [`Relay::status`].
     fn start(&self, ctx: &Ctx) {
         let mut st = lock(&self.state);
         if st.enabled {
@@ -150,8 +113,6 @@ impl Relay {
         }
     }
 
-    /// Turn the route on or off now. Off cancels the run; its sockets close
-    /// and it ends on its own. Nothing is persisted here.
     fn set_enabled(&self, ctx: &Ctx, enabled: bool) {
         let mut st = lock(&self.state);
         st.enabled = enabled;
@@ -165,8 +126,6 @@ impl Relay {
         }
     }
 
-    /// Start a run unless one is live. The run is a child of `ctx.cancel`,
-    /// so the daemon's shutdown stops it too.
     fn spawn(&self, ctx: &Ctx, st: &mut State) {
         if st.run.as_ref().is_some_and(|r| !r.cancel.is_cancelled()) {
             return;
@@ -207,8 +166,6 @@ impl Relay {
                 }
             };
             tokio::join!(transport, forward);
-            // Nothing feeds `serve` any more; the connections it took have
-            // seen their relay sockets close.
             serve.abort();
         });
         st.run = Some(Run {
@@ -218,8 +175,6 @@ impl Relay {
         });
     }
 
-    /// Wait for this run's relay to end, cancelling it first. Bounded: a
-    /// relay that does not close in time is left behind with a warning.
     async fn join(&self) {
         let run = lock(&self.state).run.take();
         if let Some(run) = run {
@@ -230,7 +185,6 @@ impl Relay {
         }
     }
 
-    /// Wait, up to [`CONNECT_WAIT`], for a started run to connect.
     async fn settle(&self) {
         let status = lock(&self.state).run.as_ref().map(|r| r.status.clone());
         if let Some(mut status) = status {
@@ -248,7 +202,6 @@ impl Relay {
         let (state, error) = if !st.enabled {
             ("disconnected".to_string(), None)
         } else if let Some(run) = &st.run {
-            // Status serializes as `{"state": ..., "error"?: ...}`.
             let v = serde_json::to_value(&*run.status.borrow()).unwrap_or(Value::Null);
             (
                 v["state"].as_str().unwrap_or("connecting").to_string(),
@@ -266,14 +219,12 @@ impl Relay {
     }
 }
 
-/// Start this run's relay if it is enabled. Called as a run begins serving.
 pub fn start_run(ctx: &Ctx) {
     if let Some(relay) = ctx.services.get::<Relay>() {
         relay.start(ctx);
     }
 }
 
-/// Wait for this run's relay to close. Called after the run's shutdown.
 pub async fn finish_run(ctx: &Ctx) {
     if let Some(relay) = ctx.services.get::<Relay>() {
         relay.join().await;
@@ -322,8 +273,6 @@ pub struct RelayRequestResult {
     pub relay: StatusResult,
 }
 
-/// Register the relay methods and put the [`Relay`] service. Reads `[relay]`
-/// from disk now: this is the registry of the run that is about to start.
 pub fn init(ctx: &Ctx, reg: &mut Registry) {
     let settings = Settings::load(&ctx.config.home);
     let relay = Relay::new(ctx.config.home.clone(), ctx.host_id.clone(), settings);
@@ -385,10 +334,6 @@ fn set_enabled(ctx: &Ctx, enabled: bool) -> ApiResult<StatusResult> {
     Ok(relay.status())
 }
 
-/// An agent may ask for the relay but not switch it: a person who may manage
-/// tunnels approves each time, in the agent's own chat (see
-/// [`paseo_core::grants::HOST_APPROVAL`]). There is no such tool for turning
-/// it off.
 async fn request_enabled(ctx: &Ctx, caller: &Caller) -> ApiResult<RelayRequestResult> {
     let relay = service(ctx)?;
     let agent = match caller {
@@ -443,10 +388,6 @@ async fn request_enabled(ctx: &Ctx, caller: &Caller) -> ApiResult<RelayRequestRe
     })
 }
 
-/// The offer carries an invitation for the caller's own account, minted
-/// through `access.invitation.create` as the caller, so that method's checks
-/// (access.manage, expiry bounds) apply unchanged. An agent never reaches
-/// here: the method is client-only.
 async fn offer(ctx: &Ctx, caller: &Caller, expires_in_ms: Option<i64>) -> ApiResult<OfferResult> {
     let relay = service(ctx)?;
     if !relay.enabled() {
@@ -513,9 +454,6 @@ mod tests {
 
     const RELAY_TOML: &str = "[relay]\nendpoint = \"127.0.0.1:9\"\nuse_tls = false\n";
 
-    /// A host over a temp home with `toml` as its config.toml, the access
-    /// methods and this relay registered. The relay dials a closed port, so a
-    /// started run only retries.
     async fn host(toml: &str) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("config.toml"), toml)?;
@@ -541,7 +479,6 @@ mod tests {
             .await
     }
 
-    /// Whether this ctx's relay has a run that has not been cancelled.
     fn running(ctx: &Ctx) -> bool {
         let relay = ctx.services.get::<Relay>().expect("relay service");
         let st = lock(&relay.state);
@@ -571,7 +508,6 @@ mod tests {
         assert_eq!(on["enabled"], true);
         assert!(running(&ctx), "enabling starts the route in this run");
         assert!(saved_enabled(&dir)?, "enabled is written to config.toml");
-        // The rest of [relay] stays as it was.
         let text = std::fs::read_to_string(dir.path().join("config.toml"))?;
         assert!(text.contains("127.0.0.1:9"), "{text}");
 
@@ -627,8 +563,6 @@ mod tests {
 
     type Ws = tokio_tungstenite::WebSocketStream<DuplexStream>;
 
-    /// Redeem `invite` over a relay stream, choosing `token`: the welcome, or
-    /// the reason the daemon refused it (its close frame).
     async fn redeem(
         handoff: &mpsc::Sender<(BoxedStream, String)>,
         invite: &str,
@@ -753,16 +687,13 @@ mod tests {
             status.err().map(|e| e.code).as_deref(),
             Some(code::FORBIDDEN)
         );
-        // Nothing changed: still off, nothing running, nothing persisted.
         assert!(!running(&ctx));
         assert!(!saved_enabled(&dir)?);
-        // A reader may read the status.
         let read = call(&ctx, &reader, "relay.status.get", json!({})).await?;
         assert_eq!(read["enabled"], false);
         Ok(())
     }
 
-    /// A host connected to the real relay.
     async fn live_host() -> anyhow::Result<(tempfile::TempDir, Ctx)> {
         let (dir, ctx) = host("").await?;
         call(
@@ -785,8 +716,6 @@ mod tests {
         Ok((dir, ctx))
     }
 
-    /// The daemon half of `packages/app/src/rust-host/relay/live-daemon.test.ts`: serves until the
-    /// app test deletes the offer file named by `PASEO_RELAY_OFFER_FILE`.
     #[tokio::test]
     #[ignore = "dials relay.paseo.sh and waits for the app test"]
     async fn live_relay_serves_the_app() -> anyhow::Result<()> {
@@ -794,7 +723,6 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var("PASEO_RELAY_OFFER_FILE")?);
         let (_dir, ctx) = live_host().await?;
         let offer = call(&ctx, &owner(), "relay.offer.create", json!({})).await?;
-        // The offer holds a login. Renamed into place, so the app test never reads half of it.
         let partial = path.with_extension("partial");
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -817,9 +745,6 @@ mod tests {
         Ok(served?)
     }
 
-    /// The whole route through a real relay: offer, encrypted pipe, invitation, calls, and
-    /// reconnecting with the token alone. Needs the internet, so it runs by hand:
-    /// `cargo test -p paseo-daemon --lib relay::tests::live -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "dials relay.paseo.sh"]
     async fn live_relay_carries_a_session() -> anyhow::Result<()> {

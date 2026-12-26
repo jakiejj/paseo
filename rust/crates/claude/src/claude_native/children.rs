@@ -1,16 +1,3 @@
-//! Subagents: the children a Claude session has, their status, and whether a
-//! finished task reports to the parent or to the subagent that started it.
-//! Port of `subagents/live-source.ts`, `subagents/observation.ts`,
-//! `subagents/task-status.ts`, `sidechain-tracker.ts` and `subagent-handback.ts`,
-//! and of the rows `rs-worker-events.ts` keeps. Pure: no `crate::` imports.
-//!
-//! [`project`] reads a CLI message, [`State`] decides, and [`Children`] keeps
-//! what the inventory lists. The TypeScript worker's comparison replays its
-//! recorded inputs through the same [`State`].
-//!
-//! A child's messages are not sent anywhere: its panel reads the transcript
-//! Claude Code writes (`crate::subagents`).
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -182,7 +169,6 @@ const SUBAGENT_TASK: &str = "local_agent";
 const WORKFLOW_TASK: &str = "local_workflow";
 const HANDBACK_TOOL: &str = "SubagentHandback";
 
-/// task-status.ts: paused and pending read as running; killed is a cancellation.
 pub(crate) fn task_status(raw: Option<&str>) -> Option<&'static str> {
     Some(match raw? {
         "pending" | "running" | "paused" => RUNNING,
@@ -193,10 +179,8 @@ pub(crate) fn task_status(raw: Option<&str>) -> Option<&'static str> {
     })
 }
 
-/// The sidechain tracker's view of one child's frames.
 #[derive(Default, Clone)]
 struct Side {
-    /// Tool calls awaiting results: name, and whether the call carried input.
     running: HashMap<String, (String, bool)>,
     completed: HashSet<String>,
 }
@@ -213,7 +197,6 @@ pub(crate) struct State {
     restored: HashMap<String, String>,
     saw_started: bool,
     saw_any: bool,
-    /// The main thread's tool inputs' `name`, by tool id, until the call's result.
     names: HashMap<String, String>,
     sides: HashMap<String, Side>,
 }
@@ -241,7 +224,6 @@ impl State {
                         } => {
                             self.names.insert(id, named);
                         }
-                        // Claude answered the call: the child streams no more frames for it.
                         Block::Result {
                             kind,
                             call_id: Some(id),
@@ -259,7 +241,6 @@ impl State {
                 self.settle_running(|s, id| !s.backgrounded.contains(id), "canceled")
             }
             Input::FailRunning => self.settle_running(|_, _| true, "failed"),
-            // The task protocol's session ends; the tracker and tool inputs are cleared apart.
             Input::Reset => {
                 let sides = std::mem::take(&mut self.sides);
                 let names = std::mem::take(&mut self.names);
@@ -276,7 +257,6 @@ impl State {
                 vec![]
             }
             Input::FinishAll => {
-                // Without the task protocol the tracker owns children and forgets them here.
                 if !self.saw_started {
                     self.sides.clear();
                 }
@@ -411,7 +391,6 @@ impl State {
                 tool_id,
                 status,
             } => {
-                // A task a subagent started reports to that subagent, not the parent.
                 let owner = self
                     .owner_by_task
                     .get(&task_id)
@@ -422,7 +401,6 @@ impl State {
                 out
             }
         };
-        // A finished child streams no more frames.
         for d in &out {
             if let Decision::Status { id, status } = d
                 && status != RUNNING
@@ -473,15 +451,12 @@ impl State {
         }]
     }
 
-    /// A frame from inside a subagent: the entries it adds to that child's history.
     fn sidechain(&mut self, kind: &str, parent: String, blocks: &[Block]) -> Vec<Decision> {
         let canonical = self
             .canonical
             .get(&parent)
             .filter(|id| self.declared.contains(*id))
             .cloned();
-        // Once Claude announces its tasks, a frame for an undeclared one is work the
-        // declaration filter refused.
         if self.saw_any && canonical.is_none() {
             return vec![];
         }
@@ -513,7 +488,6 @@ impl State {
                         handback: Some(handback),
                         ..
                     } => {
-                        // The handback's result is an acknowledgement, never a tool card.
                         side.completed.extend(id.clone());
                         if let Some(report) = &handback.report {
                             items.push(Entry::AssistantMessage {
@@ -609,7 +583,6 @@ impl State {
             .collect()
     }
 
-    /// Port of `resolveSubagentId` (live-source.ts).
     fn resolve(&self, tool: &str) -> Option<&String> {
         self.canonical
             .get(tool)
@@ -619,8 +592,6 @@ impl State {
 
 const TOOL_BLOCKS: [&str; 3] = ["tool_use", "mcp_tool_use", "server_tool_use"];
 
-/// Port of `readClaudeParentToolUseId` (agent.ts). A long main-thread call's
-/// liveness tick names that call as its parent and is no sidechain frame.
 pub(crate) fn sidechain_parent(msg: &Value) -> Option<&str> {
     if msg["type"] == "tool_progress" && msg["heartbeat"] == true {
         return None;
@@ -628,13 +599,10 @@ pub(crate) fn sidechain_parent(msg: &Value) -> Option<&str> {
     msg["parent_tool_use_id"].as_str().filter(|p| !p.is_empty())
 }
 
-/// The session skips the replayed echo of a prompt it sent.
 fn is_replayed_prompt(msg: &Value) -> bool {
     msg["type"] == "user" && truthy(&msg["isReplay"]) && msg["origin"]["kind"] != "plugin"
 }
 
-/// Port of `ClaudeSubagentRecorder.project` (rs-subagents.ts): what a CLI
-/// message says about subagents, with its real text instead of labels.
 pub(crate) fn project(msg: &Value) -> Option<Input> {
     let kind = msg["type"].as_str()?;
     if is_replayed_prompt(msg) {
@@ -658,7 +626,6 @@ pub(crate) fn project(msg: &Value) -> Option<Input> {
     })
 }
 
-/// Port of `ClaudeSubagentRecorder.system` (rs-subagents.ts).
 fn task_message(msg: &Value) -> Option<TaskMessage> {
     let task_id = msg["task_id"].as_str().unwrap_or_default().to_string();
     let string = |v: &Value| v.as_str().map(String::from);
@@ -687,7 +654,6 @@ fn task_message(msg: &Value) -> Option<TaskMessage> {
     })
 }
 
-/// Port of `ClaudeSubagentRecorder.blocks` (rs-subagents.ts).
 fn project_blocks(kind: &str, msg: &Value, sidechain: bool) -> Vec<Block> {
     match kind {
         "stream_event" if sidechain => return stream_start(&msg["event"]).into_iter().collect(),
@@ -718,7 +684,6 @@ fn content(msg: &Value) -> impl Iterator<Item = &Value> {
     msg["message"]["content"].as_array().into_iter().flatten()
 }
 
-/// Port of `streamStart` (rs-subagents.ts).
 fn stream_start(event: &Value) -> Option<Block> {
     let block = &event["content_block"];
     if event["type"] != "content_block_start"
@@ -729,7 +694,6 @@ fn stream_start(event: &Value) -> Option<Block> {
     Some(Block::Start {
         id: trimmed(&block["id"]),
         name: block["name"].as_str()?.into(),
-        // A streamed call starts with `{}` until its input arrives.
         input: match &block["input"] {
             Value::Object(o) => !o.is_empty(),
             Value::Array(a) => !a.is_empty(),
@@ -739,8 +703,6 @@ fn stream_start(event: &Value) -> Option<Block> {
     })
 }
 
-/// Port of `result` (rs-subagents.ts). The main thread reads only Claude's
-/// own result blocks, to end a child's frames.
 fn project_result(block: &Value, kind: &str, sidechain: bool) -> Option<Block> {
     let call_id = if sidechain {
         trimmed(&block["tool_use_id"])
@@ -760,12 +722,10 @@ fn project_result(block: &Value, kind: &str, sidechain: bool) -> Option<Block> {
     })
 }
 
-/// Port of `ClaudeSubagentRecorder.content` (rs-subagents.ts).
 fn project_content(block: &Value, kind: &str, sidechain: bool) -> Option<Block> {
     if TOOL_BLOCKS.contains(&kind)
         && let Some(name) = block["name"].as_str()
     {
-        // The main thread's tool input names the subagent it launches.
         if !sidechain {
             return Some(Block::Tool {
                 kind: kind.into(),
@@ -796,8 +756,6 @@ fn project_content(block: &Value, kind: &str, sidechain: bool) -> Option<Block> 
     }
 }
 
-/// Port of `readClaudeSubagentHandback` (subagent-handback.ts): a subagent in
-/// auto mode reports through a tool call instead of its final text.
 fn read_handback(block: &Value) -> Option<Handback> {
     if block["type"] != "tool_use"
         || block["name"] != HANDBACK_TOOL
@@ -811,7 +769,6 @@ fn read_handback(block: &Value) -> Option<Handback> {
     })
 }
 
-/// A subagent the session's inventory lists.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Child {
     pub id: String,
@@ -825,11 +782,9 @@ pub struct Child {
     pub updated_at: i64,
 }
 
-/// A `ProviderSubagentInputEvent` upsert: an omitted field keeps its value.
 #[derive(Default)]
 struct Upsert {
     title: Option<String>,
-    /// `Some(None)` clears it.
     description: Option<Option<String>>,
     subtitle: Option<String>,
     parent_subagent_id: Option<String>,
@@ -839,18 +794,15 @@ struct Upsert {
 
 struct Row {
     child: Child,
-    /// Read from the transcript, and nothing live said about it yet.
     historical: bool,
 }
 
-/// A main-thread tool call (`ToolUseCacheEntry`).
 #[derive(Clone)]
 struct Call {
     name: String,
     input: Value,
 }
 
-/// `settledSubagentToolCalls` (agent.ts): a call Claude answered whose child still runs.
 struct Settled {
     call_id: String,
     name: String,
@@ -859,7 +811,6 @@ struct Settled {
     content: Value,
 }
 
-/// `SubAgentActivityState` (sidechain-tracker.ts): what the launching call named the child.
 #[derive(Default)]
 struct Named {
     name: Option<String>,
@@ -868,7 +819,6 @@ struct Named {
 }
 
 impl Named {
-    /// `state.name ?? state.subAgentType ?? "Claude subagent"`
     fn upsert(&self, id: &str, status: &'static str) -> Upsert {
         Upsert {
             title: Some(
@@ -885,19 +835,15 @@ impl Named {
     }
 }
 
-/// The parent's tool card for the call that launched a child
-/// (`buildClaudeSubagentCardDetail` in agent.ts).
 pub(crate) struct Card {
     pub(crate) id: String,
     name: String,
     agent_type: Option<String>,
     description: Option<String>,
-    /// The call's answer: whether it failed, and what it said.
     settled: Option<(bool, Value)>,
 }
 
 impl Card {
-    /// Port of `ClaudeWorkerEvents.timeline` (rs-worker-events.ts) for this card.
     pub(crate) fn update(self, open: bool) -> Value {
         let mut input = serde_json::Map::new();
         for (key, value) in [
@@ -932,28 +878,20 @@ impl Card {
     }
 }
 
-/// The children a session's inventory lists: `ClaudeTaskProtocolSource`,
-/// `ClaudeSidechainTracker` and `ClaudeWorkerEvents.applyChild` together.
 #[derive(Default)]
 pub(crate) struct Children {
     state: State,
     rows: Vec<Row>,
-    /// `presentationById` and `lastSubtitleById` (live-source.ts).
     facts: HashMap<String, Facts>,
     subtitles: HashMap<String, String>,
-    /// What a restored child already showed, by task id, until Claude resumes it.
     restored: HashMap<String, (String, Facts)>,
-    /// `idsWithExistingParentToolCard` (live-source.ts).
     has_card: HashSet<String>,
     calls: HashMap<String, Call>,
     settled: HashMap<String, Settled>,
-    /// Per active sidechain of `state`.
     named: HashMap<String, Named>,
 }
 
 impl Children {
-    /// Port of `ClaudeTaskProtocolSource.restore`, and of the replayed events'
-    /// rows: list what the transcript of a reopened session holds.
     pub(crate) fn restore(&mut self, replay: Replay) {
         for t in replay.tasks {
             self.state.apply(Input::Restore {
@@ -969,7 +907,6 @@ impl Children {
         for child in replay.children {
             match self.rows.iter_mut().find(|row| row.child.id == child.id) {
                 Some(row) if row.historical => row.child = child,
-                // A live child is not replaced by its history.
                 Some(_) => {}
                 None => self.rows.push(Row {
                     child,
@@ -979,8 +916,6 @@ impl Children {
         }
     }
 
-    /// The inventory's rows. A child the transcript left running ended with
-    /// its process, so it is not listed until Claude says something about it.
     pub(crate) fn listed(&self) -> Vec<&Child> {
         self.rows
             .iter()
@@ -989,13 +924,10 @@ impl Children {
             .collect()
     }
 
-    /// A listed child runs, so the session is not idle and Claude must stay.
     pub(crate) fn running(&self) -> bool {
         self.listed().iter().any(|c| c.status == RUNNING)
     }
 
-    /// One CLI message, in stream order. Returns the session updates for the
-    /// cards of the calls that launched children.
     pub(crate) fn observe(&mut self, msg: &Value, now: i64) -> Vec<Card> {
         let input = project(msg);
         if let Some(parent) = sidechain_parent(msg) {
@@ -1005,7 +937,6 @@ impl Children {
         if is_replayed_prompt(msg) {
             return vec![];
         }
-        // `task_progress` and `task_notification` carry the child's usage.
         self.observe_usage(msg, now);
         let cards = input.map_or_else(Vec::new, |i| self.observe_main(i, msg, now));
         self.observe_calls(msg, now);
@@ -1013,11 +944,9 @@ impl Children {
         cards
     }
 
-    /// Port of the main-thread half of `translateMessageToEvents` (agent.ts).
     fn observe_main(&mut self, input: Input, msg: &Value, now: i64) -> Vec<Card> {
         let mut cards = vec![];
         let decisions = self.state.apply(input);
-        // Port of `adoptRestored` (live-source.ts).
         if msg["subtype"] == "task_started"
             && let Some(task) = msg["task_id"].as_str()
             && !self.state.restored.contains_key(task)
@@ -1041,7 +970,6 @@ impl Children {
                     if workflow || parent_subagent_id.is_some() {
                         self.has_card.insert(id.clone());
                     }
-                    // The launching call may already be answered, which `State` forgets.
                     let title = if workflow {
                         title
                     } else {
@@ -1080,7 +1008,6 @@ impl Children {
                 }
                 Decision::Status { id, status } => {
                     let status = task_status_name(&status);
-                    // Port of `releaseFinishedSubagentToolCalls` (agent.ts).
                     if status != RUNNING {
                         self.settled.remove(&id);
                     }
@@ -1099,8 +1026,6 @@ impl Children {
         cards
     }
 
-    /// The main thread's tool calls and their answers (`toolUseCache`,
-    /// `rememberSettledSubagentToolCall`, `appendSidechainResultEvents` in agent.ts).
     fn observe_calls(&mut self, msg: &Value, now: i64) {
         for block in content(msg) {
             let kind = block["type"].as_str().unwrap_or_default();
@@ -1133,7 +1058,6 @@ impl Children {
                         },
                     );
                 }
-                // Port of `ClaudeSidechainTracker.finish`.
                 if let Some(named) = self.named.remove(id)
                     && !self.state.saw_started
                 {
@@ -1144,8 +1068,6 @@ impl Children {
         }
     }
 
-    /// Port of `translateSidechainFrameToEvents` (agent.ts) and
-    /// `ClaudeSidechainTracker.handleMessage`.
     fn observe_sidechain(
         &mut self,
         input: Input,
@@ -1158,7 +1080,6 @@ impl Children {
             return vec![];
         }
         let id = canonical.unwrap_or_else(|| parent.into());
-        // Port of `observeSidechainFrame` (live-source.ts).
         if msg["type"] == "assistant"
             && self.state.declared.contains(&id)
             && let Some(model) = msg["message"]["model"]
@@ -1170,8 +1091,6 @@ impl Children {
         let first = !self.state.sides.contains_key(&id);
         let named = self.name_from_call(&id);
         let items = self.state.apply(input);
-        // The card is a launch marker: it changes when the child is first seen
-        // or the launching call names it differently.
         let card_updated = named || first;
         if !card_updated && items.is_empty() {
             return vec![];
@@ -1198,7 +1117,6 @@ impl Children {
         vec![]
     }
 
-    /// `getToolInput` (agent.ts).
     fn tool_input(&self, id: &str) -> &Value {
         match self.calls.get(id) {
             Some(call) if call.input.is_object() => &call.input,
@@ -1206,7 +1124,6 @@ impl Children {
         }
     }
 
-    /// Port of `updateSubAgentContextFromTaskInput` (sidechain-tracker.ts).
     fn name_from_call(&mut self, id: &str) -> bool {
         let input = self.tool_input(id);
         let next = [
@@ -1232,7 +1149,6 @@ impl Children {
         changed
     }
 
-    /// Port of `observeUsage` (live-source.ts).
     fn observe_usage(&mut self, msg: &Value, now: i64) {
         if msg["type"] != "system"
             || !matches!(
@@ -1251,9 +1167,6 @@ impl Children {
         }
     }
 
-    /// Port of `observeHook` (live-source.ts): a hook that fires inside a
-    /// subagent names the effort its turn runs at, after any downgrade for its
-    /// model. Nothing on the stream carries it.
     pub(crate) fn observe_hook(&mut self, input: &Value, now: i64) {
         if let Some(task) = trimmed(&input["agent_id"])
             && let Some(effort) = trimmed(&input["effort"]["level"])
@@ -1263,7 +1176,6 @@ impl Children {
         }
     }
 
-    /// Port of `updatePresentation` (live-source.ts).
     fn update_facts(&mut self, id: &str, now: i64, set: impl FnOnce(&mut Facts)) {
         let facts = self.facts.entry(id.into()).or_default();
         set(facts);
@@ -1284,7 +1196,6 @@ impl Children {
         );
     }
 
-    /// Port of `ClaudeWorkerEvents.applyChild` (rs-worker-events.ts).
     fn upsert(&mut self, id: &str, event: Upsert, now: i64) {
         let at = self
             .rows
@@ -1321,8 +1232,6 @@ impl Children {
         child.updated_at = now;
     }
 
-    /// Port of `flushPendingToolCalls` (agent.ts): the turn was cancelled or
-    /// failed, and its foreground children with it.
     pub(crate) fn cancel_foreground(&mut self, now: i64) {
         self.calls.clear();
         self.named.clear();
@@ -1330,7 +1239,6 @@ impl Children {
         self.settle(Input::CancelForeground, now);
     }
 
-    /// The Claude process ended, and every child with it (`failRunningTasks`).
     pub(crate) fn fail_running(&mut self, now: i64) {
         self.settle(Input::FailRunning, now);
     }
@@ -1350,8 +1258,6 @@ impl Children {
         }
     }
 
-    /// Port of `ClaudeSidechainTracker.finishAll`: a turn's result ends the
-    /// children of a Claude Code that announces no tasks.
     pub(crate) fn finish_all(&mut self, status: &'static str, now: i64) {
         if !self.state.saw_started {
             let mut named: Vec<_> = self.named.drain().collect();
@@ -1363,9 +1269,6 @@ impl Children {
         self.state.apply(Input::FinishAll);
     }
 
-    /// A finished task that has no row in the main conversation: it is a
-    /// child, or a child started it (`appendTaskNotificationEvents` and
-    /// `appendUserTaskNotificationEvent` in agent.ts).
     pub(crate) fn owns_task(&self, task: Option<&str>, tool: Option<&str>) -> bool {
         let declared = task
             .and_then(|t| self.state.by_task.get(t))
@@ -1375,15 +1278,12 @@ impl Children {
             || tool.is_some_and(|t| self.state.owner_by_tool.contains_key(t))
     }
 
-    /// Port of `resolveTaskOwner` (live-source.ts): a child started the task, so it reports to
-    /// that child and its end starts no turn of the main conversation.
     pub(crate) fn owner(&self, task: Option<&str>, tool: Option<&str>) -> bool {
         task.is_some_and(|t| self.state.owner_by_task.contains_key(t))
             || tool.is_some_and(|t| self.state.owner_by_tool.contains_key(t))
     }
 }
 
-/// Port of `normalizeSubAgentText` (sidechain-tracker.ts).
 fn normalize_text(value: &Value) -> Option<String> {
     let text = trimmed(value)?;
     let mut out = String::with_capacity(text.len());
@@ -1405,10 +1305,8 @@ fn normalize_text(value: &Value) -> Option<String> {
     Some(out)
 }
 
-/// `MAX_SUB_AGENT_SUMMARY_CHARS` (sidechain-tracker.ts).
 const MAX_SUMMARY: usize = 160;
 
-/// A decision's status, which is one of the four [`State`] writes.
 fn task_status_name(status: &str) -> &'static str {
     match status {
         "completed" => "completed",
@@ -1478,7 +1376,6 @@ mod tests {
         rows.map(|c| (c.id.as_str(), c.status)).collect()
     }
 
-    /// The CLI message a recorded projection came from, with its labels as text.
     fn message(input: &Value) -> Value {
         let mut msg = json!({"type": input["kind"], "parent_tool_use_id": input["parent"]});
         if let Some(s) = input["system"].as_object() {
@@ -1536,7 +1433,6 @@ mod tests {
         msg
     }
 
-    /// Native reads CLI messages into the decisions the TypeScript worker recorded.
     #[test]
     fn claude_provider_parity_native_subagents() {
         let cases = include_str!("../../../agents/tests/fixtures/claude-subagent-decisions.jsonl");
@@ -1579,7 +1475,6 @@ mod tests {
         assert_eq!(row.title.as_deref(), Some("Scout"));
         assert_eq!(row.description.as_deref(), Some("look around"));
         assert_eq!(row.tool_call_id.as_deref(), Some("c1"));
-        // The title alone is no subtitle.
         assert_eq!(row.subtitle, None);
         children.observe(&frame(json!("c1"), json!([])), 5);
         children.observe_hook(&json!({"agent_id": "t1", "effort": {"level": "xhigh"}}), 6);
@@ -1613,7 +1508,6 @@ mod tests {
                 "c4",
                 json!({"task_type": "local_workflow", "subagent_type": null}),
             ),
-            // A frame of a task that was filtered out makes no child of it.
             frame(json!("c1"), json!([{"type": "text", "text": "hi"}])),
             notified("sh", "c1", "completed"),
         ]);
@@ -1660,7 +1554,6 @@ mod tests {
             statuses(&children),
             [("c1", "canceled"), ("c2", "running"), ("c3", "running")]
         );
-        // A late notification corrects the guess.
         children.observe(&notified("fg", "c1", "completed"), 10);
         children.fail_running(11);
         assert_eq!(
@@ -1732,18 +1625,15 @@ mod tests {
             card["rawInput"],
             json!({"subagent_type": "Explore", "description": "look around"})
         );
-        // A background child is answered at launch and streams afterwards: its card stays settled.
         children.observe(&result("c1"), 3);
         let text = json!([{"type": "text", "text": "hi"}]);
         let mut cards = children.observe(&frame(json!("c1"), text.clone()), 4);
         assert_eq!(cards.remove(0).update(false)["status"], "completed");
         assert!(children.observe(&frame(json!("c1"), text), 5).is_empty());
-        // A workflow's call has a card of its own.
         let workflow = started("t2", "c2", json!({"task_type": "local_workflow"}));
         assert!(children.observe(&workflow, 6).is_empty());
     }
 
-    /// sidechain-tracker.test.ts: Claude Code before the task protocol.
     #[test]
     fn frames_declare_children_when_claude_announces_no_tasks() {
         let text = json!([{"type": "text", "text": "hi"}]);

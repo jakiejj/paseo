@@ -1,17 +1,9 @@
-//! jj templates and the parsers for their output.
-//!
-//! Every template prints one JSON object per line (`json()` escapes
-//! newlines, so a line is always one record). Output is never parsed from
-//! jj's human formats. `json()` takes no template list, so lists are built
-//! with `.map()` inside a `json({...})` map.
-
 use paseo_protocol::ApiError;
 use serde::Deserialize;
 
 use crate::model::{Author, Bookmark, BookmarkRemote, Change, DiffStats, FileStatus, Operation};
 use crate::runner::ApiResult;
 
-/// The commit fields every [`Change`] needs, as `"key" => value` entries.
 const CHANGE_FIELDS: &str = r#""change_id" => self.change_id(),
 "short_change_id" => self.change_id().shortest().prefix(),
 "commit_id" => self.commit_id(),
@@ -27,15 +19,12 @@ const CHANGE_FIELDS: &str = r#""change_id" => self.change_id(),
 "working_copies" => self.working_copies().map(|w| w.name()),
 "current_working_copy" => self.current_working_copy()"#;
 
-/// Per-change diff stats. Each change is diffed against its parents, so
-/// this costs a tree diff per row; ask for it only where it is shown.
 const STATS_FIELD: &str = r#""stats" => {
   "files" => self.diff().files().len(),
   "additions" => self.diff().stat().total_added(),
   "deletions" => self.diff().stat().total_removed()
 }"#;
 
-/// `jj log -T` for [`Change`]s; `stats` adds [`DiffStats`].
 pub fn change(stats: bool) -> String {
     if stats {
         format!("json({{{CHANGE_FIELDS},\n{STATS_FIELD}}}) ++ \"\\n\"")
@@ -44,7 +33,6 @@ pub fn change(stats: bool) -> String {
     }
 }
 
-/// `jj bookmark list --all-remotes -T`: one line per local or remote ref.
 pub const BOOKMARK: &str = r#"json({
 "name" => self.name(),
 "remote" => self.remote(),
@@ -56,11 +44,8 @@ pub const BOOKMARK: &str = r#"json({
 "commit_ids" => self.added_targets().filter(|c| c).map(|c| c.commit_id())
 }) ++ "\n""#;
 
-/// `jj op log -T`.
 pub const OPERATION: &str = r#"json(self) ++ "\n""#;
 
-/// `jj diff -T`: one line per changed file, in the order `jj diff --git`
-/// prints them.
 pub const DIFF_ENTRY: &str = r#"json({
 "path" => self.path(),
 "source" => self.source().path(),
@@ -108,10 +93,6 @@ struct RawChange {
     stats: Option<DiffStats>,
 }
 
-/// Parse [`change`] output. `current_workspace` is the jj workspace name of
-/// the `-R` workspace: jj lists working copies only in repos with more than
-/// one workspace, so in a single-workspace repo the current one is added
-/// here.
 pub fn parse_changes(out: &str, current_workspace: &str) -> ApiResult<Vec<Change>> {
     lines(out)
         .map(|line| {
@@ -157,12 +138,8 @@ struct RawRef {
     commit_ids: Vec<String>,
 }
 
-/// The remote jj keeps for the colocated git repo's own refs. It mirrors
-/// local bookmarks and is not a real remote.
 const GIT_PSEUDO_REMOTE: &str = "git";
 
-/// Parse [`BOOKMARK`] output into one [`Bookmark`] per name, in first-seen
-/// order (jj sorts by name, local before remotes).
 pub fn parse_bookmarks(out: &str) -> ApiResult<Vec<Bookmark>> {
     let mut res: Vec<Bookmark> = vec![];
     for line in lines(out) {
@@ -231,10 +208,8 @@ struct RawOperation {
     attributes: Option<serde_json::Value>,
 }
 
-/// The length of the operation id prefix jj prints (`id.short()`).
 const SHORT_OP_ID: usize = 12;
 
-/// Parse [`OPERATION`] output.
 pub fn parse_operations(out: &str) -> ApiResult<Vec<Operation>> {
     lines(out)
         .map(|line| {
@@ -266,8 +241,6 @@ fn bad_time(s: &str) -> ApiError {
     ApiError::internal(format!("unexpected jj timestamp {s:?}"))
 }
 
-/// Milliseconds since the Unix epoch for the RFC 3339 times jj's `json()`
-/// prints (`2026-12-04T16:43:45-08:00`, optionally with a fraction or `Z`).
 pub fn epoch_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -299,7 +272,6 @@ pub fn epoch_ms(s: &str) -> Option<i64> {
         if frac.is_empty() {
             return None;
         }
-        // Milliseconds: the first three digits, padded.
         let three: String = frac.chars().chain("000".chars()).take(3).collect();
         ms = three.parse::<i64>().ok()?;
     }
@@ -314,7 +286,6 @@ pub fn epoch_ms(s: &str) -> Option<i64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return None;
     }
-    // Days from 1970-01-01 to y-mo-d (proleptic Gregorian; Howard Hinnant's days_from_civil).
     let y = if mo <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -326,15 +297,12 @@ pub fn epoch_ms(s: &str) -> Option<i64> {
     Some(secs * 1000 + ms)
 }
 
-/// One line of [`DIFF_ENTRY`] output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffEntry {
     pub path: String,
     pub old_path: Option<String>,
     pub status: FileStatus,
     pub conflicted: bool,
-    /// `file`, `symlink`, `tree`, `git-submodule` or `conflict`; `""` for a
-    /// deleted file.
     pub file_type: String,
 }
 
@@ -348,7 +316,6 @@ struct RawDiffEntry {
     file_type: String,
 }
 
-/// Parse [`DIFF_ENTRY`] output.
 pub fn parse_diff_entries(out: &str) -> ApiResult<Vec<DiffEntry>> {
     lines(out)
         .map(|line| {

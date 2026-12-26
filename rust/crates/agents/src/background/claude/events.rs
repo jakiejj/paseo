@@ -1,6 +1,3 @@
-//! The AIR async task stream is ordered. Consume it directly on the ACP update path so
-//! a slow listener cannot miss a terminal event or publish a spawn after its turn ends.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -75,8 +72,6 @@ impl TaskWatch for Events {
                 }),
             )
             .await?;
-        // The adapter emits a terminal event, even when the stop wins the race with
-        // task_notification. Never remove a task on the strength of a request alone.
         Ok(true)
     }
 }
@@ -96,8 +91,6 @@ enum Call {
 }
 
 impl State {
-    // ScheduleWakeup owns one replaceable loop per live session. A cron fire
-    // (schedule_wakeup) or a user turn does not consume that loop.
     fn lifecycle(&mut self, message: &Value, turn_running: bool) -> bool {
         if self.wakeup.is_none()
             || message["type"] != "command_lifecycle"
@@ -106,8 +99,6 @@ impl State {
         {
             return false;
         }
-        // A fire can precede AIR opening the autonomous turn. Keep the
-        // holder busy across the handoff, whichever event arrives first.
         self.firing = true;
         turn_running && self.clear_wakeup()
     }
@@ -127,8 +118,6 @@ impl State {
         let wakeup = meta["toolName"] == "ScheduleWakeup" || update["name"] == "ScheduleWakeup";
         let known = matches!(self.calls.get(id), Some(Call::Wakeup { .. }));
         let call = if wakeup || known {
-            // AIR reports the final rawInput once, often separately from
-            // the tool's name and status. noop only controls output grouping.
             if meta["parentToolUseId"].is_string() {
                 return false;
             }
@@ -196,11 +185,7 @@ impl State {
                 Some(acp::ASYNC_TASK_TURN) => return self.firing && self.clear_wakeup(),
                 Some("local_agent") | None => return false,
                 Some("shell") => "shell",
-                // 0.113.0 calls both MCP and Monitor "monitor". Only Monitor
-                // sets the adapter's monitor flag, which suppresses canStop.
                 Some("monitor") if update["canStop"] != true => "monitor",
-                // TS tracks workflows as subagents. Until RS has workflow cards
-                // they belong in the live task count, including during a refresh.
                 _ => "other",
             };
             if !self.tasks.iter().any(|t| t.id == id) {
@@ -301,8 +286,6 @@ mod tests {
         assert!(state.tasks.is_empty());
     }
 
-    /// Same scenario as the transcript reducer. In claude-agent-acp 0.113.0,
-    /// a background MCP call arrives as a stoppable monitor.
     #[test]
     fn claude_provider_parity_events() {
         let cases = include_str!("../../../tests/fixtures/claude-background.jsonl");
@@ -329,8 +312,6 @@ mod tests {
         }
     }
 
-    // claude-agent-acp 0.113.0. The path comes later, and the Bash call itself
-    // completes before the task finishes.
     #[test]
     fn shell_lives_from_spawn_to_terminal_state() {
         let mut state = State::default();

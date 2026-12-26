@@ -1,51 +1,3 @@
-//! A scripted `codex app-server` for the native Codex adapter tests: the
-//! app-server JSON-RPC (newline-delimited, no `jsonrpc` field), no model
-//! calls. What `turn/start` does depends on the input text:
-//! - contains "permission": asks `item/commandExecution/requestApproval`,
-//!   then says `decision: <decision>`
-//! - contains "deny me": starts a command (or with "patch", a file change),
-//!   asks to approve it and settles it `declined` when declined. "leave it"
-//!   leaves it unsettled; a later "settle it" settles it `declined`
-//! - contains "question": asks `item/tool/requestUserInput` (one question
-//!   with options and "other", one free text), then says
-//!   `answers: <json>`
-//! - contains the word "hang": runs until `turn/interrupt` (status `interrupted`) or
-//!   a `turn/steer` whose text contains "finish"; every steer is echoed as
-//!   `steered: <text>`. Like codex-rs, `turn/interrupt` is answered when the
-//!   turn aborts, and an empty `turnId` means the active turn. Variants:
-//!   - "unstarted": `turn/started` only comes after a `turn/interrupt`
-//!   - "legacy": an interrupt naming no turn before `turn/started` fails
-//!     with "no active turn to interrupt", as older Codex does
-//!   - "mismatch": the first interrupt fails with "expected active turn id
-//!     <id> but found <turn>-b"
-//!   - "flaky": the first interrupt fails with an internal error
-//!   - "slow": the turn aborts a second after the interrupt
-//!   - "stuck": interrupts are never answered; only a signal ends it
-//! - contains "background": leaves a background terminal (`sleep 100`,
-//!   process id `bg1`) running, listed by `thread/backgroundTerminals/list`
-//!   until `thread/backgroundTerminals/terminate`
-//! - contains "fail": the turn fails with error "boom"
-//! - contains "crash": exits with "boom" on stderr
-//! - starts with "script:": the JSON after it, `{"notify": [[method,
-//!   params]], "status", "error"?}`, with `@THREAD@` and `@TURN@` standing
-//!   for the thread and turn ids: sends the notifications, then completes
-//!   the turn with that status
-//! - with `$FAKE_CODEX_USAGE_LIMIT`, any text: the turn fails as Codex does
-//!   on an exhausted account (`codexErrorInfo: usageLimitExceeded`)
-//! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
-//!   with output, a file change and a plan
-//!
-//! With a `probe-fails` file in the working directory, `thread/loaded/list`
-//! fails, so the runtime safety probe errors.
-//!
-//! `thread/resume` returns a thread with one past turn; with a `plan-thread`
-//! file in the working directory, one Codex last ran in Plan mode on
-//! `gpt-big` at `high` effort. A `thread-name` file names the thread (its
-//! contents as written); a `no-history` file empties its turns. `model/list` pages
-//! two models over two pages, and fails while a `no-models` file is in the working
-//! directory. Every message received is appended to
-//! `$FAKE_CODEX_LOG` when set.
-
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{Receiver, channel};
@@ -97,8 +49,6 @@ impl Fake {
         self.thread.clone().unwrap_or_default()
     }
 
-    /// Ask the client something and wait for its answer, handling what
-    /// comes meanwhile.
     fn ask(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
@@ -151,7 +101,6 @@ impl Fake {
         let started =
             json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}});
         let unstarted = text.contains("unstarted");
-        // Before the answer, so a cancel right after `turn/start` names the turn.
         if !unstarted {
             notify("turn/started", started.clone());
         }
@@ -224,8 +173,6 @@ impl Fake {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         } else if text == "withdraw sibling" {
-            // A declined command can cause Codex to resolve another request
-            // without waiting for the user's answer. Keep the turn open.
             let method = "item/commandExecution/requestApproval";
             let request =
                 |name: &str| json!({"threadId":th,"turnId":turn,"itemId":name,"command":name});
@@ -288,8 +235,6 @@ impl Fake {
                        "command": "rm -rf build", "cwd": "/tmp", "reason": "clean"}),
             );
             let d = r["decision"].as_str().unwrap_or("none").to_string();
-            // A holder test can opt into a visible, non-idempotent tool
-            // effect by creating the marker before it grants permission.
             if d == "accept"
                 && let Some(log) = std::env::var_os("FAKE_CODEX_LOG")
                 && let Ok(mut effects) = std::fs::OpenOptions::new()
@@ -312,7 +257,6 @@ impl Fake {
         } else if text.split_whitespace().any(|word| word == "hang") {
             let mut n = 0;
             let mut interrupts = 0;
-            // `turn/started` still to come.
             let mut pending = unstarted.then_some(started);
             loop {
                 let Some(m) = self.next() else { return };
@@ -476,7 +420,6 @@ impl Fake {
         let p = &m["params"];
         match m["method"].as_str() {
             Some("initialize") => {
-                // The release this app-server reports, for the version gates.
                 let version = std::fs::read_to_string("codex-version");
                 let version = version.as_deref().unwrap_or("0.0.0");
                 reply(&id, json!({"userAgent": format!("fake-codex/{version}")}));
@@ -517,7 +460,6 @@ impl Fake {
             Some("thread/start") => {
                 self.thread = Some("thread-1".into());
                 let model = p["model"].as_str().unwrap_or("gpt-fake");
-                // The reviewer: the request's, else the user's Codex config.
                 let configured = std::fs::read_to_string("approvals-reviewer").ok();
                 let reviewer = p["approvalsReviewer"].as_str().or(configured.as_deref());
                 reply(
@@ -587,7 +529,6 @@ impl Fake {
                 send(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}));
             }
             Some("turn/interrupt") => reply(&id, json!({})),
-            // One enabled skill and one disabled, for the composer-skill tests.
             Some("skills/list") => reply(
                 &id,
                 json!({"data": [{"cwd": p["cwds"][0], "errors": [], "skills": [
@@ -634,7 +575,6 @@ pub fn main() {
                     .append(true)
                     .open(path)
             {
-                // One append per line: concurrent fakes share the log.
                 let _ = f.write_all(format!("{line}\n").as_bytes());
             }
             let Ok(v) = serde_json::from_str::<Value>(&line) else {

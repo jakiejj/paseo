@@ -1,6 +1,3 @@
-//! `paseo-codegen ts [--out DIR] [--check]`: write (or check) the generated
-//! TypeScript in `rust/client-ts/src/generated`.
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 

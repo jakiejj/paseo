@@ -1,5 +1,3 @@
-//! `builds.jsonl`: one line per finished pool job. `pool-events.jsonl`: snapshots the pool
-//! removed or refused to publish, with the free disk at that moment.
 use crate::{cargo::Units, pool::Pool};
 use serde_json::{Value, json};
 use std::{
@@ -11,26 +9,20 @@ use std::{
 
 pub struct Job<'a> {
     pub project: &'a str,
-    /// Program name without its directory (`cargo`, `npm`).
     pub tool: &'a str,
     pub subcommand: &'a str,
-    /// The job's working directory, which names the checkout.
     pub cwd: Option<&'a str>,
-    /// The program and its arguments, cut to a fixed length.
     pub command: &'a str,
     pub wait: Duration,
     pub run: Duration,
     pub code: i32,
     pub units: Option<Units>,
-    /// The target did not exist before the job. `None` when it is not a Cargo build.
     pub new_target: Option<bool>,
-    /// `hit`, `missing`, `no-cow`, `off` or `failed`. `None` when adoption did not apply.
     pub seed: Option<&'static str>,
 }
 
 const LIMIT: u64 = 10 * 1024 * 1024;
 const EVENTS: &str = "pool-events.jsonl";
-/// How many events `paseo-build status` shows.
 const RECENT: usize = 10;
 
 fn now() -> f64 {
@@ -41,7 +33,6 @@ fn known(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
-/// Append one line to `root/file`, moving the file aside once it passes `LIMIT`.
 // TEMP(build-metrics): remove after 2027-01-06
 pub(super) fn append_line(root: &Path, file: &str, row: &Value) -> io::Result<()> {
     let path = root.join(file);
@@ -83,7 +74,6 @@ fn append(pool: &Pool, job: &Job) -> io::Result<()> {
     append_line(&pool.root, "builds.jsonl", &row)
 }
 
-/// Record a pool event with its fields. Never fails the caller.
 pub fn event(pool: &Pool, name: &str, fields: Value) {
     let mut row = json!({"at": (now() * 10.).floor() / 10., "event": name});
     if let (Some(row), Value::Object(fields)) = (row.as_object_mut(), fields) {
@@ -94,7 +84,6 @@ pub fn event(pool: &Pool, name: &str, fields: Value) {
     }
 }
 
-/// The newest events, oldest first. The `snapshotEvents` value of `paseo-build status`.
 pub fn recent_events(pool: &Pool) -> Vec<Value> {
     let Ok(text) = fs::read_to_string(pool.root.join(EVENTS)) else {
         return vec![];
@@ -109,14 +98,12 @@ pub fn recent_events(pool: &Pool) -> Vec<Value> {
     rows
 }
 
-/// Append one line. Never fails the job.
 pub fn record(pool: &Pool, job: &Job) {
     if let Err(error) = append(pool, job) {
         eprintln!("build pool: recording job: {error}");
     }
 }
 
-/// The `cargo24h` value of `paseo-build status`.
 pub fn summary(pool: &Pool) -> Value {
     let end = now();
     let window = end - 86400.0..=end;

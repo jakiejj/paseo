@@ -1,10 +1,3 @@
-//! Slash commands: what an agent's session offers after `/` (commands,
-//! skills, custom prompts). Adapters report them in ACP
-//! `available_commands_update`; the latest list of each agent is kept in
-//! `agent_commands` with the provider and directory it came from, so a
-//! draft (no agent yet) gets the list a session of that provider last
-//! reported, in the same directory when there is one.
-
 use paseo_core::{ApiResult, Ctx, internal};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -36,9 +29,6 @@ pub(crate) fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The commands of an `available_commands_update`'s `availableCommands`.
-/// A skill is marked by its `SKILL.md` path in `_meta` (claude-agent-acp
-/// puts it under `jetbrains.air.skillPath`).
 pub fn parse(available: &Value) -> Vec<SlashCommand> {
     let mut out: Vec<SlashCommand> = Vec::new();
     for c in available.as_array().into_iter().flatten() {
@@ -83,8 +73,6 @@ pub async fn save(
         .map_err(internal)
 }
 
-/// The agent's last reported list, if a session of its current `provider`
-/// has reported one (an agent switched to another provider has not yet).
 pub async fn of_agent(
     ctx: &Ctx,
     agent_id: &str,
@@ -106,8 +94,6 @@ pub async fn of_agent(
     Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
 }
 
-/// The list a session of `provider` reported last: in `cwd` when one did,
-/// else in any directory. Empty when none has.
 const DRAFT_LIST: &str = "SELECT json FROM agent_commands WHERE provider=?1
      ORDER BY (cwd=?2) DESC, updated_at DESC LIMIT 1";
 

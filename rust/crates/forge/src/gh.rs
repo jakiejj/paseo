@@ -1,6 +1,3 @@
-//! Running the GitHub CLI. Everything goes through [`GhRunner`] so tests swap
-//! in recorded output and never touch the network.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -8,10 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use paseo_core::{ApiError, ApiResult};
 
-/// One finished `gh` run.
 #[derive(Debug, Clone, Default)]
 pub struct GhOutput {
-    /// Exit code; `None` when killed by a signal.
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
@@ -39,14 +34,11 @@ impl GhOutput {
     }
 }
 
-/// Runs `gh <args>` in `cwd`. `Err` only when gh could not run at all (not
-/// installed, timed out); a non-zero exit is an `Ok` with its code.
 #[async_trait]
 pub trait GhRunner: Send + Sync {
     async fn run(&self, cwd: &Path, args: &[String]) -> ApiResult<GhOutput>;
 }
 
-/// The real `gh` on `PATH`.
 pub struct SystemGh {
     pub program: PathBuf,
     pub timeout: Duration,
@@ -67,7 +59,6 @@ impl GhRunner for SystemGh {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(args)
             .current_dir(cwd)
-            // Never wait on a prompt, a pager or an update check.
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("GH_SPINNER_DISABLED", "1")
@@ -100,20 +91,15 @@ impl GhRunner for SystemGh {
     }
 }
 
-/// What a failed gh run means.
 #[derive(Debug, PartialEq, Eq)]
 pub enum GhFailure {
-    /// The branch has no pull request (or HEAD is detached).
     NoPullRequest,
     NotAuthenticated,
-    /// The repository has no GitHub remote.
     NotGitHub,
     AlreadyExists,
     Other,
 }
 
-/// Not-GitHub is checked before not-authenticated: gh's not-GitHub message
-/// also tells you to run `gh auth login` (to add a host).
 pub fn classify(stderr: &str) -> GhFailure {
     let s = stderr.to_ascii_lowercase();
     if s.contains("no pull requests found")
@@ -141,7 +127,6 @@ pub fn classify(stderr: &str) -> GhFailure {
     }
 }
 
-/// The API error for a failed run of `gh <what>`.
 pub fn error(what: &str, out: &GhOutput) -> ApiError {
     let msg = out.stderr.trim();
     let msg = if msg.is_empty() {

@@ -1,5 +1,3 @@
-//! The secure channel and the byte stream, against hostile and slow peers.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -198,7 +196,6 @@ fn refuses_a_hello_without_a_valid_protected_message() -> Result<()> {
     Ok(())
 }
 
-/// Two ends of one WebSocket whose network holds `capacity` bytes each way.
 async fn sockets(capacity: usize) -> (Socket, Socket) {
     let (client, daemon) = tokio::io::duplex(capacity);
     tokio::join!(
@@ -215,7 +212,6 @@ async fn streams(capacity: usize) -> Result<(RelayStream, RelayStream)> {
     Ok((client?, daemon?))
 }
 
-/// A daemon stream whose client is driven message by message.
 struct RawClient {
     socket: Socket,
     channel: SecureChannel,
@@ -265,7 +261,6 @@ fn random(bytes: usize) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn carries_both_directions_at_once_from_separate_tasks() -> Result<()> {
     const BYTES: usize = 3_000_001;
-    // A tiny network makes both sides wait often.
     let (client, daemon) = streams(1000).await?;
     let mut tasks = Vec::new();
     let (to_daemon, to_client) = (random(BYTES), random(BYTES));
@@ -304,12 +299,10 @@ async fn a_peer_that_does_not_read_stops_the_writer() -> Result<()> {
     {
         accepted += written?;
     }
-    // Two 256 KiB pipes, the network, and the records in flight.
     assert!(accepted < 1 << 20, "buffered {accepted} bytes");
     let stalled = timeout(Duration::from_millis(100), daemon.flush()).await;
     assert!(stalled.is_err(), "flush returned with data still queued");
 
-    // Every accepted byte arrives, although the stream is dropped now.
     drop(daemon);
     let mut received = Vec::new();
     client.read_to_end(&mut received).await?;
@@ -376,7 +369,6 @@ async fn an_idle_stream_answers_pings_and_hello_retries() -> Result<()> {
         raw.ready
     );
 
-    // An empty frame carries no bytes and is not EOF.
     for data in [&b""[..], b"still open"] {
         let record = sealed(&mut raw.channel, data)?;
         raw.socket.send(Message::binary(record)).await?;

@@ -1,7 +1,3 @@
-//! The checked-in TypeScript in `rust/client-ts/src/generated` matches the
-//! registry. Fails when a method or topic changed without regenerating:
-//! run `cargo run -p paseo-codegen -- ts` in rust/.
-
 #[tokio::test]
 async fn checked_in_typescript_is_current() -> anyhow::Result<()> {
     let reg = paseo_codegen::load_registry().await?;

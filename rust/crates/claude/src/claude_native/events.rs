@@ -1,13 +1,8 @@
-//! Claude Code's stream-json messages, read the way the TypeScript worker reads
-//! the SDK's: the runtime safety inputs (`rs-runtime-safety.ts`).
-//! Pure: the transport decides when each one is sent.
-
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-/// Tools whose calls change the background inventory (`TOOLS` in rs-runtime-safety.ts).
 const SAFETY_TOOLS: [&str; 5] = [
     "Bash",
     "Monitor",
@@ -17,13 +12,9 @@ const SAFETY_TOOLS: [&str; 5] = [
 ];
 const SAFETY_TYPES: [&str; 3] = ["local_agent", "local_workflow", "local_bash"];
 
-/// Opaque, equality-preserving labels for the private strings in runtime
-/// safety frames. Keyed by digest, so command text is kept
-/// only until the frame that introduces it is sent.
 #[derive(Default)]
 pub(super) struct Labels {
     ids: HashMap<[u8; 32], String>,
-    /// The real value of each label first used since the last frame.
     fresh: Map<String, Value>,
 }
 
@@ -33,7 +24,6 @@ impl Labels {
         self.fresh.clear();
     }
 
-    /// The frame's `labels`: what each label it introduced stands for.
     pub(super) fn take_fresh(&mut self) -> Map<String, Value> {
         std::mem::take(&mut self.fresh)
     }
@@ -56,7 +46,6 @@ impl Labels {
         self.label(value.as_str().unwrap_or_default())
     }
 
-    /// A label that keeps whether the value had surrounding whitespace.
     fn text(&mut self, value: &Value) -> Option<String> {
         let raw = value.as_str()?;
         let trimmed = raw.trim();
@@ -68,7 +57,6 @@ impl Labels {
         })
     }
 
-    /// The runtime safety input for one CLI message, if it is one.
     pub(super) fn input(&mut self, msg: &Value) -> Option<Value> {
         match msg["type"].as_str()? {
             "system" => self.system(msg),
@@ -143,7 +131,6 @@ impl Labels {
         }
     }
 
-    /// The Stop hook's input (`observeStop`).
     pub(super) fn stop(&mut self, hook: &Value) -> Value {
         let mut input = json!({"type": "stop"});
         if let Some(crons) = hook["session_crons"].as_array() {
@@ -157,7 +144,6 @@ impl Labels {
     }
 }
 
-/// JavaScript's `Boolean(value)` for the non-boolean values a cron may carry.
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Bool(b) => *b,
@@ -168,8 +154,6 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// `parseClaudeCodeVersion(..)?.join(".") ?? ""`: the version next to
-/// "(Claude Code)", else the first `x.y.z`.
 pub(super) fn parse_version(value: &str) -> String {
     let triples = version_triples(value);
     let tagged = triples.iter().find(|(_, end)| {
@@ -193,7 +177,6 @@ fn word_at(s: &str, i: usize) -> bool {
         .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Every `\b\d+\.\d+\.\d+` start, as the normalized version and its end.
 fn version_triples(s: &str) -> Vec<(String, usize)> {
     let bytes = s.as_bytes();
     let mut out = vec![];
@@ -240,9 +223,6 @@ fn version_triples(s: &str) -> Vec<(String, usize)> {
 mod tests {
     use super::*;
 
-    /// Rebuild the CLI message (or the transport event) each recorded input came
-    /// from. The recording's labels are first-seen ordinals, so using them as the
-    /// raw strings must project back to the same labels.
     fn replay(labels: &mut Labels, input: &Value) -> Value {
         match input["type"].as_str().unwrap() {
             "reset" | "retire" => {
@@ -291,8 +271,6 @@ mod tests {
         }
     }
 
-    // The native transport must project CLI messages into the same inputs the
-    // worker recorded, so Rust's decisions see the same transitions.
     #[test]
     fn claude_provider_parity_native_projection() {
         let cases = include_str!("../../../agents/tests/fixtures/claude-runtime-safety.jsonl");

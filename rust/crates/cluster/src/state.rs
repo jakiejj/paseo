@@ -1,13 +1,3 @@
-//! The replicated cluster record (D11): a set of independent entries.
-//!
-//! Each entry merges on its own: the newer write wins, ordered by
-//! `(at, origin)`, or for an account by `(version, origin)`. Removing a
-//! member, a token or an account is a permanent tombstone: it beats any
-//! live write, and between two tombstones the newer one wins.
-//! Links are plain last-write-wins, so an unlinked pair can be linked again.
-//! That makes merging commutative and idempotent, so hosts can flood entries
-//! in any order and converge.
-
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
@@ -86,14 +76,11 @@ impl Entry {
         }
     }
 
-    /// Members and tokens stay removed for good; links can come back.
     fn permanent_tombstone(&self) -> bool {
         self.removed && !matches!(self.value, EntryValue::Link { .. })
     }
 }
 
-/// Typed changes, applied deterministically. A consensus log would replicate
-/// exactly these.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClusterCmd {
     Create {
@@ -110,7 +97,6 @@ pub enum ClusterCmd {
         host_id: String,
     },
     AddLink {
-        /// Only the initiating daemon can use this route. Never replicate it.
         dial_address: Option<String>,
         a: String,
         b: String,
@@ -119,9 +105,7 @@ pub enum ClusterCmd {
         a: String,
         b: String,
     },
-    /// Insert or revoke (when `revoked_at` is set) a client token.
     PutToken(ClientTokenRecord),
-    /// Insert, change or revoke (when `revoked_at` is set) an account.
     PutAccount(AccountRecord),
 }
 
@@ -143,7 +127,6 @@ fn sorted<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
 }
 
 impl ClusterCmd {
-    /// Turn the command into the entry it writes, stamped `(at, origin)`.
     pub fn into_entry(self, state: &ClusterState, at: i64, origin: &str) -> Result<Entry, String> {
         let entry = |key: String, value: EntryValue, removed: bool| Entry {
             key,
@@ -279,25 +262,19 @@ pub struct LinkInfo {
     pub removed: bool,
 }
 
-/// What one link costs a route.
 #[derive(Debug, Clone, Copy)]
 pub struct LinkCost {
     pub ms: u32,
-    /// False when `ms` stands in for a link without a ping sample.
     pub measured: bool,
 }
 
-/// The cheapest path to a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub hops: u32,
-    /// The neighbour the path starts with.
     pub first: String,
-    /// Summed ping times, or `None` while a link on the path is unmeasured.
     pub cost_ms: Option<u32>,
 }
 
-/// The committed cluster record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClusterState {
     entries: BTreeMap<String, Entry>,
@@ -305,7 +282,6 @@ pub struct ClusterState {
 }
 
 impl ClusterState {
-    /// Merge one entry. Returns true when the state changed.
     pub fn merge(&mut self, e: Entry) -> bool {
         let wins = match self.entries.get(&e.key) {
             None => true,
@@ -367,9 +343,6 @@ impl ClusterState {
             .collect()
     }
 
-    /// `wanted`, or `wanted-2`, `wanted-3`, … when a live member already has
-    /// that name, so `--host <name>` tells members apart (two daemons on one
-    /// machine both default to its hostname). A removed member's name is free.
     pub fn unique_member_name(&self, wanted: &str) -> String {
         let taken: HashSet<String> = self
             .members()
@@ -408,7 +381,6 @@ impl ClusterState {
             .collect()
     }
 
-    /// Links that are not removed and whose ends are both live members.
     pub fn live_links(&self) -> Vec<(String, String)> {
         self.links()
             .into_iter()
@@ -417,7 +389,6 @@ impl ClusterState {
             .collect()
     }
 
-    /// Live neighbours of `host`.
     pub fn neighbours(&self, host: &str) -> Vec<String> {
         self.live_links()
             .into_iter()
@@ -462,7 +433,6 @@ impl ClusterState {
             .collect()
     }
 
-    /// Replicated accounts by id.
     pub fn accounts(&self) -> BTreeMap<String, AccountRecord> {
         self.entries
             .values()
@@ -473,8 +443,6 @@ impl ClusterState {
             .collect()
     }
 
-    /// Cheapest first, then fewest hops and first host ID. With a destination,
-    /// stop as soon as its route wins: every further hop adds positive cost.
     pub fn routes(
         &self,
         me: &str,
@@ -501,13 +469,10 @@ impl ClusterState {
             }
         }
 
-        // Settle the destination before equally costly partial paths.
         let mut queue = BinaryHeap::from([Reverse((0_u64, true, 0_u32, me, me, true))]);
         let mut routes = HashMap::new();
         let mut expanded = HashMap::new();
         while let Some(Reverse((total, _, hops, first, host, measured))) = queue.pop() {
-            // A costlier but shorter prefix can still reach peers beyond the
-            // cheaper prefix's remaining hop budget.
             if expanded.get(host).is_some_and(|&depth| depth <= hops) {
                 continue;
             }
@@ -547,9 +512,6 @@ impl ClusterState {
     }
 }
 
-/// The command that makes this host's member record carry `name`. `None` when this host is not
-/// a live member, the record already has the name, or another live member holds it. The record's
-/// address is kept, so the announcement never drops how peers dial this host.
 pub fn name_announcement(state: &ClusterState, me: &str, name: &str) -> Option<ClusterCmd> {
     let member = state.member(me)?;
     if member.removed || member.name == name {
@@ -586,13 +548,11 @@ mod tests {
                 .into_entry(&creator, 1, "creator")
                 .expect("entry"),
         );
-        // m1 joined under the default name, so the creator stores "host" with m1's address.
         creator.merge(
             add("m1", "host", Some("ws://m1"))
                 .into_entry(&creator, 2, "creator")
                 .expect("entry"),
         );
-        // m1 restarts with its configured name and announces it.
         let m1 = creator.clone();
         let cmd = name_announcement(&m1, "m1", "m1pro").expect("the record is stale");
         creator.merge(cmd.into_entry(&m1, 3, "m1").expect("entry"));
@@ -664,7 +624,6 @@ mod tests {
         assert_eq!(s.unique_member_name("other"), "other");
         apply(&mut s, named("b", "box-2"), 2, "a");
         assert_eq!(s.unique_member_name("box"), "box-3");
-        // A removed member's name is free again.
         apply(
             &mut s,
             ClusterCmd::RemoveMember {
@@ -689,7 +648,6 @@ mod tests {
             10,
             "a"
         ));
-        // Older write is ignored.
         assert!(!apply(
             &mut s,
             ClusterCmd::AddMember {
@@ -700,7 +658,6 @@ mod tests {
             5,
             "z"
         ));
-        // Same timestamp: higher origin wins.
         assert!(apply(
             &mut s,
             ClusterCmd::AddMember {
@@ -712,7 +669,6 @@ mod tests {
             "b"
         ));
         assert_eq!(s.member("x").map(|m| m.name), Some("tie".into()));
-        // Re-applying is a no-op.
         let e = s.get(&member_key("x")).cloned();
         assert!(e.is_some_and(|e| !s.clone().merge(e)));
     }
@@ -734,14 +690,12 @@ mod tests {
         let day = 86_400_000;
         let mut s = ClusterState::default();
         assert!(apply(&mut s, account(&[WorkspaceRead]), 100, "a"));
-        // A grant from a host whose clock runs a day ahead.
         assert!(apply(
             &mut s,
             account(&[WorkspaceRead, WorkspaceWrite]),
             100 + day,
             "b"
         ));
-        // A later downgrade stamped by a correct clock still wins.
         let downgrade = account(&[WorkspaceRead]).into_entry(&s, 200, "a");
         let downgrade = downgrade.unwrap_or_else(|e| panic!("{e}"));
         let mut other_order = ClusterState::default();
@@ -768,7 +722,6 @@ mod tests {
         assert!(s.merge(legacy(account(&[WorkspaceRead]), 100, "a")));
         assert!(s.merge(legacy(account(&[WorkspaceRead, WorkspaceWrite]), 200, "b")));
         assert!(!s.merge(legacy(account(&[WorkspaceRead]), 150, "c")));
-        // A versioned write supersedes them all.
         assert!(apply(&mut s, account(&[WorkspaceRead]), 1, "a"));
         assert_eq!(
             s.get(&account_key("acc_1")).and_then(|e| e.version),
@@ -819,7 +772,6 @@ mod tests {
         assert!(apply(&mut s, link(true), 2, "a"));
         assert!(apply(&mut s, link(false), 3, "b"));
         assert_eq!(s.links().first().map(|l| l.removed), Some(false));
-        // An older removal arriving late does not undo the re-add.
         assert!(!apply(&mut s, link(true), 2, "z"));
     }
 
@@ -919,13 +871,10 @@ mod tests {
         let r = s.routes("a", &all, &reported, None, 8, |_, _| ms(1));
         assert_eq!(r.get("c").map(|x| x.hops), Some(2));
         assert_eq!(r.get("b").map(path), Some((1, "b")));
-        // A slow direct link loses to three faster links, unless the remaining
-        // hop budget is too small. Equal costs favor the shorter path.
         let delay = |from: &str, to: &str| ms(if (from, to) == ("a", "d") { 80 } else { 5 });
         let r = s.routes("a", &all, &reported, None, 8, delay);
         assert_eq!(path(&r["d"]), (3, "b"));
         assert_eq!(r["d"].cost_ms, Some(15));
-        // One unmeasured link makes the whole cost unknown, not a guess.
         let r = s.routes("a", &all, &reported, None, 8, |from, to| {
             Some(LinkCost {
                 ms: 5,
@@ -940,8 +889,6 @@ mod tests {
             ms(if (from, to) == ("a", "d") { 15 } else { 5 })
         });
         assert_eq!(path(&r["d"]), (1, "d"));
-        // Once the direct path wins, even an equally expensive first hop
-        // cannot improve it. Never evaluate that neighbour's onward links.
         for first_hop in [5, 80] {
             let r = s.routes("a", &all, &reported, Some("d"), 8, |from, to| {
                 assert_eq!(from, "a");
@@ -949,21 +896,16 @@ mod tests {
             });
             assert_eq!(path(&r["d"]), (1, "d"));
         }
-        // a-d down: d is reached through b and c.
         let only_b = set(&["b"]);
         let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert_eq!(r.get("d").map(path), Some((3, "b")));
-        // A link counts only when both ends report it: c says c-d is down,
-        // whatever d's stale report says.
         reported.insert("c".into(), set(&["b"]));
         let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert!(!r.contains_key("d"));
-        // No report from a host: none of its far links count.
         reported.remove("c");
         let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert_eq!(r.keys().collect::<Vec<_>>(), vec!["b"]);
         reported.insert("c".into(), set(&["b", "d"]));
-        // A removed member drops out of routing.
         apply(
             &mut s,
             ClusterCmd::RemoveMember {

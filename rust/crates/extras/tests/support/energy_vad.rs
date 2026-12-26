@@ -1,6 +1,3 @@
-//! A stand-in `local` turn detector for voice mode tests: the Silero boundary state machine over an
-//! energy detector, so tests can drive turns with synthesized tones and no speech worker.
-
 use std::sync::Arc;
 
 use paseo_plugin::{SpeechEngine, SpeechSite, TurnDetection, TurnDetector, TurnEvent};
@@ -9,16 +6,11 @@ const SAMPLE_RATE: u32 = 16_000;
 const WINDOW: usize = 512;
 const CONFIRM_MS: f64 = 800.0;
 const SILENCE_MS: f64 = 1000.0;
-/// RMS (full scale 1.0) a voiced window must reach: about -42 dBFS.
 const MIN_LEVEL: f64 = 0.008;
-/// A voiced window is this many times the noise level.
 const NOISE_RATIO: f64 = 3.0;
-/// How fast the noise level follows quieter windows, and louder ones while nobody speaks.
 const NOISE_FALL: f64 = 0.2;
 const NOISE_RISE: f64 = 0.01;
 
-/// Turn detection, and a fake local voice for the rate-limit fallback; speech-to-text comes from
-/// `openai` in these tests.
 pub struct LocalEngine;
 
 impl SpeechEngine for LocalEngine {
@@ -38,8 +30,6 @@ impl SpeechEngine for LocalEngine {
     }
 }
 
-/// [`LocalEngine`] that also transcribes, as [`LOCAL_TRANSCRIPT`], for the speech-to-text
-/// rate-limit fallback.
 pub struct LocalEngineWithStt;
 
 pub const LOCAL_TRANSCRIPT: &str = "heard locally";
@@ -93,7 +83,6 @@ impl paseo_plugin::SpeechToText for FakeLocalEars {
     }
 }
 
-/// Speaks [`LOCAL_AUDIO`], so tests can tell the local voice from a cloud one.
 struct FakeLocalVoice;
 
 pub const LOCAL_AUDIO: &[u8] = b"LO";
@@ -171,7 +160,6 @@ impl EnergyVadSession {
         let rms = (sum / window.len() as f64).sqrt();
         let noise = *self.noise.get_or_insert(rms);
         let voiced = rms >= MIN_LEVEL && rms >= noise * NOISE_RATIO;
-        // Track the background: fall quickly to quieter windows, creep up only while no one speaks.
         let next = if rms < noise {
             noise + (rms - noise) * NOISE_FALL
         } else if !voiced {
@@ -248,7 +236,6 @@ impl TurnDetection for EnergyVadSession {
     }
 }
 
-/// [`LocalEngineWithStt`] whose turn detector fails its first push, as a crashed worker would.
 pub struct LocalEngineFlakyVad;
 
 impl SpeechEngine for LocalEngineFlakyVad {

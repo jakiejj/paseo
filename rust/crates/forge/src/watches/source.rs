@@ -1,7 +1,3 @@
-//! What a forge tells a change-request watch, and the seam each forge
-//! implements (TS `change-request-source.ts` and `change-request-router.ts`).
-//! Nothing outside a [`ChangeRequestSource`] knows which forge a URL is on.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -67,7 +63,6 @@ pub enum ActivityKind {
 }
 
 impl ActivityKind {
-    /// As the update lines name it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Comment => "comment",
@@ -79,43 +74,28 @@ impl ActivityKind {
     }
 }
 
-/// A comment, review or other event on the change request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     pub id: String,
     pub kind: ActivityKind,
     pub url: String,
-    /// The revision of an editable item (its last edit, else its creation),
-    /// in a form that orders like time. A later revision of a seen item is an
-    /// edit, reported as `Updated <kind>`.
     pub updated_at: Option<String>,
-    /// The forge's own line for it; default `New <kind>: <url>`.
     pub message: Option<String>,
 }
 
-/// One read of a change request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeRequestSnapshot {
     pub status: ChangeRequestStatus,
     pub activity: Vec<Activity>,
 }
 
-/// One forge's change requests. A watch polls [`Self::read`]; the source
-/// does its own paging and rate limiting.
 #[async_trait]
 pub trait ChangeRequestSource: Send + Sync {
-    /// The canonical address of `url`; `None` when it is not one of this
-    /// forge's change requests.
     fn resolve(&self, url: &str) -> Option<String>;
-    /// A short name for a canonical address (`owner/repo #42`).
     fn describe(&self, url: &str) -> String;
-    /// The change request now. `known` is the activity the watch has seen,
-    /// with its revisions: a source may stop paging once it reaches what
-    /// it already reported.
     async fn read(&self, url: &str, known: &Revisions) -> ApiResult<ChangeRequestSnapshot>;
 }
 
-/// The registered sources by forge id, asked in order.
 #[derive(Clone, Default)]
 pub struct Router {
     sources: Vec<(String, Arc<dyn ChangeRequestSource>)>,
@@ -142,7 +122,6 @@ impl Router {
         self.sources.iter().map(|(id, s)| (id.as_str(), s))
     }
 
-    /// `(forge, canonical url)` for a URL a user gave.
     pub fn resolve(&self, input: &str) -> ApiResult<(String, String)> {
         let trimmed = input.trim();
         let host = url_host(trimmed)
@@ -158,7 +137,6 @@ impl Router {
     }
 }
 
-/// The lowercase host of an `http(s)` URL without credentials.
 pub fn url_host(input: &str) -> Option<String> {
     if input.is_empty() || input.chars().any(char::is_whitespace) {
         return None;
@@ -179,5 +157,4 @@ pub fn url_host(input: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// `activity id -> revision` a watch has seen.
 pub type Revisions = BTreeMap<String, String>;

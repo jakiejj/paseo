@@ -1,7 +1,3 @@
-//! The default native Codex adapter against a scripted
-//! `codex app-server` (`tests/fixtures/fake_codex.rs`), through the
-//! registry on a real `Ctx`: no Codex, no model calls.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,7 +60,6 @@ async fn env() -> anyhow::Result<Env> {
     env_with("").await
 }
 
-/// [`env`] with extra `[agents]` settings (`key = value` lines).
 async fn env_with(agents: &str) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
@@ -83,8 +78,6 @@ async fn env_with(agents: &str) -> anyhow::Result<Env> {
 async fn boot(dir: tempfile::TempDir, db: Db) -> anyhow::Result<Env> {
     let home = dir.path();
     let mut config = Config::load(home)?;
-    // Not the default address: a daemon running on this machine listens there, and the agents
-    // these tests start would call it with their test tokens.
     config.server.listen = "127.0.0.1:1".into();
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
@@ -111,8 +104,6 @@ impl Env {
         Ok(serde_json::from_value(self.call("agent.create", p).await?)?)
     }
 
-    /// The agent once it stops running. A turn still running at the end is an error: a test
-    /// that read on would see half a reply.
     async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
         let agent: Agent = serde_json::from_value(
             self.call("agent.wait", json!({"id": id, "timeout_ms": 60_000}))
@@ -132,7 +123,6 @@ impl Env {
         )?)
     }
 
-    /// What the adapter sent the fake app-server.
     fn log(&self) -> Vec<Value> {
         read_log(self.dir.path())
     }
@@ -220,12 +210,10 @@ async fn a_turn_streams_into_the_timeline() -> anyhow::Result<()> {
     let init = sent(&log, "initialize");
     assert_eq!(init[0]["params"]["capabilities"]["experimentalApi"], true);
     assert_eq!(sent(&log, "initialized").len(), 1);
-    // Both pages of the catalog.
     assert_eq!(sent(&log, "model/list").len(), 2);
     let start = sent(&log, "thread/start");
     assert_eq!(start[0]["params"]["approvalPolicy"], "on-request");
     assert_eq!(start[0]["params"]["sandbox"], "workspace-write");
-    // The daemon's MCP server goes in as Codex config.
     assert!(
         start[0]["params"]["config"]["mcp_servers"]
             .as_object()
@@ -303,7 +291,6 @@ async fn codex_saved_modes_preserve_their_sandbox_and_unknown_modes_never_prompt
     Ok(())
 }
 
-/// What `provider.list` advertises for Codex: the default mode and the mode ids.
 async fn advertised(e: &Env) -> anyhow::Result<(Value, Vec<String>)> {
     let list = e.call("provider.list", json!({"probe": false})).await?;
     let codex = list
@@ -318,16 +305,12 @@ async fn advertised(e: &Env) -> anyhow::Result<(Value, Vec<String>)> {
     Ok((codex["default_mode"].clone(), ids.collect()))
 }
 
-// TS codex-app-server-agent.test.ts: the version gate, `approvalsReviewer` on `turn/start`,
-// and the return to Default.
 #[tokio::test]
 async fn auto_review_is_advertised_and_routes_approvals_to_the_reviewer() -> anyhow::Result<()> {
     let e = env().await?;
     std::fs::write(e.dir.path().join("repo/codex-version"), "0.115.0")?;
-    // Nothing is known about the installed Codex yet.
     assert_eq!(advertised(&e).await?.0, "auto");
     let a = e.create("hello").await?;
-    // Advertised is what a client preselects; an agent without a mode still starts in Default.
     assert_eq!(e.wait(&a.id).await?.mode.as_deref(), Some("auto"));
     let (default, modes) = advertised(&e).await?;
     assert_eq!(default, "auto-review");
@@ -369,8 +352,6 @@ async fn auto_review_is_hidden_when_codex_is_too_old() -> anyhow::Result<()> {
     Ok(())
 }
 
-// TS "parses %s thread/start response as auto-review mode". An agent that asks for Default
-// gets the user as its reviewer whatever the Codex config says.
 #[tokio::test]
 async fn the_reviewer_a_thread_starts_with_is_read_back() -> anyhow::Result<()> {
     for (reviewer, asked, mode, sent_reviewer) in [
@@ -429,7 +410,6 @@ async fn mode_model_and_effort_reach_the_next_turn() -> anyhow::Result<()> {
     let turns = sent(&log, "turn/start");
     let last = &turns[turns.len() - 1]["params"];
     assert_eq!(last["model"], "gpt-big");
-    // gpt-big has only `high`: the effort follows the model.
     assert_eq!(last["effort"], "high");
     assert_eq!(last["approvalPolicy"], "never");
     assert_eq!(last["sandboxPolicy"]["type"], "dangerFullAccess");
@@ -512,9 +492,6 @@ async fn creating_with_an_unoffered_codex_model_does_not_run_the_prompt() -> any
     Ok(())
 }
 
-/// Without a model list there is nothing to check a model against. TS sends Codex the agent's
-/// model on every turn, so it must not run on the default: at create, on resume and after
-/// `agent.set_model`.
 #[tokio::test]
 async fn a_codex_model_runs_when_codex_cannot_list_its_models() -> anyhow::Result<()> {
     let e = env().await?;
@@ -638,7 +615,6 @@ async fn cancel_interrupts_the_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `turnId` of each `turn/interrupt` the fake app-server received.
 fn interrupted(e: &Env) -> Vec<Value> {
     sent(&e.log(), "turn/interrupt")
         .iter()
@@ -666,12 +642,8 @@ async fn assert_stopped(e: &Env, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The TS second Stop wait (`FORCE_INTERRUPT_MIN_ELAPSED_MS`) and a margin.
 const SECOND_STOP_AFTER: Duration = Duration::from_millis(2_200);
 
-// agent-manager.test.ts "second cancelAgentRun escalates to
-// session.forceInterrupt()" and codex-app-server-agent.test.ts "second Stop
-// terminates hung app-server ... and resumes in fresh process".
 #[tokio::test]
 async fn second_stop_ends_a_hung_app_server_and_the_next_prompt_resumes() -> anyhow::Result<()> {
     let e = env().await?;
@@ -679,7 +651,6 @@ async fn second_stop_ends_a_hung_app_server_and_the_next_prompt_resumes() -> any
     turn_started(&e).await?;
     stop(&e, &a.id).await?;
     until("turn/interrupt", || !interrupted(&e).is_empty()).await?;
-    // A repeat within the wait joins the first Stop.
     stop(&e, &a.id).await?;
     tokio::time::sleep(SECOND_STOP_AFTER).await;
     assert_eq!(status(&e, &a.id).await?, "running");
@@ -690,7 +661,6 @@ async fn second_stop_ends_a_hung_app_server_and_the_next_prompt_resumes() -> any
     assert_eq!(interrupted(&e).len(), 1);
     assert_eq!(sent(&e.log(), "initialize").len(), 1);
 
-    // The next prompt resumes the thread in a new app-server.
     e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
         .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
@@ -709,8 +679,6 @@ async fn second_stop_ends_a_hung_app_server_and_the_next_prompt_resumes() -> any
     Ok(())
 }
 
-// "fast double-tap Stop at 100ms on a healthy 1-second abort joins first
-// Stop without killing app-server".
 #[tokio::test]
 async fn a_fast_second_stop_joins_a_slow_interrupt() -> anyhow::Result<()> {
     let e = env().await?;
@@ -723,7 +691,6 @@ async fn a_fast_second_stop_joins_a_slow_interrupt() -> anyhow::Result<()> {
     assert_stopped(&e, &a.id).await?;
     assert_eq!(interrupted(&e), vec![json!("turn-1")]);
 
-    // The follow-up runs on the same app-server.
     e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
         .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
@@ -733,7 +700,6 @@ async fn a_fast_second_stop_joins_a_slow_interrupt() -> anyhow::Result<()> {
     Ok(())
 }
 
-// "cancels startup with empty turnId before turn/started arrives".
 #[tokio::test]
 async fn stop_before_turn_started_interrupts_the_active_turn() -> anyhow::Result<()> {
     let e = env().await?;
@@ -745,7 +711,6 @@ async fn stop_before_turn_started_interrupts_the_active_turn() -> anyhow::Result
     Ok(())
 }
 
-// "does not treat no active turn to interrupt during startup as idle".
 #[tokio::test]
 async fn an_early_interrupt_older_codex_refuses_is_sent_again_once_the_turn_starts()
 -> anyhow::Result<()> {
@@ -758,7 +723,6 @@ async fn an_early_interrupt_older_codex_refuses_is_sent_again_once_the_turn_star
     Ok(())
 }
 
-// "retries turn/interrupt once on active turn id mismatch without killing".
 #[tokio::test]
 async fn an_interrupt_naming_the_wrong_turn_is_sent_again_for_the_active_one() -> anyhow::Result<()>
 {
@@ -772,8 +736,6 @@ async fn an_interrupt_naming_the_wrong_turn_is_sent_again_for_the_active_one() -
     Ok(())
 }
 
-// "does not kill app-server on a transient turn/interrupt RPC error"; a
-// later Stop escalates, as TS's after a refused one.
 #[tokio::test]
 async fn a_failed_interrupt_keeps_the_app_server_until_a_second_stop() -> anyhow::Result<()> {
     let e = env().await?;
@@ -833,7 +795,6 @@ async fn steer_goes_into_the_running_turn() -> anyhow::Result<()> {
     assert!(assistant.contains("steered: nudge"), "{assistant}");
     assert!(assistant.contains("steered: please finish"), "{assistant}");
 
-    // No turn running: the steer goes out as a prompt.
     let r = e
         .call("agent.steer", json!({"id": a.id, "text": "later"}))
         .await?;
@@ -849,8 +810,6 @@ async fn steers_sent_while_a_turn_cancels_run_in_send_order() -> anyhow::Result<
     let a = e.create("hang first").await?;
     turn_started(&e).await?;
     e.call("agent.cancel", json!({"id": a.id})).await?;
-    // The cancelled turn no longer takes steers, so each one is a prompt
-    // queued behind it, and the queue keeps the order they were sent in.
     for w in ["one", "two", "three"] {
         let r = e
             .call(
@@ -933,7 +892,6 @@ async fn command_approval_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Deny the agent's one pending permission and wait for its turn to end.
 async fn deny_pending(e: &Env, id: &str) -> anyhow::Result<()> {
     assert_eq!(e.wait(id).await?.status, AgentStatus::Blocked);
     let items = e.items(id).await?;
@@ -971,8 +929,6 @@ async fn tool_policy_keeps_the_refusal_on_a_declined_command_or_patch() -> anyho
     Ok(())
 }
 
-/// TS: "denying a $kind leaves one failed row". Codex settles the declined item without a
-/// reason, so the row keeps the denial's.
 #[tokio::test]
 async fn denying_a_command_or_patch_leaves_one_failed_row() -> anyhow::Result<()> {
     for (prompt, id) in [("deny me", "cmd-deny"), ("deny me a patch", "patch-deny")] {
@@ -989,7 +945,6 @@ async fn denying_a_command_or_patch_leaves_one_failed_row() -> anyhow::Result<()
     Ok(())
 }
 
-/// TS: "an unsettled denial reason does not carry into the next turn".
 #[tokio::test]
 async fn an_unsettled_denial_does_not_carry_into_the_next_turn() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1053,7 +1008,6 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
             None,
         )
         .await?;
-    // The adapter lists the task after the turn ends: wait for the topic to deliver it.
     let mut current = sub.snapshot.clone().unwrap_or(json!([]));
     while current.as_array().is_some_and(|a| a.is_empty()) {
         current = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1089,7 +1043,6 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     assert_eq!(r, json!({"ok": true}));
     let tasks = e.call("agent.tasks", json!({"id": a.id})).await?;
     assert_eq!(tasks, json!({"tasks": []}));
-    // The topic delivers the emptied list.
     let delta = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(ev) = sub.events.next().await {
             if let paseo_core::SubEvent::Delta { delta, .. } = ev
@@ -1108,12 +1061,10 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
         term.last().map(|m| &m["params"]["processId"]),
         Some(&json!("bg1"))
     );
-    // Stopping all with none left is fine.
     e.call("agent.task.stop", json!({"id": a.id})).await?;
     Ok(())
 }
 
-/// Waits until the agent lists `n` background tasks.
 async fn tasks_listed(e: &Env, id: &str, n: usize) -> anyhow::Result<()> {
     for _ in 0..200 {
         let tasks = e.call("agent.tasks", json!({"id": id})).await?;
@@ -1125,8 +1076,6 @@ async fn tasks_listed(e: &Env, id: &str, n: usize) -> anyhow::Result<()> {
     anyhow::bail!("agent {id} never listed {n} background task(s)")
 }
 
-/// Like TS's `canStopRuntime`: an idle adapter whose session still runs background tasks is
-/// not stopped, since the tasks would die with it. Once they end, idle stop applies again.
 #[tokio::test]
 async fn idle_stop_spares_an_adapter_with_background_tasks() -> anyhow::Result<()> {
     let e = env_with("idle_stop_secs = 1\n").await?;
@@ -1162,9 +1111,6 @@ async fn idle_stop_spares_an_adapter_with_background_tasks() -> anyhow::Result<(
     Ok(())
 }
 
-/// TS idle-runtime-cleanup "repeated provider errors retry without postponing an already idle
-/// runtime": a failed safety probe skips the sweep but keeps the idle clock, so the first
-/// sweep whose probe succeeds stops the adapter without waiting a fresh idle period.
 #[tokio::test]
 async fn idle_stop_retries_a_failed_probe_without_restarting_the_idle_period() -> anyhow::Result<()>
 {
@@ -1184,13 +1130,10 @@ async fn idle_stop_retries_a_failed_probe_without_restarting_the_idle_period() -
     e.wait(&a.id).await?;
     let flag = e.dir.path().join("repo/probe-fails");
     std::fs::write(&flag, "")?;
-    // The daemon also sweeps every half second; each of those probes fails too.
     tokio::time::sleep(Duration::from_millis(1200)).await;
     agents.stop_idle().await;
     assert_eq!(procs(), 1, "an adapter whose probe failed was stopped");
     std::fs::remove_file(&flag)?;
-    // A failure that restarted the idle period would hold the adapter for
-    // another second after the first successful probe.
     let removed = std::time::Instant::now();
     while procs() != 0 && removed.elapsed() < Duration::from_millis(900) {
         agents.stop_idle().await;
@@ -1204,8 +1147,6 @@ async fn idle_stop_retries_a_failed_probe_without_restarting_the_idle_period() -
     Ok(())
 }
 
-/// Like TS's `backgroundWork.count` on the agent: the record carries how many background tasks
-/// run, so clients can count them without listing them.
 #[tokio::test]
 async fn the_agent_record_counts_its_background_tasks() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1238,7 +1179,6 @@ async fn the_agent_record_counts_its_background_tasks() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A listed task without its daemon-stamped `started_at`.
 fn strip_started(task: &Value) -> Value {
     let mut t = task.clone();
     if let Some(o) = t.as_object_mut() {
@@ -1327,7 +1267,6 @@ async fn import_keeps_native_archive_in_sync_across_switches() -> anyhow::Result
     };
     e.call("agent.archive", json!({"id": id})).await?;
     assert_eq!(ids("thread/archive"), ["thread-1", "thread-named"]);
-    // A previous session can disappear while the chat is archived.
     std::fs::write(e.dir.path().join("repo/missing-thread"), "thread-named")?;
     e.call("agent.unarchive", json!({"id": id})).await?;
     assert_eq!(ids("thread/unarchive"), ["thread-1", "thread-named"]);
@@ -1349,9 +1288,6 @@ async fn import_keeps_chat_archived_when_current_restore_fails() -> anyhow::Resu
     Ok(())
 }
 
-/// TS codex-app-server-agent "imports the native Codex thread name" and agent-manager
-/// "imports a Codex thread title and retains local renames on reload": the thread's
-/// trimmed name wins over its first prompt; a blank or missing name falls back to it.
 #[tokio::test]
 async fn import_keeps_the_codex_thread_name() -> anyhow::Result<()> {
     let cases = [
@@ -1380,8 +1316,6 @@ async fn import_keeps_the_codex_thread_name() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS codex-custom-provider-import e2e: "import preserves the Codex thread model, reasoning
-/// effort, and Plan mode".
 #[tokio::test]
 async fn import_keeps_the_codex_thread_model_effort_and_plan_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1452,7 +1386,6 @@ async fn import_keeps_the_codex_thread_model_effort_and_plan_mode() -> anyhow::R
     assert_eq!(mode["mode"], "plan");
     assert_eq!(mode["settings"]["model"], "gpt-big");
     assert_eq!(mode["settings"]["reasoning_effort"], "high");
-    // gpt-big offers no Speed, so none is asked for (TS `service_tier: "default"`).
     assert_eq!(turns[0]["params"]["serviceTier"], "default");
     assert_eq!(turns[1]["params"]["collaborationMode"]["mode"], "default");
     assert_eq!(
@@ -1499,7 +1432,6 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
                 .is_some_and(|m| m.contains("boom"))),
         "{items:?}"
     );
-    // The next prompt starts a new app-server and resumes the thread.
     e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
         .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
@@ -1518,8 +1450,6 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
     Ok(())
 }
 
-// provider-instances.test.ts and codex-app-server-agent.ts `resolveResumeModelProvider`: Codex
-// refuses a thread whose saved provider the launch does not define.
 #[tokio::test]
 async fn an_account_with_its_own_endpoint_resumes_a_thread_on_the_provider_it_was_saved_with()
 -> anyhow::Result<()> {
@@ -1528,7 +1458,6 @@ async fn an_account_with_its_own_endpoint_resumes_a_thread_on_the_provider_it_wa
     )
     .await?;
     let a = e.create_on("work", "crash now").await?;
-    // `work` is what an earlier version saved; a thread of the user's own login is on `openai`.
     let cases = [
         ("paseo:work", "paseo:work"),
         ("work", "work"),
@@ -1572,7 +1501,6 @@ async fn removing_an_account_stops_its_agents_and_no_others() -> anyhow::Result<
     assert_eq!(status(&e, &kept.id).await?, "running");
     let list = e.call("provider.list", json!({"probe": false})).await?;
     assert_eq!(two(&list), None);
-    // Its conversation stays readable, and it cannot start again.
     assert!(!e.items(&gone.id).await?.is_empty());
     e.call("agent.prompt", json!({"id": gone.id, "text": "hi"}))
         .await
@@ -1692,7 +1620,6 @@ async fn paths_and_disabled_skills_load_nothing() -> anyhow::Result<()> {
         .await?;
     e.wait(&a.id).await?;
 
-    // `/retired` names a skill Codex lists as disabled; `/docs/api.md` is a path.
     let log = e.log();
     let input = sent(&log, "turn/start")[0]["params"]["input"].clone();
     assert_eq!(input.as_array().map(Vec::len), Some(1), "{input}");
@@ -1714,7 +1641,6 @@ async fn a_steer_with_a_skill_mention_waits_for_the_next_turn() -> anyhow::Resul
     assert_eq!(r["steered"], false);
     assert!(sent(&e.log(), "turn/steer").is_empty(), "not injected");
 
-    // The running turn ends; the queued steer runs as the next turn, which loads the skill.
     let r = e
         .call("agent.steer", json!({"id": a.id, "text": "please finish"}))
         .await?;
@@ -1800,7 +1726,6 @@ async fn codex_provider_parity_plan_compaction() -> anyhow::Result<()> {
             });
             e.call("agent.permission.respond", response).await?;
             e.wait(&a.id).await?;
-            // An old Implement tap after dismissal or approval cannot start another turn.
             let stale =
                 json!({"id":a.id,"request_id":perm.data["request_id"],"option_id":"implement"});
             assert!(e.call("agent.permission.respond", stale).await.is_err());
@@ -1892,17 +1817,13 @@ async fn context_usage_tracks_last_turn_across_compaction() -> anyhow::Result<()
     Ok(())
 }
 
-// ----- UserPromptSubmit hook rejections (TS "Codex prompt hook rejection") -----
-
 const DEFAULT_HOOK_REJECTION: &str = "Prompt rejected by a UserPromptSubmit hook.";
 
-/// A `hook/completed` notification for the fake's `script:` mode.
 fn hook(thread: &str, turn: Value, event: &str, status: &str, entries: Value) -> Value {
     json!(["hook/completed", {"threadId": thread, "turnId": turn,
         "run": {"eventName": event, "status": status, "entries": entries}}])
 }
 
-/// A blocked or stopped `userPromptSubmit` hook on the running turn.
 fn rejects(status: &str, kind: &str, text: &str) -> Value {
     hook(
         "@THREAD@",
@@ -1913,7 +1834,6 @@ fn rejects(status: &str, kind: &str, text: &str) -> Value {
     )
 }
 
-/// An item's start and completion.
 fn item(thread: &str, turn: Value, item: Value) -> [Value; 2] {
     let params = json!({"threadId": thread, "turnId": turn, "item": item});
     [
@@ -1937,7 +1857,6 @@ fn script(notify: Vec<Value>, status: &str, error: Value) -> String {
     )
 }
 
-/// Run a scripted turn; the finished agent and its error messages.
 async fn scripted(e: &Env, notify: Vec<Value>) -> anyhow::Result<(Agent, Vec<String>)> {
     scripted_as(e, notify, "completed", Value::Null).await
 }
@@ -1958,7 +1877,6 @@ async fn scripted_as(
     Ok((done, errors))
 }
 
-/// TS "shows a $status queued follow-up without failing accepted work in the same turn".
 #[tokio::test]
 async fn a_rejected_follow_up_shows_without_failing_accepted_work() -> anyhow::Result<()> {
     for (status, kind) in [("blocked", "feedback"), ("stopped", "stop")] {
@@ -2021,7 +1939,6 @@ async fn hook_feedback_is_trimmed_and_joined_or_uses_the_fallback() -> anyhow::R
     Ok(())
 }
 
-/// TS "does not fail the foreground turn for an unrelated hook".
 #[tokio::test]
 async fn unrelated_hooks_neither_show_nor_fail_the_turn() -> anyhow::Result<()> {
     for (event, status, turn, thread) in [
@@ -2061,7 +1978,6 @@ fn accepts_input(thread: &str, turn: &str) -> [Value; 2] {
     )
 }
 
-/// TS "fails a fully $status manager run and permits a corrected submission".
 #[tokio::test]
 async fn a_fully_rejected_prompt_fails_and_a_corrected_one_runs() -> anyhow::Result<()> {
     let reason = "Remove the disallowed text and retry.";
@@ -2069,7 +1985,6 @@ async fn a_fully_rejected_prompt_fails_and_a_corrected_one_runs() -> anyhow::Res
         let e = env().await?;
         let (a, errors) = scripted(&e, vec![rejects(status, kind, reason)]).await?;
         assert_eq!(a.status, AgentStatus::Error, "{status}");
-        // The hook's notification, then the failed turn's error.
         assert_eq!(errors, [reason, reason], "{status}");
         e.call("agent.prompt", json!({"id": a.id, "text": "corrected"}))
             .await?;
@@ -2084,7 +1999,6 @@ async fn a_fully_rejected_prompt_fails_and_a_corrected_one_runs() -> anyhow::Res
     Ok(())
 }
 
-/// TS "provides an actionable failure when the blocking hook has no feedback".
 #[tokio::test]
 async fn a_rejection_without_feedback_fails_with_an_actionable_message() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2101,7 +2015,6 @@ async fn a_rejection_without_feedback_fails_with_an_actionable_message() -> anyh
     Ok(())
 }
 
-/// TS "retains the first supplied rejection reason".
 #[tokio::test]
 async fn a_rejected_turn_fails_with_the_first_supplied_reason() -> anyhow::Result<()> {
     for (first, second, expected) in [
@@ -2125,7 +2038,6 @@ async fn a_rejected_turn_fails_with_the_first_supplied_reason() -> anyhow::Resul
     Ok(())
 }
 
-/// TS "keeps an accepted input successful when rejected input arrives $order it".
 #[tokio::test]
 async fn accepted_input_keeps_a_turn_with_a_rejection_successful() -> anyhow::Result<()> {
     for accept_first in [false, true] {
@@ -2144,7 +2056,6 @@ async fn accepted_input_keeps_a_turn_with_a_rejection_successful() -> anyhow::Re
     Ok(())
 }
 
-/// TS "preserves native $status outcomes after a rejected prompt".
 #[tokio::test]
 async fn native_turn_outcomes_win_over_a_rejection() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2167,8 +2078,6 @@ async fn native_turn_outcomes_win_over_a_rejection() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS "does not count foreign input as accepted work" and "does not count
-/// pre-prompt $housekeeping as accepted task work".
 #[tokio::test]
 async fn foreign_input_and_housekeeping_are_not_accepted_work() -> anyhow::Result<()> {
     let compaction = json!({"type": "contextCompaction", "id": "pre-prompt-compaction"});

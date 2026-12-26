@@ -1,5 +1,3 @@
-//! Method and topic registration (API.md, cluster section).
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,20 +22,14 @@ use crate::runtime::{
 };
 use crate::state::{ClusterCmd, ClusterState, Entry, LinkInfo, MemberInfo, link_key};
 
-/// HTTP path of the join handshake. It is not a WebSocket method because the
-/// joining host has no token yet, only the invite secret.
 pub const ACCEPT_PATH: &str = "/cluster/accept";
-/// HTTP path where a host whose link dial was refused asks whether it was
-/// removed while away (its revoked token no longer opens a connection).
 pub const REMOVED_PATH: &str = "/cluster/removed";
 
-/// Body of `POST /cluster/removed`: the asking host's own link secret.
 #[derive(Serialize, Deserialize)]
 pub struct RemovedParams {
     pub token: String,
 }
 
-/// Reply of `POST /cluster/removed`.
 #[derive(Serialize, Deserialize)]
 pub struct RemovedResult {
     pub removed: bool,
@@ -110,7 +102,6 @@ struct RenameResult {
     name: String,
 }
 
-/// A name the CLI and app show and `--host` takes: trimmed, 1–64 characters, no control characters.
 fn clean_host_name(raw: &str) -> ApiResult<String> {
     let name = raw.trim();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -128,31 +119,23 @@ struct LeaveParams {
     force: bool,
 }
 
-/// Body of `POST /cluster/accept`.
 #[derive(Serialize, Deserialize)]
 struct AcceptParams {
-    /// The invite secret from the join code.
     secret: String,
     host_id: String,
     name: String,
     #[serde(default)]
     address: Option<String>,
     version: String,
-    /// Cluster capabilities the joiner has ([`ACCOUNTS_CAPABILITY`]);
-    /// absent from older builds.
     #[serde(default)]
     capabilities: Vec<String>,
-    /// The joiner holds accounts besides the owner. They and their tokens
-    /// would reach every member, so no member may lack [`ACCOUNTS_CAPABILITY`].
     #[serde(default)]
     accounts: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct AcceptResult {
-    /// Host id of the accepting member.
     host: String,
-    /// Secret of the joining host's `link:<host>` token.
     token: String,
     entries: Vec<Entry>,
 }
@@ -235,8 +218,6 @@ fn info(state: &ClusterState) -> ApiResult<ClusterInfo> {
     })
 }
 
-/// Waits up to 5s for this host's own removal to arrive, for a leave whose
-/// reply was lost.
 async fn removal_arrives(c: &Cluster) -> bool {
     let me = c.me().to_string();
     let mut rx = c.log.watch();
@@ -247,8 +228,6 @@ async fn removal_arrives(c: &Cluster) -> bool {
     )
 }
 
-/// The live member a `link:<host>` caller speaks for (core verifies link
-/// tokens as `Caller::Peer`).
 fn link_peer(c: &Cluster, caller: &Caller) -> ApiResult<String> {
     let Caller::Peer { host } = caller else {
         return Err(ApiError::forbidden("only cluster links may call this"));
@@ -261,12 +240,6 @@ fn link_peer(c: &Cluster, caller: &Caller) -> ApiResult<String> {
     Ok(host.clone())
 }
 
-/// May a call forwarded by link peer `peer` run as `caller`? `hops` counts
-/// the links crossed so far, so `hops <= 1` means `peer` is where the call
-/// started, and an agent or daemon caller must belong to `peer`. Over more
-/// hops the origin cannot be checked without per-host signatures, since every
-/// relay rewrites nothing but the hop count; the caller must then at least
-/// name another host, never this one (whose agents never arrive by link).
 fn check_origin(c: &Cluster, peer: &str, caller: &Caller, hops: u32) -> ApiResult<()> {
     let host = match caller {
         Caller::Agent { host, .. } | Caller::Peer { host } => host,
@@ -286,8 +259,6 @@ fn check_origin(c: &Cluster, peer: &str, caller: &Caller, hops: u32) -> ApiResul
     Ok(())
 }
 
-/// Host ids look like `hst_<16 lowercase hex>` (`new_id("hst")`). Anything
-/// else could pass for `local` or break `<host>/<agent>` refs.
 fn valid_host_id(id: &str) -> bool {
     id.strip_prefix("hst_").is_some_and(|hex| {
         hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -300,11 +271,6 @@ fn already_in_cluster(id: &str) -> ApiError {
     ))
 }
 
-/// The join handshake on the inviting host. Every check runs before the
-/// invite is spent and before anything is written. The invite remembers the
-/// host that spent it, so a joiner that never got the reply (timeout, a crash
-/// on either side) can retry with the same code: the retry replaces the link
-/// token the lost reply carried.
 async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
     let Some(retry) = c.invite_status(&p.secret, &p.host_id).await? else {
         return Err(ApiError::forbidden("invalid, expired or used invite"));
@@ -315,7 +281,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             p.host_id
         )));
     }
-    // Another version may join; it shows `update_required` until updated (V3 W3).
     if p.version != c.ctx.version {
         tracing::info!(
             host = p.host_id,
@@ -333,7 +298,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             p.host_id
         )));
     }
-    // A member recorded at this host's own listener dials this host: it can never link.
     if let Some(address) = &p.address
         && crate::code::is_listen_address(address, c.ctx.config.server.listen.primary())
     {
@@ -341,10 +305,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             "address {address} is this host's own listener; it cannot be a member's address"
         )));
     }
-    // An older build cannot parse an account and takes any client token for
-    // full access. It never receives either (`for_older_build`), so the
-    // checks below refuse joins that could not work, and a join that races
-    // past them (an account arriving meanwhile) still leaks nothing.
     let joiner_has_accounts = p.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY);
     let record_has_accounts = !state.accounts().is_empty()
         || state
@@ -383,8 +343,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
         return Err(ApiError::forbidden("invalid, expired or used invite"));
     }
     let link_name = format!("{LINK_TOKEN_PREFIX}{}", p.host_id);
-    // A token from an earlier attempt whose reply was lost: nobody may hold
-    // its secret. Revoked here and, if it replicated, in the record.
     c.ctx.auth.revoke(&link_name).await.map_err(internal)?;
     let now = now_ms();
     let mut cmds: Vec<ClusterCmd> = state
@@ -398,7 +356,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
         .collect();
     let (_, token) = c.ctx.auth.issue_link(&p.host_id).await.map_err(internal)?;
     if member.is_none() {
-        // One commit: a member without its link could never sync.
         cmds.push(ClusterCmd::AddMember {
             host_id: p.host_id.clone(),
             name: state.unique_member_name(&p.name),
@@ -413,8 +370,6 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
     if !cmds.is_empty() {
         c.log.propose_all(cmds).await?;
     }
-    // Committed: the joiner needs the reply more than the record needs the
-    // new token now (the token sync task retries on the next change).
     if let Err(e) = c.sync_tokens().await {
         tracing::warn!("token sync after accept: {e}");
     }
@@ -448,8 +403,6 @@ async fn accept_http(State(c): State<Arc<Cluster>>, Json(p): Json<AcceptParams>)
     }
 }
 
-/// `removed` only for the revoked link token of a member the record shows
-/// removed; any other token (forged, live, unknown) gets the same `false`.
 async fn removed_http(State(c): State<Arc<Cluster>>, Json(p): Json<RemovedParams>) -> Response {
     Json(RemovedResult {
         removed: c.is_removed_link(&p.token),
@@ -457,7 +410,6 @@ async fn removed_http(State(c): State<Arc<Cluster>>, Json(p): Json<RemovedParams
     .into_response()
 }
 
-/// Run the handshake against the inviting member at `address` (a WebSocket URL).
 async fn post_accept(
     home: &std::path::Path,
     address: &str,
@@ -545,12 +497,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     return Err(already_in_cluster(&cur.id));
                 }
                 let address = advertised(p.address.as_deref(), c.default_address.clone());
-                // The link token before the record: a record committed
-                // without one would be stuck. A dangling token from an
-                // earlier failed attempt goes first.
                 c.sweep_link_tokens().await?;
                 c.mint_link_token().await?;
-                // One commit: a cluster without this host as a member is stuck.
                 c.log
                     .propose_all(vec![
                         ClusterCmd::Create {
@@ -624,7 +572,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                         code.cluster
                     )));
                 }
-                // Secret first: the state merge starts link tasks, which need it.
                 c.set_link_secret(res.token).await?;
                 c.log
                     .merge_remote(res.entries, Some(res.host))
@@ -672,7 +619,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     .await?;
                 let state = c.log.state();
                 if state.get(&key).is_some_and(|e| e.removed) {
-                    // Only when a removal stamped later than this host's clock won.
                     return Err(ApiError::conflict(format!(
                         "a newer unlink of {peer} won; check the clocks and retry"
                     )));
@@ -692,8 +638,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             async move {
                 let state = c.log.state();
                 info(&state)?;
-                // Names resolve like `--host`; a pair that was never linked is
-                // `not_found` instead of a tombstone for a link nobody made.
                 let a = p
                     .peer
                     .map_or_else(|| c.me().into(), |h| c.resolve(&state, &h));
@@ -730,8 +674,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 if state.member(&p.host).is_none() {
                     return Err(ApiError::not_found(format!("no member {}", p.host)));
                 }
-                // One commit, so every host (the removed one included, by
-                // farewell) sees the links go with the member.
                 let mut cmds: Vec<ClusterCmd> = state
                     .links()
                     .into_iter()
@@ -741,12 +683,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 cmds.push(ClusterCmd::RemoveMember {
                     host_id: p.host.clone(),
                 });
-                // Its link token and every client token it issued are revoked
-                // in the same commit: this call is often forwarded from the
-                // leaving host, whose disconnect may cancel it right after.
-                // Not the `link:` tokens it minted when it accepted other
-                // hosts' joins: those are theirs, and revoking them would cut
-                // every host that joined through it out of the cluster.
                 let link_name = format!("{LINK_TOKEN_PREFIX}{}", p.host);
                 let now = now_ms();
                 cmds.extend(
@@ -765,7 +701,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                         }),
                 );
                 c.log.propose_all(cmds).await?;
-                // Locally too, for tokens the record does not hold yet.
                 c.ctx
                     .auth
                     .revoke(&format!("{LINK_TOKEN_PREFIX}{}", p.host))
@@ -795,9 +730,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     .members()
                     .iter()
                     .any(|m| !m.removed && m.host_id != c.me());
-                // The last member has no one to tell.
                 if state.is_live_member(c.me()) && others {
-                    // Have a neighbour record the removal so the others learn it.
                     let me = Caller::Peer {
                         host: c.me().into(),
                     };
@@ -808,9 +741,6 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                             .forward_call(&peer, me.clone(), "cluster.remove_host", params, 0)
                             .await
                             .map(|_| ());
-                        // The neighbour revokes this host's link token, which can
-                        // close the connection before the reply arrives. The
-                        // removal still reaches this host (by flood or farewell).
                         if told.is_err() && removal_arrives(&c).await {
                             told = Ok(());
                         }

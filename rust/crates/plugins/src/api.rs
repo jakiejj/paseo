@@ -1,5 +1,3 @@
-//! `plugin.*` and `usage.*` methods and the `usage.report` topic.
-
 use std::sync::Arc;
 
 use paseo_core::Permission;
@@ -17,9 +15,7 @@ use crate::registry::{PluginEntry, Plugins};
 use crate::usage::{ListOptions, ReportEntry, UsageEngine};
 
 pub const USAGE_TOPIC: &str = "usage.report";
-/// The event `usage.list` sends per report: `{id, event: "usage.report", data: <report>}`.
 pub const USAGE_EVENT: &str = "usage.report";
-/// Host capability clients check before using `usage.*`.
 pub const USAGE_CAPABILITY: &str = "usage";
 pub const NATIVE_PLUGIN_MANAGEMENT_CAPABILITY: &str = "native_plugin_management";
 const LOG_TAIL_MAX: usize = 2000;
@@ -72,8 +68,6 @@ struct UsageList {
     reports: Vec<ReportEntry>,
 }
 
-/// Tell the agent runtime, in this process or the agent session holder, to read the plugin
-/// settings again, so the providers it launches follow them.
 async fn runtime_reads_settings(ctx: &Ctx) -> ApiResult<()> {
     ctx.provider_plugins_reload(&Caller::Internal).await
 }
@@ -165,8 +159,6 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
                 if a.agent_id.is_some() && a.ids.is_some() {
                     return Err(ApiError::bad_request("agent_id and ids cannot be combined"));
                 }
-                // Each report goes out as a call event as soon as it is ready; all of them
-                // before the reply.
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let list = e.list(
                     &req.ctx,

@@ -1,19 +1,10 @@
-//! Session and turn metrics of a Claude result, ported function by function from
-//! `providers/claude/metrics.ts` and the formatters it uses from `providers/metrics.ts` and
-//! `providers/turn-metrics.ts`. Pure: no `crate::` imports, so the port check builds this file.
-//!
-//! The worker publishes only the session metrics (`paseo_session_metrics`); the turn metrics are
-//! kept for the same branches of the TS meter and checked with it.
-
 use serde_json::{Value, json};
 
-/// JS `Math.round`: a half goes up, so `-2.5` becomes `-2`.
 fn js_round(x: f64) -> f64 {
     let floor = x.floor();
     if x - floor >= 0.5 { floor + 1.0 } else { floor }
 }
 
-/// JS `Number.prototype.toString()` for the values metrics print.
 fn number_string(x: f64) -> String {
     if x.is_nan() {
         return "NaN".into();
@@ -27,7 +18,6 @@ fn number_string(x: f64) -> String {
     if x < 0.0 {
         return format!("-{}", number_string(-x));
     }
-    // Rust's `{:e}` gives the shortest digits that read back as `x`, as JS does.
     let sci = format!("{x:e}");
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
@@ -51,8 +41,6 @@ fn number_string(x: f64) -> String {
     }
 }
 
-/// JS `Number.prototype.toFixed(digits)`. The spec rounds the exact binary value and takes the
-/// larger candidate on a tie, where Rust's `{:.N}` rounds a tie to even.
 fn to_fixed(x: f64, digits: usize) -> String {
     if x.abs().is_nan() || x.abs() >= 1e21 {
         return number_string(x);
@@ -60,7 +48,6 @@ fn to_fixed(x: f64, digits: usize) -> String {
     if x < 0.0 {
         return format!("-{}", to_fixed(-x, digits));
     }
-    // Every double has a finite decimal expansion, at most 1074 fractional digits.
     let exact = format!("{:.1100}", x.abs());
     let (int_part, frac) = exact.split_once('.').unwrap_or((&exact, ""));
     let mut kept: Vec<u8> = int_part.bytes().chain(frac.bytes().take(digits)).collect();
@@ -90,8 +77,6 @@ fn to_fixed(x: f64, digits: usize) -> String {
     }
 }
 
-/// The JS values JSON cannot hold cross from JS as markers: `{"$undefined": true}` for
-/// `undefined`, `{"$num": ...}` for NaN, the infinities and -0. A CLI message never has one.
 fn is_undefined_marker(value: &Value) -> bool {
     value
         .as_object()
@@ -104,13 +89,10 @@ fn is_number_marker(value: &Value) -> bool {
         .is_some_and(|o| o.len() == 1 && o.contains_key("$num"))
 }
 
-/// A plain JS object (not an array, null or a marker).
 fn object(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| v.is_object() && !is_undefined_marker(v) && !is_number_marker(v))
 }
 
-/// `value[key]` as JS reads a property that is not optional: null and undefined throw, any
-/// other non-object has no such property.
 fn prop<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>, String> {
     if value.is_null() {
         return Err(format!(
@@ -127,7 +109,6 @@ fn prop<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>, String> {
         .filter(|v| !is_undefined_marker(v)))
 }
 
-/// `value?.[key]`: a null, undefined or non-object has no property.
 fn opt_prop<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     object(value)?
         .as_object()?
@@ -135,7 +116,6 @@ fn opt_prop<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
         .filter(|v| !is_undefined_marker(v))
 }
 
-/// `"key" in value`: throws for a primitive, as JS does.
 fn has_key(value: &Value, key: &str) -> Result<bool, String> {
     if is_undefined_marker(value) {
         return Err(format!(
@@ -167,7 +147,6 @@ fn has_key(value: &Value, key: &str) -> Result<bool, String> {
     }
 }
 
-/// A JS number read from a value: a JSON number, or a `$num` marker.
 fn num(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64(),
@@ -182,7 +161,6 @@ fn num(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-/// JS truthiness of an optional value (`!message.usage`).
 fn truthy(value: Option<&Value>) -> bool {
     match value {
         None => false,
@@ -196,7 +174,6 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// The JS number a value holds as JSON, with the markers for what JSON cannot hold.
 fn js_number(n: f64) -> Value {
     if n.is_nan() {
         json!({"$num": "NaN"})
@@ -209,7 +186,6 @@ fn js_number(n: f64) -> Value {
     }
 }
 
-/// `amount` (`providers/claude/metrics.ts`): a finite, non-negative number, else null.
 fn amount(value: Option<&Value>) -> Option<f64> {
     num(value).filter(|v| v.is_finite() && *v >= 0.0)
 }
@@ -221,7 +197,6 @@ fn metric_value(label: &str, value: &str, tone: Option<&str>) -> Value {
     }
 }
 
-/// `formatMetricDuration` (`providers/metrics.ts`).
 pub fn format_metric_duration(ms: f64) -> Result<Option<String>, String> {
     if !ms.is_finite() || ms < 0.0 {
         return Ok(None);
@@ -241,7 +216,6 @@ pub fn format_metric_duration(ms: f64) -> Result<Option<String>, String> {
     )))
 }
 
-/// `formatMetricTokens` (`providers/metrics.ts`).
 pub fn format_metric_tokens(tokens: f64) -> Result<String, String> {
     if !tokens.is_finite() || tokens <= 0.0 {
         return Ok("0".into());
@@ -260,7 +234,6 @@ pub fn format_metric_tokens(tokens: f64) -> Result<String, String> {
     ))
 }
 
-/// `formatTokenPair` (`providers/metrics.ts`).
 pub fn format_token_pair(input: f64, output: f64) -> Result<String, String> {
     Ok(format!(
         "{} ↑ · {} ↓",
@@ -269,7 +242,6 @@ pub fn format_token_pair(input: f64, output: f64) -> Result<String, String> {
     ))
 }
 
-/// `formatMetricCost` (`providers/metrics.ts`).
 pub fn format_metric_cost(usd: f64) -> Result<Option<String>, String> {
     if !usd.is_finite() || usd <= 0.0 {
         return Ok(None);
@@ -277,7 +249,6 @@ pub fn format_metric_cost(usd: f64) -> Result<Option<String>, String> {
     if usd < 0.0005 {
         return Ok(Some("<$0.001".into()));
     }
-    // 0.9995 is where three decimals would round up to "$1.000".
     Ok(Some(if usd < 0.9995 {
         format!("${}", to_fixed(usd, 3))
     } else {
@@ -285,7 +256,6 @@ pub fn format_metric_cost(usd: f64) -> Result<Option<String>, String> {
     }))
 }
 
-/// `computeCacheHitPercent` (`providers/metrics.ts`) over the three counters, each already read.
 fn cache_hit_percent(
     input: Option<f64>,
     cache_read: Option<f64>,
@@ -303,7 +273,6 @@ fn cache_hit_percent(
     (prompt > 0.0).then(|| js_round((cache_read / prompt) * 100.0))
 }
 
-/// `computeCacheHitPercent` (`providers/metrics.ts`).
 pub fn compute_cache_hit_percent(tokens: Value) -> Result<Option<f64>, String> {
     let input = num(prop(&tokens, "input")?);
     let cache_read = num(prop(&tokens, "cacheRead")?);
@@ -311,16 +280,13 @@ pub fn compute_cache_hit_percent(tokens: Value) -> Result<Option<f64>, String> {
     Ok(cache_hit_percent(input, cache_read, cache_write))
 }
 
-/// `cacheHitTone` (`providers/metrics.ts`): the tone of a cache hit, `ok` from 50 percent.
 fn cache_hit_tone(percent: f64) -> Option<&'static str> {
     (percent >= 50.0).then_some("ok")
 }
 
-/// `tokensMetric` (`providers/turn-metrics.ts`).
 pub fn tokens_metric(tokens: Value) -> Result<Vec<Value>, String> {
     let input = num(prop(&tokens, "input")?);
     let output = num(prop(&tokens, "output")?);
-    // A missing counter is NaN in JS, and NaN is not <= 0.
     let total = match (input, output) {
         (Some(i), Some(o)) => i + o,
         _ => f64::NAN,
@@ -332,7 +298,6 @@ pub fn tokens_metric(tokens: Value) -> Result<Vec<Value>, String> {
     Ok(vec![metric_value("Tokens", &pair, None)])
 }
 
-/// `cacheMetric` (`providers/turn-metrics.ts`).
 pub fn cache_metric(tokens: Value, label: String) -> Result<Vec<Value>, String> {
     let Some(percent) = compute_cache_hit_percent(tokens)? else {
         return Ok(vec![]);
@@ -342,7 +307,6 @@ pub fn cache_metric(tokens: Value, label: String) -> Result<Vec<Value>, String> 
     Ok(vec![metric_value(&label, &value, tone)])
 }
 
-/// `costMetric` (`providers/turn-metrics.ts`).
 pub fn cost_metric(usd: Option<f64>) -> Result<Vec<Value>, String> {
     let value = match usd {
         Some(usd) => format_metric_cost(usd)?,
@@ -353,7 +317,6 @@ pub fn cost_metric(usd: Option<f64>) -> Result<Vec<Value>, String> {
         .unwrap_or_default())
 }
 
-/// `turnTokens` (`providers/claude/metrics.ts`): the main loop's tokens for the turn.
 fn turn_tokens(result: &Value) -> Option<(f64, f64, f64, f64)> {
     let usage = prop(result, "usage").ok().flatten();
     let input = amount(opt_prop(usage, "input_tokens"));
@@ -367,8 +330,6 @@ fn turn_tokens(result: &Value) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
-/// `sessionTokens` (`providers/claude/metrics.ts`): every model the session called. Object.values
-/// of `modelUsage ?? {}`: an object's values, an array's items, a string's characters.
 fn session_tokens(result: &Value) -> Option<(f64, f64)> {
     let model_usage = prop(result, "modelUsage").ok().flatten();
     let entries: Vec<Value> = match model_usage {
@@ -388,32 +349,24 @@ fn session_tokens(result: &Value) -> Option<(f64, f64)> {
     Some((input, output))
 }
 
-/// `ClaudeResultMeter` (`providers/claude/metrics.ts`): reads results in the order one query()
-/// reports them. The SDK reports cost as a running total for the query.
 #[derive(Default)]
 pub struct ClaudeResultMeter {
     total_cost_usd: Option<f64>,
 }
 
 impl ClaudeResultMeter {
-    /// `new ClaudeResultMeter()`. The constructor cannot fail; the Result is the port's shape.
     pub fn new() -> Result<Self, String> {
         Ok(Self::default())
     }
 
-    /// `ClaudeResultMeter.queryStarted`: a new query() may start its running total from a saved
-    /// one, so no change is known yet.
     pub fn query_started(&mut self) -> Result<(), String> {
         self.total_cost_usd = None;
         Ok(())
     }
 
-    /// `ClaudeResultMeter.observe`: `{turn, session}`, where `session` is null for a result whose
-    /// totals are not the session's.
     pub fn observe(&mut self, result: Value, model: Option<String>) -> Result<Value, String> {
         let total = amount(prop(&result, "total_cost_usd")?);
         let previous = self.total_cost_usd;
-        // A crashed run reports zero; keep counting from the last real total.
         if let Some(total) = total.filter(|t| *t > 0.0) {
             self.total_cost_usd = Some(total);
         }
@@ -466,7 +419,6 @@ impl ClaudeResultMeter {
     }
 }
 
-/// `duration` (`providers/claude/metrics.ts`).
 fn duration_metric(label: &str, ms: Option<f64>) -> Result<Vec<Value>, String> {
     let value = match ms {
         Some(ms) => format_metric_duration(ms)?,
@@ -478,7 +430,6 @@ fn duration_metric(label: &str, ms: Option<f64>) -> Result<Vec<Value>, String> {
         .unwrap_or_default())
 }
 
-/// JS `String.prototype.trim`: JS's white space and line terminators, which differ from Rust's.
 fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| {
         matches!(
@@ -495,15 +446,12 @@ fn js_trim(s: &str) -> &str {
     })
 }
 
-/// `readTrimmedString` (`providers/claude/agent.ts`).
 fn read_trimmed_string(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
     let trimmed = js_trim(text);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// `extractContextWindowSize` (`providers/claude/agent.ts`). modelUsage accumulates every model
-/// the session used, so only the active model describes this turn's context capacity.
 fn extract_context_window_size(model_usage: Option<&Value>, model_id: Option<&str>) -> Option<f64> {
     let entry = model_id
         .filter(|m| !m.is_empty())
@@ -511,7 +459,6 @@ fn extract_context_window_size(model_usage: Option<&Value>, model_id: Option<&st
     num(opt_prop(object(entry), "contextWindow")).filter(|w| w.is_finite() && *w > 0.0)
 }
 
-/// `StreamRequestInputUsage` (`providers/claude/agent.ts`).
 #[derive(Clone, Copy)]
 struct StreamRequestInputUsage {
     input_tokens: f64,
@@ -519,12 +466,10 @@ struct StreamRequestInputUsage {
     cache_read_input_tokens: f64,
 }
 
-/// `readUsageCount` (`providers/claude/agent.ts`): a finite, non-negative count, else undefined.
 fn read_usage_count(usage: Option<&Value>, key: &str) -> Option<f64> {
     num(opt_prop(usage, key)).filter(|v| v.is_finite() && *v >= 0.0)
 }
 
-/// `readStreamRequestInputUsage` (`providers/claude/agent.ts`).
 fn read_stream_request_input_usage(event: &Value) -> Option<StreamRequestInputUsage> {
     let usage = object(opt_prop(object(opt_prop(Some(event), "message")), "usage"))?;
     let input_tokens = read_usage_count(Some(usage), "input_tokens")?;
@@ -537,8 +482,6 @@ fn read_stream_request_input_usage(event: &Value) -> Option<StreamRequestInputUs
     })
 }
 
-/// `mergeStreamDeltaInputUsage` (`providers/claude/agent.ts`): a counter on the delta replaces
-/// the message_start value, a missing counter keeps it.
 fn merge_stream_delta_input_usage(
     current: StreamRequestInputUsage,
     event: &Value,
@@ -555,20 +498,16 @@ fn merge_stream_delta_input_usage(
     }
 }
 
-/// `readStreamRequestOutputTokens` (`providers/claude/agent.ts`).
 fn read_stream_request_output_tokens(event: &Value) -> Option<f64> {
     let output = opt_prop(object(opt_prop(Some(event), "usage")), "output_tokens");
     num(output).filter(|v| v.is_finite() && *v >= 0.0)
 }
 
-/// `readLastUsageIteration` (`providers/claude/agent.ts`): the last object of `usage.iterations`.
 fn read_last_usage_iteration(usage: Option<&Value>) -> Option<&Value> {
     let iterations = opt_prop(object(usage), "iterations")?.as_array()?;
     iterations.iter().rev().find_map(|item| object(Some(item)))
 }
 
-/// `readUsageTokenTotal` (`providers/claude/agent.ts`): the tokens of one request. A counter that
-/// is not a finite number counts as 0, and so does a negative one only through the sum.
 fn read_usage_token_total(usage: &Value) -> Option<f64> {
     let count = |key: &str| {
         num(opt_prop(Some(usage), key))
@@ -582,18 +521,14 @@ fn read_usage_token_total(usage: &Value) -> Option<f64> {
     (total > 0.0).then_some(total)
 }
 
-/// `readActiveUsageTokens` (`providers/claude/agent.ts`).
 fn read_active_usage_tokens(usage: Option<&Value>) -> Option<f64> {
     read_usage_token_total(read_last_usage_iteration(usage)?)
 }
 
-/// `readLegacyResultUsageTokens` (`providers/claude/agent.ts`).
 fn read_legacy_result_usage_tokens(usage: Option<&Value>) -> Option<f64> {
     read_usage_token_total(object(usage)?)
 }
 
-/// `ClaudeContextUsageState` (`providers/claude/agent.ts`): the context window's occupancy, from
-/// the stream's request counters, a compaction and each result. The fields are the class's.
 #[derive(Default)]
 pub struct ClaudeContextUsageState {
     context_window_max_tokens: Option<f64>,
@@ -604,7 +539,6 @@ pub struct ClaudeContextUsageState {
 }
 
 impl ClaudeContextUsageState {
-    /// `new ClaudeContextUsageState(initialContextWindowMaxTokens)`.
     pub fn new(initial_context_window_max_tokens: Option<f64>) -> Result<Self, String> {
         Ok(Self {
             context_window_max_tokens: initial_context_window_max_tokens,
@@ -612,7 +546,6 @@ impl ClaudeContextUsageState {
         })
     }
 
-    /// `beginTurn`: a new request's counters start afresh.
     pub fn begin_turn(&mut self) -> Result<(), String> {
         self.stream_request_input_usage = None;
         self.stream_request_output_tokens = None;
@@ -620,7 +553,6 @@ impl ClaudeContextUsageState {
         Ok(())
     }
 
-    /// `setInitialContextWindowMaxTokens`.
     pub fn set_initial_context_window_max_tokens(
         &mut self,
         context_window_max_tokens: Option<f64>,
@@ -629,7 +561,6 @@ impl ClaudeContextUsageState {
         Ok(())
     }
 
-    /// `recordModelUsage`: returns the window the session now uses.
     pub fn record_model_usage(
         &mut self,
         model_usage: Value,
@@ -641,7 +572,6 @@ impl ClaudeContextUsageState {
         Ok(self.context_window_max_tokens)
     }
 
-    /// `buildStreamUsageEvent`: the usage event of a `message_start` or `message_delta`.
     pub fn build_stream_usage_event(&mut self, event: Value) -> Result<Option<Value>, String> {
         if object(Some(&event)).is_none() {
             return Ok(None);
@@ -672,8 +602,6 @@ impl ClaudeContextUsageState {
             .map(|used| self.create_usage_updated_event(used)))
     }
 
-    /// `buildResultUsage`: the usage of a completed result, or `undefined` (the marker, as JSON
-    /// cannot hold it) when it has none. The finally block runs however the read goes.
     pub fn build_result_usage(
         &mut self,
         message: Value,
@@ -736,7 +664,6 @@ impl ClaudeContextUsageState {
         json!({"type": "usage_updated", "provider": "claude", "usage": usage})
     }
 
-    /// `buildCompactionUsageEvent`: a compaction leaves the context at its post-compaction size.
     pub fn build_compaction_usage_event(
         &mut self,
         post_tokens: Option<f64>,
@@ -755,9 +682,6 @@ impl ClaudeContextUsageState {
     }
 }
 
-/// `publishUsage` (`providers/claude/rs-worker-events.ts`): the `usage_update` a usage value
-/// sends, when it has both the context size and the window. Returns the update instead of
-/// sending it.
 pub fn publish_usage(usage: Option<Value>) -> Result<Option<Value>, String> {
     let used = opt_prop(usage.as_ref(), "contextWindowUsedTokens");
     let size = opt_prop(usage.as_ref(), "contextWindowMaxTokens");
@@ -771,8 +695,6 @@ pub fn publish_usage(usage: Option<Value>) -> Result<Option<Value>, String> {
     Ok(Some(update))
 }
 
-/// `readCompactionMetadata` (`providers/claude/agent.ts`): the first of the metadata objects the
-/// compact_boundary message carries, with its trigger and counters.
 pub fn read_compaction_metadata(source: Value) -> Result<Option<Value>, String> {
     let Some(source) = object(Some(&source)) else {
         return Ok(None);
@@ -781,7 +703,6 @@ pub fn read_compaction_metadata(source: Value) -> Result<Option<Value>, String> 
         let Some(metadata) = object(opt_prop(Some(source), key)) else {
             continue;
         };
-        // `??` falls through a null as well as an undefined counter.
         let nullish = |key: &str| opt_prop(Some(metadata), key).filter(|v| !v.is_null());
         let mut out = serde_json::Map::new();
         if let Some(trigger) = opt_prop(Some(metadata), "trigger").and_then(Value::as_str) {
@@ -800,8 +721,6 @@ pub fn read_compaction_metadata(source: Value) -> Result<Option<Value>, String> 
     Ok(None)
 }
 
-/// `readClaudeParentToolUseId` (`providers/claude/agent.ts`): the parent of a subagent's frame.
-/// A liveness tick for a tool still running names that tool, and is not a subagent's.
 pub fn read_claude_parent_tool_use_id(message: Value) -> Result<Option<String>, String> {
     if !has_key(&message, "parent_tool_use_id")? {
         return Ok(None);
@@ -817,19 +736,14 @@ pub fn read_claude_parent_tool_use_id(message: Value) -> Result<Option<String>, 
         .map(String::from))
 }
 
-/// The usage the worker publishes for the main conversation, as `ClaudeAgentSession` turns each
-/// message into events (`appendStreamEventEvents`, `appendSystemMessageEvents`,
-/// `appendResultEvents`) and `ClaudeWorkerEvents` publishes them.
 pub struct Usage {
     state: ClaudeContextUsageState,
     meter: ClaudeResultMeter,
-    /// The model the SDK's init reported (`lastRuntimeModel`).
     runtime_model: Option<String>,
 }
 
 impl Default for Usage {
     fn default() -> Self {
-        // Both constructors return Ok: the Result is the shape of the TS constructors' port.
         Self {
             state: ClaudeContextUsageState::new(None).unwrap_or_default(),
             meter: ClaudeResultMeter::new().unwrap_or_default(),
@@ -839,18 +753,14 @@ impl Default for Usage {
 }
 
 impl Usage {
-    /// `beginTurn`: a turn starts, as a prompt is sent or Claude starts one of its own.
     pub fn begin_turn(&mut self) {
         let _ = self.state.begin_turn();
     }
 
-    /// `resultMeter.queryStarted()`: a new CLI process starts its running cost total.
     pub fn query_started(&mut self) {
         let _ = self.meter.query_started();
     }
 
-    /// The configured model, at the start (the constructor in agent.ts) and once a change was
-    /// applied (`setModel`), with the window the catalog gives it.
     pub fn configure_model(&mut self, catalog_window: Option<f64>) {
         let _ = self
             .state
@@ -858,8 +768,6 @@ impl Usage {
         self.runtime_model = None;
     }
 
-    /// The init message (`captureSessionIdFromMessage`): the runtime model, and the window the
-    /// model catalog gives it, which seeds usage before the first result.
     pub fn observe_init(&mut self, model: &str, catalog_window: Option<f64>) {
         if self.runtime_model.as_deref() != Some(model)
             && let Some(window) = catalog_window
@@ -871,7 +779,6 @@ impl Usage {
         self.runtime_model = Some(model.to_string());
     }
 
-    /// Counts the cost of a result whose turn is already over, and shows nothing.
     pub fn observe_result(
         &mut self,
         msg: &Value,
@@ -884,14 +791,11 @@ impl Usage {
         self.meter.observe(msg.clone(), model).map(drop)
     }
 
-    /// The `usage_update` and `paseo_session_metrics` frames one message of the main conversation
-    /// sends, in the order the worker sends them.
     pub fn updates(
         &mut self,
         msg: &Value,
         configured_model: Option<&str>,
     ) -> Result<Vec<Value>, String> {
-        // A subagent's frames are its own (`translateSidechainFrameToEvents`).
         if read_claude_parent_tool_use_id(msg.clone())?.is_some() {
             return Ok(vec![]);
         }
@@ -930,7 +834,6 @@ impl Usage {
 mod tests {
     use super::*;
 
-    /// The result the TS meter tests build: a successful turn of two models.
     fn result(fields: Value) -> Value {
         let mut base = json!({
             "type": "result",
@@ -1023,7 +926,6 @@ mod tests {
             cost(&mut meter, json!({"total_cost_usd": 0.08})).as_deref(),
             Some("$0.030")
         );
-        // A crashed run zeroes the total; the next turn counts from the last real total.
         assert_eq!(
             cost(
                 &mut meter,
@@ -1035,7 +937,6 @@ mod tests {
             cost(&mut meter, json!({"total_cost_usd": 0.1})).as_deref(),
             Some("$0.020")
         );
-        // A cleared session restarts the total.
         assert_eq!(cost(&mut meter, json!({"total_cost_usd": 0.01})), None);
         assert_eq!(
             cost(&mut meter, json!({"total_cost_usd": 0.015})).as_deref(),

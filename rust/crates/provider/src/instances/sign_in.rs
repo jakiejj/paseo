@@ -1,8 +1,3 @@
-//! The line a user pastes into the host's terminal to sign an instance in. A port of
-//! `internal/sign-in-command.ts`.
-
-/// `command` as a line for the host's default shell. Leading `NAME=value` entries set the
-/// environment. `None` when that shell cannot express it or nothing is left to run.
 pub fn format_command(command: &[String], windows: bool) -> Option<String> {
     let mut env = vec![];
     for entry in command {
@@ -12,7 +7,6 @@ pub fn format_command(command: &[String], windows: bool) -> Option<String> {
         env.push(assignment);
     }
     let argv: Vec<&str> = command[env.len()..].iter().map(String::as_str).collect();
-    // Assignments alone would not sign in, only change the terminal they are typed into.
     if argv.is_empty() {
         return None;
     }
@@ -23,7 +17,6 @@ pub fn format_command(command: &[String], windows: bool) -> Option<String> {
     }
 }
 
-/// `/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s`
 fn assignment(entry: &str) -> Option<(&str, &str)> {
     let (name, value) = entry.split_once('=')?;
     let head = name.as_bytes().first()?;
@@ -58,14 +51,11 @@ fn quote_cmd(value: &str) -> String {
     if plain(value, "_.\\/:=@+-") {
         return value.to_owned();
     }
-    // A backslash before the closing quote would escape it for the program that parses the line.
     let trailing = value.len() - value.trim_end_matches('\\').len();
     format!("\"{value}{}\"", "\\".repeat(trailing))
 }
 
 fn format_cmd(env: &[(&str, &str)], argv: &[&str]) -> Option<String> {
-    // cmd.exe cannot quote the first four inside a typed line. The quotes around a child shell's
-    // command leave the rest to the shell it is typed into.
     let unquotable = if env.is_empty() {
         "\"%\r\n"
     } else {
@@ -83,7 +73,6 @@ fn format_cmd(env: &[(&str, &str)], argv: &[&str]) -> Option<String> {
     if env.is_empty() {
         return Some(command);
     }
-    // What `set` changes outlives the command in the terminal it is typed into, unlike a child's.
     let sets: String = env
         .iter()
         .map(|(name, value)| format!("set \"{name}={value}\" && "))
@@ -100,8 +89,6 @@ mod tests {
         format_command(&command, windows)
     }
 
-    // provider-instances.test.ts, "the sign-in command is a line that runs as written in the
-    // host's shell" and "offers no sign-in command that would only change the user's terminal".
     #[test]
     fn quotes_for_each_shell() {
         let command = ["DIR=/a b/it's", "claude", "auth", "login"];

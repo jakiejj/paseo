@@ -1,14 +1,3 @@
-//! A Bakery-shaped home (a cluster, a schedule and a heartbeat on a Codex
-//! agent, a workspace-target schedule, and a thread the agent is a member
-//! of) cut over to the agent session holder: the front keeps the host-owned
-//! cluster, schedules and threads, and their agent calls reach the one
-//! holder runtime. The runtime's other methods are forwarded to the holder
-//! and what neither serves is fenced. A workspace run creates, waits for and
-//! archives its agent in the holder; a thread post prompts its member there;
-//! the member answers with the token the holder issued, under the thread's
-//! membership and the agent scope rule. The cutover still refuses other
-//! providers.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -92,7 +81,6 @@ async fn fenced(
     Ok(())
 }
 
-/// One MCP JSON-RPC request to `url` with `token`, as an agent sends it.
 async fn mcp(url: &str, token: &str, body: Value) -> anyhow::Result<(u16, Value)> {
     let response = reqwest::Client::new()
         .post(url)
@@ -111,7 +99,6 @@ async fn mcp(url: &str, token: &str, body: Value) -> anyhow::Result<(u16, Value)
     ))
 }
 
-/// One MCP `tools/call` as the agent with `token`; returns its `result`.
 async fn tool(url: &str, token: &str, name: &str, arguments: Value) -> anyhow::Result<Value> {
     let (status, body) = mcp(
         url,
@@ -126,7 +113,6 @@ async fn tool(url: &str, token: &str, name: &str, arguments: Value) -> anyhow::R
     Ok(body["result"].clone())
 }
 
-/// A succeeded run of `schedule` that started at or after `since`.
 async fn succeeded(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Value> {
     tokio::time::timeout(TIMEOUT, async {
         loop {
@@ -168,7 +154,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .1;
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
-    // The legacy daemon: a Codex agent with a finished turn, and a cluster.
     let mut legacy = daemon(home, "legacy-1", &[])?;
     let local = unix_client(home, &mut legacy).await?;
     let opened = local
@@ -188,7 +173,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .await?;
     let id = created["id"].as_str().context("agent id")?.to_owned();
     run_turn(home, &ws, &id, "first legacy turn", "legacy-1").await?;
-    // Not the agent's descendant: out of its scope.
     let outsider = ws
         .call(
             "agent.create",
@@ -209,7 +193,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, legacy).await?;
 
-    // A schedule on the agent and the agent's own heartbeat, both paused.
     let ctx = Ctx::open(Config::load(home)?)?;
     let host_id = ctx.host_id.clone();
     let agent_token = ctx
@@ -285,7 +268,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     assert_eq!(rows(home, "threads")?, 1);
     let legacy_agents = legacy_rows(home)?;
 
-    // What the front cannot carry is still refused, on a disposable copy.
     let copy = root.join("copy");
     let copied = std::process::Command::new("cp")
         .args(["-a"])
@@ -306,15 +288,12 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         "a refused cutover marked the copy"
     );
 
-    // The cutover keeps the cluster, the schedules (the workspace one too)
-    // and the thread in the host database.
     let done = cutover(home, &[]).await?;
     ensure!(done.status.success(), "{done:?}");
     assert_eq!(rows(home, "cluster_entries")?, clustered);
     assert_eq!(rows(home, "schedules")?, 3);
     assert_eq!(rows(home, "threads")?, 1);
 
-    // The front starts the holder and serves the host-owned services.
     let mut front = daemon(
         home,
         "front",
@@ -345,7 +324,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     expected.sort();
     assert_eq!(ids, expected);
 
-    // Resumed, both deliver into the holder's agent through its one provider.
     let calls = provider_requests(home)?;
     let (initialized, resumed) = (count(&calls, "initialize"), count(&calls, "thread/resume"));
     let since = paseo_daemon::upgrade::now_ms();
@@ -381,9 +359,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     assert_eq!(count(&calls, "thread/resume"), resumed + 1);
     assert_eq!(holder_pid(home)?, holder);
 
-    // The agent's own token is the one the holder issued at its launch: the
-    // front's MCP endpoint answers it as that agent. The token the legacy
-    // daemon issued for it is stale.
     let (url, bearer) = launch_token(home)?;
     let (status, tools) = mcp(
         &url,
@@ -436,15 +411,12 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             })),
         "{listed}"
     );
-    // Over MCP the agent sees the workspace schedule and reads its runs;
-    // schedules it may not see (heartbeats, the agent-target one) stay hidden.
     let text = |r: &Value| -> anyhow::Result<Value> {
         ensure!(r["isError"] != true, "{r}");
         Ok(serde_json::from_str(
             r["content"][0]["text"].as_str().context("tool text")?,
         )?)
     };
-    // Both results are objects, so MCP returns them as structured content too, as on TS.
     let raw = tool(&url, &bearer, "schedule_list", json!({})).await?;
     let listed = text(&raw)?;
     ensure!(raw["structuredContent"] == listed, "{raw}");
@@ -473,7 +445,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, 401, "the pre-cutover agent token");
 
-    // The thread, its member and its post survive the cutover.
     let read = ws.call("thread.get", json!({"id": thread}), None).await?;
     let me = format!("{host_id}/{id}");
     ensure!(
@@ -483,7 +454,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             && read["posts"][0]["text"] == BEFORE,
         "{read}"
     );
-    // A user post mentioning the member prompts it in the holder.
     let posted = ws
         .call(
             "thread.post",
@@ -497,8 +467,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             .is_ok_and(|calls| turn_texts(&calls).iter().any(|t| t.contains(ASK)))
     })
     .await?;
-    // The member answers with the token the holder issued: the front checks
-    // it with the holder, then the thread's membership.
     let reply = tool(
         &url,
         &bearer,
@@ -516,8 +484,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             && read["posts"][0]["author_id"] == me.as_str(),
         "{read}"
     );
-    // Scope: the agent adds an agent that is not its descendant, but may
-    // not remove it again.
     let joined = tool(
         &url,
         &bearer,
@@ -540,7 +506,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
                 .contains("not you or one of your child agents"),
         "{denied}"
     );
-    // Membership: once removed, the agent cannot post or read.
     ws.call("thread.leave", json!({"id": thread, "agent": id}), None)
         .await?;
     let refused_post = tool(
@@ -560,9 +525,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     let listed = tool(&url, &bearer, "thread_list", json!({})).await?;
     ensure!(!listed.to_string().contains(&thread), "{listed}");
 
-    // Revoked in the holder's store, the agent's token stops answering on
-    // the front: MCP verifies each request, and a WebSocket already holding
-    // it is cut (the front asks the holder again while it is open).
     let holding = Client::connect(&ws_url, &bearer).await?;
     let revoked = rusqlite::Connection::open(home.join(STORE))?.execute(
         "UPDATE tokens SET revoked_at = ?2 WHERE agent_id = ?1 AND revoked_at IS NULL",
@@ -585,8 +547,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, 401, "the revoked holder token");
 
-    // The runtime's other methods reach the holder, also when addressed to
-    // this host.
     for (method, params) in [
         ("agent.wait", json!({"id": id, "timeout_ms": 0})),
         ("agent.timeline.get", json!({"id": id, "limit": 1})),
@@ -599,8 +559,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("{method} addressed to this host"))?;
     }
     ws.call("provider.list", json!({}), None).await?;
-    // Runtime names neither the front nor the holder serves are fenced, also when
-    // addressed to this host.
     fenced(&ws, "profiles.no_such_method", json!({}), None).await?;
     fenced(
         &ws,
@@ -610,8 +568,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     )
     .await?;
 
-    // The workspace schedule creates its agent in the holder, waits for its
-    // turn and archives it, through the front.
     let since = paseo_daemon::upgrade::now_ms();
     ws.call(
         "schedule.pause",
@@ -655,7 +611,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         "{live}"
     );
     assert_eq!(holder_pid(home)?, holder);
-    // agent.archive reaches the holder too, here addressed to this host.
     let archived = ws
         .call("agent.archive", json!({"id": id}), Some(host_id.clone()))
         .await
@@ -670,7 +625,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         "{live}"
     );
 
-    // The legacy rows stay as the cutover found them.
     assert_eq!(legacy_rows(home)?, legacy_agents);
     ws.shutdown().await;
     stop(home, front).await?;

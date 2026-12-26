@@ -1,26 +1,12 @@
-//! The filesystem as directory suggestions see it, as TS
-//! `packages/server/src/utils/search-filesystem.ts` does.
-//!
-//! Suggestions walk folders nobody chose, and a call on a dead network mount
-//! never returns and cannot be cancelled. So each call runs on a worker thread
-//! of its own and the search waits at most a read timeout for it: a stuck call
-//! costs one worker, its path is skipped by every search until the call
-//! returns, and searches asking the same question share one call. A search
-//! also stops asking once its deadline passes and answers with what it found.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-/// A folder read that takes this long is treated as unreadable.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(2);
-/// A search answers with what it found once this long has passed.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
-/// Workers started to get past stuck calls; when all are stuck, every call is.
 const MAX_WORKERS: usize = 32;
-/// Calls that have not timed out share two slots across searches.
 const CONCURRENT_CALLS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +23,9 @@ pub(crate) struct Entry {
     pub kind: Kind,
 }
 
-/// The calls a search makes. Tests swap in a filesystem whose reads stall.
 pub(crate) trait SearchFs: Send + Sync + 'static {
-    /// The folder's entries, `None` when it cannot be read.
     fn read_dir(&self, dir: &Path) -> Option<Vec<Entry>>;
-    /// Whether the path is a directory, following symlinks.
     fn is_dir(&self, path: &Path) -> bool;
-    /// Whether anything is at the path, without following symlinks.
     fn exists(&self, path: &Path) -> bool;
 }
 
@@ -111,7 +93,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hands the job to an idle worker or a new one; `None` when every worker is stuck.
 fn dispatch(state: &mut State, job: Job) -> Option<()> {
     let worker = match state.idle.pop() {
         Some(w) => w,
@@ -124,7 +105,6 @@ fn dispatch(state: &mut State, job: Job) -> Option<()> {
                     while let Ok(job) = rx.recv() {
                         job();
                         let mut st = lock(&STATE);
-                        // Workers started to get past stuck calls are not kept once they return.
                         if st.idle.len() >= CONCURRENT_CALLS {
                             st.workers -= 1;
                             return;
@@ -141,8 +121,6 @@ fn dispatch(state: &mut State, job: Job) -> Option<()> {
     worker.send(job).ok()
 }
 
-/// One search's view of the filesystem: every call waits at most the read
-/// timeout, and none starts after the deadline.
 pub(crate) struct Guard {
     fs: Arc<dyn SearchFs>,
     read_timeout: Duration,
@@ -162,7 +140,6 @@ impl Guard {
         Instant::now() >= self.deadline
     }
 
-    /// `None` when the folder cannot be read, is stalled, or the search is out of time.
     pub(crate) fn read_dir(&self, dir: &Path) -> Option<Vec<Entry>> {
         match self.call(Op::ReadDir, dir, |fs, p| Answer::List(fs.read_dir(p)))? {
             Answer::List(list) => list,
@@ -201,8 +178,6 @@ impl Guard {
             if let Some(call) = state.pending.get(&key) {
                 break call.clone();
             }
-            // Even if the originating search has already returned, the call
-            // holds its slot until its own timeout, and its path until it settles.
             let active = state.pending.values().filter(|p| p.expires > now);
             if active.clone().count() >= CONCURRENT_CALLS {
                 let wake = active.fold(self.deadline, |end, p| end.min(p.expires));

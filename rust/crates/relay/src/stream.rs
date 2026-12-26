@@ -1,11 +1,3 @@
-//! One duplex byte stream over an encrypted relay WebSocket.
-//!
-//! A driver task owns the socket, so the reading and the writing half of a
-//! [`RelayStream`] can live in different tasks and pings and hello retries are
-//! answered while the stream is idle. A bounded pipe joins the two: when the
-//! application stops reading, the driver stops reading the socket, and when the
-//! socket stops accepting, the application's writes wait.
-
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,15 +25,10 @@ use crate::secure::{
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const HANDSHAKE_RETRY: Duration = Duration::from_secs(1);
-/// How long a dropped stream may take to send what it accepted, and how long
-/// each step of the closing handshake may take.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bytes buffered in each direction between the application and the driver.
 const PIPE_BYTES: usize = 256 * 1024;
-/// A WebSocket close frame has room for this much reason text.
 const MAX_CLOSE_REASON_BYTES: usize = 123;
 
-/// The message socket under a channel.
 pub trait MessageSocket:
     Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Send + Unpin + 'static
 {
@@ -62,7 +49,6 @@ pub enum HandshakeError {
     Timeout,
     #[error("connection closed during handshake")]
     Closed,
-    /// The relay or the peer closed with a reason, such as the relay's own checks of the hello.
     #[error("connection closed during handshake: {code} {reason}")]
     ClosedWith { code: u16, reason: String },
     #[error("connection failed during handshake: {0}")]
@@ -73,8 +59,6 @@ pub enum HandshakeError {
     Key(String),
 }
 
-/// Secures `socket` as the daemon. On an error the socket is closed with the
-/// matching code, or dropped when the client never finished the handshake.
 pub async fn accept<S: MessageSocket>(
     mut socket: S,
     key: Arc<DaemonKeypair>,
@@ -107,8 +91,6 @@ async fn daemon_handshake<S: MessageSocket>(
     Ok((channel, ready_text))
 }
 
-/// Secures `socket` as a client of the daemon that owns `daemon_public_key_b64`.
-/// The app has its own client; this one is for Rust callers and tests.
 pub async fn connect<S: MessageSocket>(
     mut socket: S,
     daemon_public_key_b64: &str,
@@ -152,7 +134,6 @@ fn closed(frame: Option<CloseFrame>) -> HandshakeError {
     })
 }
 
-/// Closes a socket whose handshake failed, without holding up the caller.
 fn refuse<S: MessageSocket>(socket: S, error: HandshakeError) -> HandshakeError {
     if let HandshakeError::Channel(channel) = &error {
         let frame = close_frame(channel.close_code, &channel.close_reason);
@@ -165,12 +146,6 @@ fn refuse<S: MessageSocket>(socket: S, error: HandshakeError) -> HandshakeError 
     error
 }
 
-/// The decrypted byte stream. Reads end with EOF when the peer closes the
-/// WebSocket and with an error when the connection or a record fails.
-///
-/// `flush` waits until the socket took everything written so far. `shutdown`
-/// also closes the WebSocket: there is no half-close. Dropping the stream sends
-/// what was written, then closes.
 pub struct RelayStream {
     pipe: DuplexStream,
     shared: Arc<Shared>,
@@ -178,12 +153,9 @@ pub struct RelayStream {
     _dropped: DropGuard,
 }
 
-/// What the driver tells the application's side.
 #[derive(Default)]
 struct Shared {
-    /// Application bytes the socket has taken.
     flushed: AtomicU64,
-    /// The driver will take no more bytes.
     finished: AtomicBool,
     write_waker: AtomicWaker,
     failure: Mutex<Option<String>>,
@@ -235,8 +207,6 @@ impl RelayStream {
         }
     }
 
-    /// Ready once `done` holds. `done` is checked again after the waker is
-    /// registered, so a change in between is not missed.
     fn poll_driver(&self, cx: &Context<'_>, done: impl Fn(&Shared) -> bool) -> Poll<()> {
         if done(&self.shared) {
             return Poll::Ready(());
@@ -262,7 +232,6 @@ impl AsyncRead for RelayStream {
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
         ready!(Pin::new(&mut self.pipe).poll_read(cx, buf))?;
-        // The driver records a failure before it closes the pipe.
         if buf.filled().len() == before
             && buf.remaining() > 0
             && let Some(error) = self.shared.failure()
@@ -312,11 +281,6 @@ impl AsyncWrite for RelayStream {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Driver
-// ---------------------------------------------------------------------------
-
-/// Wakes the application's side even if the driver is aborted.
 struct Finisher(Arc<Shared>);
 
 impl Drop for Finisher {
@@ -326,16 +290,12 @@ impl Drop for Finisher {
 }
 
 enum End {
-    /// The application shut the stream down, and everything it wrote is sent.
     Local,
-    /// The peer closed the WebSocket.
     Peer,
-    /// The socket failed; there is nothing left to say on it.
     Socket(String),
     Channel(ChannelError),
 }
 
-/// Work the receiving loop leaves to the sending loop, which owns the sink.
 #[derive(Default)]
 struct Replies {
     ready_due: AtomicBool,
@@ -355,13 +315,11 @@ async fn drive<S: MessageSocket>(
     let (mut sink, mut stream) = socket.split();
     let (mut from_app, mut to_app) = tokio::io::split(pipe);
     let replies = Replies::default();
-    // Whichever loop ends first ends the connection, and both drop their keys.
     let end = tokio::select! {
         end = receive(&mut stream, opener, &mut to_app, &replies) => end,
         end = transmit(&mut sink, sealer, &mut from_app, &replies, &ready_text, &shared) => end,
         () = abandoned(&dropped) => End::Socket("closed before all data was sent".into()),
     };
-    // Record a failure before the pipe closes, so a reader can't mistake it for EOF.
     match &end {
         End::Local | End::Peer => {}
         End::Socket(reason) => shared.fail(reason.clone()),
@@ -374,7 +332,6 @@ async fn drive<S: MessageSocket>(
             return;
         }
         End::Local => {
-            // `shutdown` waits for `finish`, so the close frame goes first.
             send_close(&mut sink, Some(close_frame(1000, "Normal closure"))).await;
             drop(finisher);
             drain(&mut stream).await;
@@ -391,8 +348,6 @@ async fn drive<S: MessageSocket>(
     drain(&mut stream).await;
 }
 
-/// Opens the peer's messages and passes their bytes to the application. Waits
-/// while the application's pipe is full, which stops reading from the socket.
 async fn receive<S: MessageSocket>(
     stream: &mut SplitStream<S>,
     mut opener: Opener,
@@ -405,7 +360,6 @@ async fn receive<S: MessageSocket>(
             Some(Ok(Message::Binary(record))) => opener.open_binary(&record),
             Some(Ok(Message::Text(text))) => opener.open_text(&text),
             Some(Ok(Message::Ping(_))) => {
-                // The WebSocket layer queued the pong; the sending loop flushes it.
                 replies.due.notify_one();
                 continue;
             }
@@ -415,8 +369,6 @@ async fn receive<S: MessageSocket>(
         };
         match inbound {
             Ok(Inbound::Frame(frame)) if frame.kind == FrameKind::Binary => {
-                // A dropped stream still has to send what it accepted, so keep
-                // reading: the peer may not read until it is done writing.
                 app_reads = app_reads && to_app.write_all(&frame.data).await.is_ok();
             }
             Ok(Inbound::Frame(_)) => {
@@ -435,7 +387,6 @@ async fn receive<S: MessageSocket>(
     }
 }
 
-/// Sends the application's bytes, and the replies `receive` asks for.
 async fn transmit<S: MessageSocket>(
     sink: &mut SplitSink<S, Message>,
     mut sealer: Sealer,
@@ -446,14 +397,12 @@ async fn transmit<S: MessageSocket>(
 ) -> End {
     let mut buffer = vec![0; MAX_CHUNK_DATA_BYTES];
     loop {
-        // Both branches only wait here; a send, once started, runs to its end.
         let read = tokio::select! {
             biased;
             () = replies.due.notified() => None,
             read = from_app.read(&mut buffer) => Some(read),
         };
         let sent = match read {
-            // Copies of the hello that arrive while one ready is due share it.
             None if replies.ready_due.swap(false, Ordering::AcqRel) => {
                 sink.send(Message::Text(ready_text.clone())).await
             }
@@ -480,8 +429,6 @@ async fn transmit<S: MessageSocket>(
     }
 }
 
-/// Resolves when the application dropped the stream and its data has had
-/// [`CLOSE_TIMEOUT`] to leave.
 async fn abandoned(dropped: &CancellationToken) {
     dropped.cancelled().await;
     sleep(CLOSE_TIMEOUT).await;
@@ -495,7 +442,6 @@ fn close_frame(code: u16, reason: &str) -> CloseFrame {
     }
 }
 
-/// Sends our close frame, or with `None` answers the peer's.
 async fn send_close<S: MessageSocket>(sink: &mut SplitSink<S, Message>, frame: Option<CloseFrame>) {
     let _ = timeout(CLOSE_TIMEOUT, async {
         match frame {
@@ -506,8 +452,6 @@ async fn send_close<S: MessageSocket>(sink: &mut SplitSink<S, Message>, frame: O
     .await;
 }
 
-/// Reads until the peer's close. Dropping a TCP socket with unread data resets
-/// it, which can destroy the last bytes and the close frame on their way out.
 async fn drain<S: MessageSocket>(stream: &mut SplitStream<S>) {
     let _ = timeout(CLOSE_TIMEOUT, async {
         while let Some(Ok(_)) = stream.next().await {}

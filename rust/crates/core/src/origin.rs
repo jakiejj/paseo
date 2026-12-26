@@ -1,11 +1,3 @@
-//! The origin of the call being handled: which device, schedule or thread a prompt came from.
-//!
-//! The connection a call arrives on sets it ([`scope`]), and every hop that carries a call
-//! to another process (a cluster forward, the agent holder) sends [`current`] along and scopes
-//! the far side with it. Handlers that record a user message read [`current`]; none of them
-//! takes it as a parameter, so a call path that forgets to carry it records an unknown sender
-//! rather than a wrong one.
-
 use std::future::Future;
 
 use paseo_protocol::Hello;
@@ -17,18 +9,14 @@ tokio::task_local! {
     static ORIGIN: Option<MessageOrigin>;
 }
 
-/// The origin of the call this task is handling, if anything set one.
 pub fn current() -> Option<MessageOrigin> {
     ORIGIN.try_with(Clone::clone).ok().flatten()
 }
 
-/// Run `f` with `origin` as [`current`].
 pub async fn scope<F: Future>(origin: Option<MessageOrigin>, f: F) -> F::Output {
     ORIGIN.scope(origin, f).await
 }
 
-// Private correlation for an agent operation with a nested call. Never
-// include this in MessageOrigin, which is persisted and visible to clients.
 tokio::task_local! {
     static DISPATCH: Option<String>;
 }
@@ -41,11 +29,8 @@ pub async fn with_dispatch<F: Future>(id: Option<String>, f: F) -> F::Output {
     DISPATCH.scope(id, f).await
 }
 
-/// The device kinds a hello may name.
 const KINDS: &[&str] = &["desktop", "web", "ios", "android", "cli"];
 
-/// The origin of a prompt a client sends on a connection that said `hello`. A client that
-/// names no known device kind (an older app) is an unknown device: `device` is `None`.
 pub fn from_hello(hello: &Hello) -> MessageOrigin {
     let clean = |v: Option<&str>| v.map(sanitize_display).filter(|s| !s.is_empty());
     let info = hello.client_info.clone().unwrap_or_default();

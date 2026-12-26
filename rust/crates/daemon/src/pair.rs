@@ -1,15 +1,5 @@
-//! `paseo pair`: a client token plus the app's direct-connection link.
-//!
-//! The QR code holds the raw URI `tcp://<host>:<port>?password=<token>`, the
-//! grammar of `parseConnectionUri` in `packages/protocol/src/daemon-endpoints.ts`.
-//! The printed link is that URI in a `#connect=` fragment of the app's web
-//! address, which the app's `parseDirectConnectionLink` also accepts. The
-//! daemon serves plain `ws://`, so the URI never carries `ssl=true`.
-
-/// Where the printed link opens the app; the TypeScript daemon's default.
 pub const APP_BASE_URL: &str = "https://app.paseo.sh";
 
-/// Is `host` (no port) loopback or unspecified, i.e. useless from a phone?
 pub fn is_local_only(host: &str) -> bool {
     let h = host.trim_start_matches('[').trim_end_matches(']');
     if h.eq_ignore_ascii_case("localhost") || h.ends_with(".localhost") {
@@ -19,7 +9,6 @@ pub fn is_local_only(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
-/// Split `host:port` or `[v6]:port`. The host keeps its brackets.
 pub fn split_address(address: &str) -> anyhow::Result<(String, u16)> {
     let a = address.trim();
     let (host, port) = a
@@ -41,7 +30,6 @@ pub fn split_address(address: &str) -> anyhow::Result<(String, u16)> {
     Ok((host.to_string(), port))
 }
 
-/// A DNS-style host name or IPv4 literal: no brackets, no port, no userinfo.
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && !host.contains(':')
@@ -50,7 +38,6 @@ fn valid_host(host: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Percent-encode everything but RFC 3986 unreserved characters.
 fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -63,24 +50,16 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// The direct-connection URI for `address` with `token` as its password; the
-/// QR code's content. IPv6 hosts keep their brackets.
 pub fn uri(address: &str, token: &str) -> anyhow::Result<String> {
     let (host, port) = split_address(address)?;
     Ok(format!("tcp://{host}:{port}?password={}", encode(token)))
 }
 
-/// The direct-connection URI for `address` carrying invitation `invite`
-/// (`?invite=`, as the TS daemon's direct invite link). The app redeems it on
-/// first connect and saves the token it chose in its place.
 pub fn invite_uri(address: &str, invite: &str) -> anyhow::Result<String> {
     let (host, port) = split_address(address)?;
     Ok(format!("tcp://{host}:{port}?invite={}", encode(invite)))
 }
 
-/// An invited direct link, raw (`tcp://host:port?invite=…`) or in the app's
-/// `#connect=` fragment: `(host:port, invitation)`. `ssl=true` is refused,
-/// since the daemon serves plain `ws://`.
 pub fn parse_invite_link(link: &str) -> anyhow::Result<(String, String)> {
     let link = link.trim();
     let uri = match link.split_once("#connect=") {
@@ -111,34 +90,20 @@ pub fn parse_invite_link(link: &str) -> anyhow::Result<(String, String)> {
     Ok((format!("{host}:{port}"), invite))
 }
 
-/// `uri` as a link that opens the app: `<APP_BASE_URL>/#connect=<uri, encoded>`.
 pub fn app_link(uri: &str) -> String {
     format!("{APP_BASE_URL}/#connect={}", encode(uri))
 }
 
-/// The `paseo-et` pairing payload, version 1. The QR holds this URI and the
-/// printed link is the same string, so either opens the app's Add host ET
-/// flow. `address` is an `et://user@host[:port]` address for the phone to dial;
-/// `host_key` is the server's SSH Ed25519 host public key, `ssh-ed25519 <base64>`,
-/// which the phone pins without asking. The payload holds no secret.
-///
-/// `paseo-et://pair?v=1&address=<encoded et://...>&host_key=<encoded line>`
 pub const ET_PREFIX: &str = "paseo-et://pair?";
 pub const ET_VERSION: &str = "1";
-/// The sshd host key that ET authenticates against (the daemon's own `etserver`
-/// is not an SSH server, so it has no key of its own).
 pub const SSHD_ED25519_PUB: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 
-/// A decoded `paseo-et` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EtPairing {
     pub address: String,
     pub host_key: String,
 }
 
-/// `user@host[:port]` as an `et://` address. The user is required (a phone has
-/// no `$USER`), and the host must be a name: a raw IP is rejected because the
-/// SSH host key is pinned to the name the phone dials.
 pub fn et_address(user: &str, host_port: &str) -> anyhow::Result<String> {
     let valid_user = !user.is_empty()
         && user
@@ -165,15 +130,12 @@ pub fn et_address(user: &str, host_port: &str) -> anyhow::Result<String> {
     Ok(format!("et://{user}@{host}{port}"))
 }
 
-/// The SSH Ed25519 host public key from an OpenSSH `.pub` file (`ssh-ed25519
-/// <base64> [comment]`), as `ssh-ed25519 <base64>` with the comment dropped.
 pub fn read_host_key(path: &std::path::Path) -> anyhow::Result<String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?;
     host_key_line(&text)
 }
 
-/// Validate and normalize one OpenSSH Ed25519 public key line.
 pub fn host_key_line(text: &str) -> anyhow::Result<String> {
     use base64::Engine;
     let fields: Vec<&str> = text.split_whitespace().collect();
@@ -186,7 +148,6 @@ pub fn host_key_line(text: &str) -> anyhow::Result<String> {
     let blob = base64::engine::general_purpose::STANDARD
         .decode(body)
         .map_err(|_| anyhow::anyhow!("host key is not valid base64"))?;
-    // string "ssh-ed25519" (4 + 11) then string key (4 + 32).
     let mut want = vec![0, 0, 0, 11];
     want.extend_from_slice(b"ssh-ed25519");
     want.extend_from_slice(&[0, 0, 0, 32]);
@@ -196,7 +157,6 @@ pub fn host_key_line(text: &str) -> anyhow::Result<String> {
     Ok(format!("ssh-ed25519 {body}"))
 }
 
-/// The `paseo-et` URI for an `et://` address and a host key line.
 pub fn et_uri(address: &str, host_key: &str) -> anyhow::Result<String> {
     let host_key = host_key_line(host_key)?;
     Ok(format!(
@@ -206,8 +166,6 @@ pub fn et_uri(address: &str, host_key: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// Strictly parse a `paseo-et` URI. Anything but version 1 with exactly the
-/// `address` and `host_key` parameters, each once, is rejected.
 pub fn parse_et_uri(text: &str) -> anyhow::Result<EtPairing> {
     let query = text
         .trim()
@@ -251,7 +209,6 @@ pub fn parse_et_uri(text: &str) -> anyhow::Result<EtPairing> {
     })
 }
 
-/// `text` as a QR code drawn with Unicode half blocks, two modules per line.
 pub fn qr(text: &str) -> anyhow::Result<String> {
     use qrcode::render::unicode::Dense1x2;
     let code = qrcode::QrCode::new(text.as_bytes())?;
@@ -263,7 +220,6 @@ pub fn qr(text: &str) -> anyhow::Result<String> {
         .build())
 }
 
-/// `decodeURIComponent`.
 pub(crate) fn decode(s: &str) -> Option<String> {
     let mut bytes = Vec::new();
     let mut it = s.bytes();
@@ -282,10 +238,6 @@ pub(crate) fn decode(s: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The rules of the app's `parseDirectConnectionLink`: an optional
-    /// `#connect=` fragment holding the encoded URI, then `parseConnectionUri`:
-    /// scheme `tcp:`, a host, an explicit port, no userinfo, `password` from
-    /// the query, `ssl` unset.
     fn parse_like_the_app(link: &str) -> Option<(String, u16, String, bool)> {
         let uri = match link.split_once("#connect=") {
             Some((_, enc)) => decode(enc)?,
@@ -395,7 +347,6 @@ mod tests {
         assert!(q.contains('█') || q.contains('▀') || q.contains('▄'));
         Ok(())
     }
-    /// A well-formed `ssh-ed25519` public key line for a fixed test key.
     fn ed25519_line(seed: u8) -> String {
         use base64::Engine;
         let mut blob = vec![0, 0, 0, 11];

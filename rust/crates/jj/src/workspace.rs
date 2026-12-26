@@ -1,5 +1,3 @@
-//! One jj workspace: the reads the daemon polls and the snapshot it takes.
-
 use std::path::{Path, PathBuf};
 
 use paseo_protocol::ApiError;
@@ -9,8 +7,6 @@ use crate::model::{Bookmark, Change, DiffFile, Operation};
 use crate::runner::{ApiResult, Jj, JjCmd, Lane};
 use crate::template::{self, parse_bookmarks, parse_changes, parse_operations};
 
-/// A jj workspace on disk: its root (the directory holding `.jj`) and its
-/// jj workspace name.
 #[derive(Debug, Clone)]
 pub struct Workspace {
     jj: Jj,
@@ -39,19 +35,14 @@ impl Workspace {
         &self.jj
     }
 
-    /// A read: `--ignore-working-copy`, no lock, no operation.
     pub fn read(&self) -> JjCmd<'_> {
         self.jj.read(&self.root)
     }
 
-    /// A write under the working-copy lock.
     pub fn write(&self) -> JjCmd<'_> {
         self.jj.write(&self.root)
     }
 
-    /// Changes in `revset`, in jj's log order (newest first), at most
-    /// `limit`. `stats` adds each change's diff stat. A revset jj can't
-    /// parse answers `bad_request` with jj's message.
     pub async fn log(&self, revset: &str, limit: usize, stats: bool) -> ApiResult<Vec<Change>> {
         let out = self
             .read()
@@ -69,7 +60,6 @@ impl Workspace {
         parse_changes(&out, &self.name)
     }
 
-    /// Every bookmark, with its remotes.
     pub async fn bookmarks(&self) -> ApiResult<Vec<Bookmark>> {
         let out = self
             .read()
@@ -85,7 +75,6 @@ impl Workspace {
         parse_bookmarks(&out)
     }
 
-    /// The newest `limit` operations of the repo, newest first.
     pub async fn op_log(&self, limit: usize) -> ApiResult<Vec<Operation>> {
         let out = self
             .read()
@@ -101,21 +90,17 @@ impl Workspace {
         parse_operations(&out)
     }
 
-    /// The diff of `range`, optionally limited to `paths`.
     pub async fn diff(&self, range: DiffRange<'_>, paths: &[&str]) -> ApiResult<Vec<DiffFile>> {
         diff(&self.jj, &self.root, range, paths)
             .await
             .map_err(revset_error)
     }
 
-    /// Record the files on disk into `@` (`jj util snapshot`), under the
-    /// lock. Makes an operation only when something changed.
     pub async fn snapshot(&self) -> ApiResult<()> {
         self.write().run(&["util", "snapshot"]).await.map(drop)
     }
 }
 
-/// jj's revset and fileset errors are the caller's input: `bad_request`.
 fn revset_error(e: ApiError) -> ApiError {
     let stderr = e
         .data

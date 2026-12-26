@@ -1,32 +1,18 @@
-//! Git-format patches: the streaming splitter (moved here from the
-//! workspaces crate's `git.rs`, which re-exports it) and `jj diff`.
-//!
-//! jj has no `--numstat`, so the splitter also counts each file's added and
-//! removed lines and spots binary files while it streams.
-
 use std::path::Path;
 
 use crate::model::DiffFile;
 use crate::runner::{ApiResult, Jj, Lane};
 use crate::template::{DIFF_ENTRY, parse_diff_entries};
 
-/// Patches above this are left out (`truncated`); matches the `file.read` cap.
 pub const MAX_PATCH_BYTES: usize = 5 * 1024 * 1024;
-/// Files one diff lists; the rest are dropped.
 pub const MAX_DIFF_FILES: usize = 1000;
-/// Patch text one diff holds across its files; past it, files are `truncated`.
 pub const MAX_DIFF_PATCH_BYTES: usize = 32 * 1024 * 1024;
-/// What a left-out patch keeps: enough for its extended headers.
 pub const PATCH_HEAD_BYTES: usize = 4096;
 
-/// One file's patch from [`PatchSplitter`].
 #[derive(Debug, Default)]
 pub struct PatchChunk {
     buf: Vec<u8>,
-    /// Over a cap: `buf` holds only the start, for [`patch_status`].
     pub dropped: bool,
-    /// `+` and `-` lines inside hunks, counted whether or not the text
-    /// was kept.
     pub additions: u32,
     pub deletions: u32,
     in_hunk: bool,
@@ -42,7 +28,6 @@ impl PatchChunk {
         patch_status(&self.head())
     }
 
-    /// The headers say `Binary files ... differ` (or carry a binary patch).
     pub fn binary(&self) -> bool {
         self.head()
             .lines()
@@ -50,7 +35,6 @@ impl PatchChunk {
             .any(|l| l.starts_with("Binary files ") || l == "GIT binary patch")
     }
 
-    /// The patch, empty when dropped.
     pub fn into_text(self) -> String {
         if self.dropped {
             String::new()
@@ -60,7 +44,6 @@ impl PatchChunk {
         }
     }
 
-    /// The first byte of a line in this chunk.
     fn line_start(&mut self, b: u8) {
         match b {
             b'@' => self.in_hunk = true,
@@ -71,17 +54,12 @@ impl PatchChunk {
     }
 }
 
-/// Splits a multi-file patch, fed in pieces as the tool writes it, into one
-/// chunk per `diff --git` header. Memory stays bounded: a chunk over
-/// `per_file` bytes, or past `total` across chunks, keeps only its headers
-/// and is `dropped`; after `max_files` chunks it asks for no more input.
 pub struct PatchSplitter {
     per_file: usize,
     total: usize,
     max_files: usize,
     kept: usize,
     chunks: Vec<PatchChunk>,
-    /// The start of the current line while it may still be a header.
     head: Vec<u8>,
     at_line_start: bool,
     full: bool,
@@ -103,7 +81,6 @@ impl PatchSplitter {
         }
     }
 
-    /// Take the next piece; false once `max_files` chunks are complete.
     pub fn feed(&mut self, mut data: &[u8]) -> bool {
         while !data.is_empty() {
             if self.full {
@@ -155,7 +132,6 @@ impl PatchSplitter {
         self.at_line_start = false;
     }
 
-    /// Add to the current chunk; text before the first header is dropped.
     fn append(&mut self, bytes: &[u8]) {
         let Some(c) = self.chunks.last_mut() else {
             return;
@@ -181,7 +157,6 @@ impl PatchSplitter {
     }
 }
 
-/// Split a multi-file patch into one chunk per `diff --git` header.
 pub fn split_patch(patch: &str) -> Vec<String> {
     let mut chunks: Vec<String> = vec![];
     for line in patch.split_inclusive('\n') {
@@ -196,7 +171,6 @@ pub fn split_patch(patch: &str) -> Vec<String> {
     chunks
 }
 
-/// File status from a patch chunk's extended headers.
 pub fn patch_status(chunk: &str) -> &'static str {
     for line in chunk.lines().take_while(|l| !l.starts_with("@@")) {
         if line.starts_with("new file mode") {
@@ -212,18 +186,14 @@ pub fn patch_status(chunk: &str) -> &'static str {
     "modified"
 }
 
-/// What `jj diff` compares.
 #[derive(Debug, Clone, Copy)]
 pub enum DiffRange<'a> {
-    /// A revset's changes against their parents (`-r`).
     Revisions(&'a str),
-    /// From one revision to another (`--from`, `--to`).
     FromTo { from: &'a str, to: &'a str },
 }
 
 impl DiffRange<'_> {
     fn args(&self) -> Vec<String> {
-        // `--flag=value`, so a value starting with `-` is never a flag.
         match self {
             DiffRange::Revisions(r) => vec![format!("--revisions={r}")],
             DiffRange::FromTo { from, to } => vec![format!("--from={from}"), format!("--to={to}")],
@@ -231,8 +201,6 @@ impl DiffRange<'_> {
     }
 }
 
-/// A fileset naming `path` literally, relative to the workspace root. A bare
-/// argument would be parsed as a fileset expression.
 pub fn path_fileset(path: &str) -> String {
     format!(
         "root:\"{}\"",
@@ -240,8 +208,6 @@ pub fn path_fileset(path: &str) -> String {
     )
 }
 
-/// `jj diff` as files with Git-format patches, read without a snapshot.
-/// `paths` limits it to those files or directories.
 pub async fn diff(
     jj: &Jj,
     root: &Path,
@@ -259,8 +225,6 @@ pub async fn diff(
     patch_args.extend(tail);
 
     let cmd = jj.read(root).lane(Lane::High);
-    // The patch streams through a splitter: a vendoring change can be
-    // hundreds of MB, and only what fits the caps is ever held.
     let mut splitter = PatchSplitter::new(MAX_PATCH_BYTES, MAX_DIFF_PATCH_BYTES, MAX_DIFF_FILES);
     let (entries, ()) = tokio::try_join!(
         cmd.run(&entry_args),
@@ -269,8 +233,6 @@ pub async fn diff(
     let mut entries = parse_diff_entries(&entries)?;
     entries.truncate(MAX_DIFF_FILES);
     let chunks = splitter.finish();
-    // Both commands list files in the same order; if they ever disagree,
-    // keep the list and drop the patches rather than misattribute them.
     let aligned = chunks.len() == entries.len();
     let mut chunks = chunks.into_iter();
     Ok(entries
@@ -326,7 +288,6 @@ diff --git a/d.txt b/d.txt\ndeleted file mode 100644\n--- a/d.txt\n+++ /dev/null
                 "{piece}"
             );
         }
-        // Counts survive a dropped patch.
         let c = split_streamed(p, 7, (40, usize::MAX, usize::MAX));
         assert!(c[0].dropped);
         assert_eq!((c[0].additions, c[0].deletions), (2, 1));
@@ -355,7 +316,6 @@ diff --git a/d.txt b/d.txt\ndeleted file mode 100644\n--- a/d.txt\n+++ /dev/null
     fn streamed_patches_split_like_whole_ones_and_stay_within_caps() {
         let p = "preamble\ndiff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+diff --git x\ndiff --git a/y b/y\n@@ -1 +1 @@\n-a\n+b";
         let whole = split_patch(p);
-        // Any piece size, header split across pieces included.
         for piece in [1, 3, 11, 12, 1000] {
             let c = split_streamed(p, piece, (usize::MAX, usize::MAX, usize::MAX));
             assert_eq!(c.len(), 2, "{piece}");
@@ -369,17 +329,14 @@ diff --git a/d.txt b/d.txt\ndeleted file mode 100644\n--- a/d.txt\n+++ /dev/null
             "diff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+{}\ndiff --git a/y b/y\n@@ -1 +1 @@\n-a\n+b\n",
             "z".repeat(PATCH_HEAD_BYTES * 4)
         );
-        // Per file: the big one is dropped and keeps only its head.
         let mut s = PatchSplitter::new(1000, usize::MAX, usize::MAX);
         assert!(s.feed(big.as_bytes()));
         assert!(s.kept <= PATCH_HEAD_BYTES + 100, "{}", s.kept);
         let c = s.finish();
         assert!(c[0].dropped && c[0].status() == "added");
         assert!(!c[1].dropped);
-        // Total: the second file no longer fits once the first used it up.
         let c = split_streamed(&big, 7, (usize::MAX, PATCH_HEAD_BYTES * 4 + 60, usize::MAX));
         assert!(!c[0].dropped && c[1].dropped);
-        // File count: input stops being wanted at the next header.
         let mut s = PatchSplitter::new(usize::MAX, usize::MAX, 1);
         assert!(!s.feed(big.as_bytes()));
         assert_eq!(s.finish().len(), 1);

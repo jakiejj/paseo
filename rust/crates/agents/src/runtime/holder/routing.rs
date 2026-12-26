@@ -1,5 +1,3 @@
-//! A handoff can call back to its source for timeline pages before create
-//! returns. Correlate replies and leave both directions open under the lease.
 use super::*;
 use crate::runtime::Route;
 use futures::StreamExt;
@@ -46,7 +44,6 @@ impl RouteChannel {
     }
 }
 
-// Keep partially read frames alive across select! iterations.
 fn frames<T: DeserializeOwned>(
     reader: impl AsyncReadExt + Unpin,
 ) -> impl futures::Stream<Item = io::Result<T>> {
@@ -65,8 +62,6 @@ pub(super) async fn serve(ctx: &Ctx, stream: &mut UnixStream, lease: u64) -> any
     let (tx, mut pending) = mpsc::channel(LIMIT);
     *paseo_core::lock(&channel.sender) = Some(tx);
     write_frame(stream, &(), MAX_RESPONSE).await?;
-    // A large seed page may be in flight while the next request fills
-    // the socket buffer. Keep reading even while a write is blocked.
     let (mut reader, mut writer) = stream.split();
     let waiting = std::sync::Mutex::new(HashMap::<u64, oneshot::Sender<ApiResult<Value>>>::new());
     let send = async {

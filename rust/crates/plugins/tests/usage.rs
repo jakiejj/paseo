@@ -1,6 +1,3 @@
-//! The usage engine with an in-process source, and `usage.list` / `plugin.*` over a real
-//! WebSocket connection with the fake external plugin.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,10 +14,8 @@ use paseo_plugin::{ProviderPluginSource, UsageSource};
 use paseo_plugins::usage::{ListOptions, StaticSources, Timing, UsageEngine};
 use serde_json::{Value, json};
 
-/// Accounts and reports scripted per test; counts fetches per key.
 struct TestSource {
     id: &'static str,
-    /// (key, harness) per scope kind; "global" or the session provider.
     accounts: Mutex<BTreeMap<String, Vec<&'static str>>>,
     delay: Duration,
     fail: Mutex<bool>,
@@ -106,7 +101,6 @@ impl UsageSource for TestSource {
 fn ctx() -> anyhow::Result<Ctx> {
     let dir = tempfile::tempdir()?;
     let config = Config::load(dir.path())?;
-    // The engine only needs the ctx to call other methods; keep the home alive for the test.
     std::mem::forget(dir);
     Ctx::with_db(config, Db::open_in_memory()?)
 }
@@ -160,13 +154,11 @@ async fn a_manual_source_fetches_only_when_forced_and_keeps_its_report() -> anyh
     assert_eq!(plan(&forced[0]), Some("a"));
     assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
 
-    // Well past the TTL, a list still answers with the refreshed report and does not fetch.
     tokio::time::advance(Duration::from_secs(3600)).await;
     let later = e.list(&ctx, ListOptions::default()).await?;
     assert_eq!(plan(&later[0]), Some("a"));
     assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
 
-    // A failed refresh is not retried by later lists.
     *src.fail.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = true;
     e.list(
         &ctx,
@@ -196,13 +188,11 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
     assert!(first[0].successful_at.is_some());
     assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
 
-    // Cached within the TTL.
     tokio::time::advance(Duration::from_secs(299)).await;
     let again = e.list(&ctx, ListOptions::default()).await?;
     assert_eq!(again, first);
     assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
 
-    // `force` skips the cache.
     e.list(
         &ctx,
         ListOptions {
@@ -213,7 +203,6 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
     .await?;
     assert_eq!(src.fetches.load(Ordering::SeqCst), 2);
 
-    // Past the TTL it fetches again; a failure keeps the last good report.
     *src.fail.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = true;
     tokio::time::advance(Duration::from_secs(301)).await;
     let failed = e.list(&ctx, ListOptions::default()).await?;
@@ -224,7 +213,6 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
     let last = failed[0].last_successful.as_ref().map(|l| &l.report);
     assert!(matches!(last, Some(UsageReport::Available(_))));
 
-    // An error is retried after 30 s, not 5 min.
     tokio::time::advance(Duration::from_secs(29)).await;
     e.list(&ctx, ListOptions::default()).await?;
     assert_eq!(src.fetches.load(Ordering::SeqCst), 3);
@@ -232,7 +220,6 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
     e.list(&ctx, ListOptions::default()).await?;
     assert_eq!(src.fetches.load(Ordering::SeqCst), 4);
 
-    // `ids` uses what was discovered; unknown ids are skipped.
     let only = e
         .list(
             &ctx,
@@ -243,7 +230,6 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
         )
         .await?;
     assert_eq!(only.len(), 1);
-    // `observe` writes the cache and streams.
     let (_, _, mut rx) = e.subscribe();
     let observed = e.observe(
         "one",
@@ -266,7 +252,6 @@ async fn caches_until_ttl_force_refetches_and_keeps_last_successful() -> anyhow:
 #[tokio::test(start_paused = true)]
 async fn concurrent_lists_share_one_fetch_and_accounts_dedupe() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    // The same key twice in one scope is one report with one login.
     let src = TestSource::new("one", Duration::from_secs(1), vec!["a", "a", "b"]);
     let e = engine(vec![src.clone()], Timing::default());
     let (a, b) = tokio::join!(
@@ -285,12 +270,10 @@ async fn concurrent_lists_share_one_fetch_and_accounts_dedupe() -> anyhow::Resul
         ["one:a", "one:b"]
     );
     assert_eq!(a, b);
-    // Two lists, two accounts: two fetches, the forced list joined the running ones.
     assert_eq!(src.fetches.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
-/// One account whose next report the test sets; counts fetches.
 struct TimedSource {
     id: &'static str,
     cache_ttl_ms: Option<u64>,
@@ -375,7 +358,6 @@ fn used_pct(report: &UsageReport) -> Option<f64> {
 
 const MIN: Duration = Duration::from_secs(60);
 
-/// Tokio advances independently of the wall clock. Give each response its remaining wait.
 fn rate_limited(t0: i64, minutes: i64) -> (UsageReport, String) {
     let retry_at = paseo_plugins::usage::iso_from_ms(t0 + minutes * 60_000);
     (
@@ -442,7 +424,6 @@ async fn a_source_ttl_overrides_the_engine_ttl_for_that_source_only() -> anyhow:
     e.list(&ctx, ListOptions::default()).await?;
     assert_eq!(counts(), (3, 2));
 
-    // A forced refresh still skips the longer TTL.
     e.list(
         &ctx,
         ListOptions {
@@ -472,7 +453,6 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
     assert!(first_success.is_some());
     assert_eq!(src.fetches(), 1);
 
-    // 15m: the first 429 (wait until 20m). The reading stands, with when it arrived.
     advance_to(start, 15 * MIN).await;
     let (limited, retry1) = rate_limited(t0, 5);
     src.answer(limited);
@@ -488,12 +468,10 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
     assert!(deferred.last_successful.is_none());
     assert!(deferred.login_errors.is_empty());
 
-    // Before retry_at a list serves the cache.
     advance_to(start, 17 * MIN).await;
     read_one(&e, &ctx, false).await?;
     assert_eq!(src.fetches(), 2);
 
-    // Refresh during the wait reaches the source, which still answers 429: still deferred.
     advance_to(start, 18 * MIN).await;
     let (limited, retry1) = rate_limited(t0, 2);
     src.answer(limited);
@@ -509,7 +487,6 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
         Some(retry1.as_str())
     );
 
-    // 20m: a second 429 (until 35m), 5m into the backoff.
     advance_to(start, 20 * MIN).await;
     let (limited, retry2) = rate_limited(t0, 15);
     src.answer(limited);
@@ -517,7 +494,6 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
     assert_eq!(src.fetches(), 4);
     assert_eq!(deferred.refresh_deferred.map(|d| d.retry_at), Some(retry2));
 
-    // 35m: a third 429 (until 65m), 20m into the backoff.
     advance_to(start, 35 * MIN).await;
     let (limited, retry3) = rate_limited(t0, 30);
     src.answer(limited);
@@ -528,13 +504,11 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
         Some(retry3.clone())
     );
 
-    // 44m59s: still calm, no fetch.
     advance_to(start, 45 * MIN - Duration::from_secs(1)).await;
     let still = read_one(&e, &ctx, false).await?;
     assert_eq!(src.fetches(), 5);
     assert!(still.refresh_deferred.is_some());
 
-    // 45m, 30m into the backoff: the error shows, with no fetch.
     advance_to(start, 45 * MIN).await;
     let sustained = read_one(&e, &ctx, false).await?;
     assert_eq!(src.fetches(), 5);
@@ -550,12 +524,10 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
     assert_eq!(Some(last.fetched_at), first_success);
     assert_eq!(used_pct(&last.report), Some(20.0));
 
-    // It still waits for retry_at.
     advance_to(start, 65 * MIN - Duration::from_secs(1)).await;
     read_one(&e, &ctx, false).await?;
     assert_eq!(src.fetches(), 5);
 
-    // 65m: the vendor answers again.
     advance_to(start, 65 * MIN).await;
     src.answer(reading(45.0));
     let recovered = read_one(&e, &ctx, false).await?;
@@ -565,7 +537,6 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
     assert!(recovered.successful_at.is_some());
     assert!(recovered.last_successful.is_none());
 
-    // 80m: a later 429 starts a new 30m grace.
     advance_to(start, 80 * MIN).await;
     let (limited, retry4) = rate_limited(t0, 5);
     src.answer(limited);
@@ -614,7 +585,6 @@ async fn an_error_is_not_fetched_again_before_its_retry_at() -> anyhow::Result<(
     let start = tokio::time::Instant::now();
     let (limited, _) = rate_limited(paseo_core::ids::now_ms(), 10);
     src.answer(limited);
-    // No earlier reading: the error shows at once, and waits for retry_at, not 30 s.
     let failed = read_one(&e, &ctx, false).await?;
     assert!(matches!(failed.report, UsageReport::Error { .. }));
     assert!(failed.refresh_deferred.is_none());
@@ -636,7 +606,6 @@ async fn the_grace_timer_streams_the_error_with_no_poll() -> anyhow::Result<()> 
     let t0 = paseo_core::ids::now_ms();
     read_one(&e, &ctx, false).await?;
     advance_to(start, 15 * MIN).await;
-    // retry_at (20m) comes before the grace ends (45m): the timer still promotes at 45m.
     let (limited, retry_at) = rate_limited(t0, 5);
     src.answer(limited);
     assert!(read_one(&e, &ctx, false).await?.refresh_deferred.is_some());
@@ -672,7 +641,6 @@ async fn the_grace_timer_leaves_a_refresh_in_flight_alone() -> anyhow::Result<()
     src.answer(limited);
     read_one(&e, &ctx, false).await?;
 
-    // A slow Refresh is still running when the grace ends; it then succeeds.
     *src.delay.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = Duration::from_secs(10);
     src.answer(reading(50.0));
     advance_to(start, 45 * MIN - Duration::from_secs(5)).await;
@@ -687,7 +655,6 @@ async fn the_grace_timer_leaves_a_refresh_in_flight_alone() -> anyhow::Result<()
     advance_to(start, 45 * MIN + Duration::from_secs(1)).await;
     let done = refresh.await??;
     assert_eq!(used_pct(&done.report), Some(50.0));
-    // The only report streamed is the success: the timer did not promote over it.
     let (_, streamed) = rx.recv().await?;
     assert_eq!(used_pct(&streamed.report), Some(50.0));
     assert!(rx.try_recv().is_err());
@@ -747,7 +714,6 @@ async fn sources_stream_independently() -> anyhow::Result<()> {
     let (_, second) = rx.recv().await?;
     assert_eq!(second.id, "slow:a");
     let all = list.await??;
-    // The final answer keeps source order.
     assert_eq!(
         all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         ["slow:a", "fast:a"]
@@ -805,8 +771,6 @@ async fn session_scope_merges_logins_and_falls_back() -> anyhow::Result<()> {
         .is_err()
     );
 
-    // A full list covers the host scope and the agent's: `one:a` has two logins now, global
-    // first, so the global login answers.
     let all = e
         .list(
             &ctx,
@@ -824,11 +788,8 @@ async fn session_scope_merges_logins_and_falls_back() -> anyhow::Result<()> {
     Ok(())
 }
 
-// --- over the wire ---------------------------------------------------------------------------
-
 const FAKE: &str = env!("CARGO_BIN_EXE_paseo-fake-plugin");
 
-/// How often the agent runtime was told to read the plugin settings again.
 #[derive(Default)]
 struct Reloads(AtomicUsize);
 
@@ -849,7 +810,6 @@ async fn daemon(config_toml: &str) -> anyhow::Result<(Ctx, Client, tempfile::Tem
         Vec::new(),
         paseo_plugins::external::Timeouts::default(),
     )?;
-    // The agent runtime's side: read the settings again through the source.
     ctx.services.put(Arc::new(Reloads::default()));
     reg.method(
         paseo_core::agent_api::PROVIDER_PLUGINS_RELOAD,
@@ -918,7 +878,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
             .as_str()
             .is_some_and(|s| s.ends_with('Z'))
     );
-    // One call event per report, all before the reply.
     let mut events = Vec::new();
     while let Ok(ev) = erx.try_recv() {
         assert_eq!(ev.event, "usage.report");
@@ -926,7 +885,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
     }
     events.sort_by_key(|d| d["id"].as_str().unwrap_or_default().to_string());
     assert_eq!(events, reports);
-    // The topic sees the same reports.
     let mut streamed = Vec::new();
     while streamed.len() < 2 {
         let ev = tokio::time::timeout(Duration::from_secs(5), sub.events.recv())
@@ -941,7 +899,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
     }
     streamed.sort();
     assert_eq!(streamed, ["fake-usage:a", "fake-usage:b"]);
-    // A plain call ignores the event frames and still gets its reply.
     let res = client.call("usage.list", json!({}), None).await?;
     assert_eq!(res["reports"].as_array().map(Vec::len), Some(2));
 
@@ -959,8 +916,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
             .is_some_and(|l| l.contains("fake plugin started"))
     }));
 
-    // Disable: no reports, the process stops, the choice survives in the db,
-    // and the agent runtime reads the settings again.
     client
         .call("plugin.disable", json!({"id": "fake"}), None)
         .await?;
@@ -988,7 +943,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
             .is_err()
     );
 
-    // Reload picks up a config change.
     std::fs::write(
         dir.path().join("config.toml"),
         format!("[plugins.fake]\ncommand = {FAKE:?}\nenv = {{ FAKE_ACCOUNTS = \"c\" }}\n"),
@@ -1008,7 +962,6 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
     Ok(())
 }
 
-/// A profile's usage is the reports of its provider's session scope, one list per target.
 #[tokio::test]
 async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result<()> {
     let ctx = ctx()?;
@@ -1047,8 +1000,6 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
     Ok(())
 }
 
-// --- configured providers (TS #3589 / #13420) ---------------------------------------------------
-
 use paseo_plugin::usage::{Launch, ScopeKind};
 use paseo_plugins::provider_env::{
     ConfiguredProviders, HostProvider, ProviderEnvironment, ProviderEnvironments,
@@ -1058,7 +1009,6 @@ use paseo_plugins::provider_env::{
 type Discover = Box<dyn Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync>;
 type Fetch = Box<dyn Fn(&Value) -> UsageReport + Send + Sync>;
 
-/// A source scripted with closures that records every scope it is asked to discover.
 struct ScriptedSource {
     meta: UsageSourceMeta,
     discover: Discover,
@@ -1572,10 +1522,8 @@ async fn a_providers_failed_discovery_keeps_only_that_providers_last_logins() ->
     assert_eq!(list().await?, ["claude:default", "claude:work"]);
     fail("/work");
     assert_eq!(list().await?, ["claude:default", "claude:work"]);
-    // Renaming a provider keeps its scope.
     providers.set(work("Claude (Work)", "/work"));
     assert_eq!(list().await?, ["claude:default", "claude:work"]);
-    // A changed environment has no previous result to keep.
     providers.set(work("Claude (work)", "/other"));
     fail("/other");
     assert_eq!(list().await?, ["claude:default"]);
@@ -1584,7 +1532,6 @@ async fn a_providers_failed_discovery_keeps_only_that_providers_last_logins() ->
     }
     providers.set(work("Claude (work)", "/work"));
     assert_eq!(list().await?, ["claude:default", "claude:work"]);
-    // The host's own failed discovery keeps the host's logins, not a removed provider's.
     providers.set(Vec::new());
     fail("/default");
     assert_eq!(list().await?, ["claude:default"]);
@@ -1742,9 +1689,6 @@ name = "Plain"
     Ok(())
 }
 
-// provider-snapshot-manager.instances.test.ts: "usage discovery sees the instance's env, and skips
-// an instance that cannot resolve" and "only providers that launch with nothing of their own run on
-// the host's logins".
 #[tokio::test]
 async fn accounts_are_discovered_under_their_own_login() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1826,7 +1770,6 @@ env = { CODEX_HOME = "/team" }
     Ok(())
 }
 
-/// A session of an account is on that account's login, never on the host's.
 #[tokio::test]
 async fn an_accounts_session_reads_its_own_login() -> anyhow::Result<()> {
     let ctx = ctx()?;
@@ -1865,9 +1808,6 @@ async fn an_accounts_session_reads_its_own_login() -> anyhow::Result<()> {
     Ok(())
 }
 
-// --- providers named on reports (TS usage-sources/index.test.ts, #14531) ------------------------
-
-/// A source with one login on the host and one per configured home, as CLI usage sources behave.
 fn logins_by_home() -> Arc<ScriptedSource> {
     ScriptedSource::new(
         "acme",
@@ -2020,7 +1960,6 @@ async fn usage_an_agent_observes_keeps_the_reports_providers() -> anyhow::Result
     Ok(())
 }
 
-/// As in the TypeScript daemon, an account that may only read the host sees its plugins.
 #[tokio::test]
 async fn an_operator_sees_the_plugins_but_cannot_change_them() -> anyhow::Result<()> {
     let toml = format!("[plugins.fake]\ncommand = {FAKE:?}\n");

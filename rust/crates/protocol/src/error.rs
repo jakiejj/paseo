@@ -1,22 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Stable error codes. Clients branch on `code`, never on `message`.
-///
-/// One situation, one code, in every crate:
-///
-/// | Situation | Code |
-/// | --- | --- |
-/// | Malformed params, invalid value, a path that is not a directory | `bad_request` |
-/// | Id or path that does not exist (includes a path that won't canonicalise) | `not_found` |
-/// | Feature not built in or not configured (no LLM key and no peer) | `unsupported` |
-/// | Missing or bad token | `unauthorized` |
-/// | Caller lacks the perm or the workspace is outside its scope | `forbidden` |
-/// | State clash: id in use, archived target, git refused the operation | `conflict` |
-/// | The host is missing something the call needs that the user must set up (no jj, too old a jj) | `failed_precondition` |
-/// | Something outside the request failed or is not there right now: spawn failure, timeout, no home directory, a child process exited mid-call | `unavailable` |
-/// | The caller cancelled the call | `cancelled` |
-/// | Database or invariant failure the caller can't fix | `internal` |
 pub mod code {
     pub const BAD_REQUEST: &str = "bad_request";
     pub const NOT_FOUND: &str = "not_found";
@@ -28,7 +12,6 @@ pub mod code {
     pub const FAILED_PRECONDITION: &str = "failed_precondition";
     pub const UNAVAILABLE: &str = "unavailable";
     pub const CANCELLED: &str = "cancelled";
-    /// A per-connection limit (calls in flight, subscriptions) was hit.
     pub const LIMIT_EXCEEDED: &str = "limit_exceeded";
     pub const VERSION_MISMATCH: &str = "version_mismatch";
     pub const INTERNAL: &str = "internal";
@@ -86,9 +69,6 @@ impl ApiError {
         Self::new(code::INTERNAL, m)
     }
 
-    /// Map an I/O error by its kind: `NotFound` → `not_found`,
-    /// `PermissionDenied` → `forbidden`, `AlreadyExists` → `conflict`,
-    /// `InvalidInput` → `bad_request`, `TimedOut` → `unavailable`, else `internal`.
     pub fn from_io(e: &std::io::Error) -> Self {
         use std::io::ErrorKind as K;
         let code = match e.kind() {

@@ -1,9 +1,3 @@
-//! Provider profiles are the daemon's, kept in its database, and reach the
-//! agent runtime wherever it runs. A profile a legacy daemon saved survives
-//! the cutover where it was, the holder front lists it, an agent the holder
-//! creates with it takes its model, and profile changes on the front reach
-//! the holder's next create. The holder's store never gets a copy.
-
 use std::path::Path;
 
 use anyhow::{Context, ensure};
@@ -45,7 +39,6 @@ fn profile(model: &str) -> Value {
     json!({"provider": "codex", "name": "deep", "model": model, "notes": "for hard problems"})
 }
 
-/// Creating an idle agent resolves the profile without launching Codex.
 async fn create_with_profile(ws: &Client, workspace: &str, title: &str) -> anyhow::Result<Value> {
     let created = ws
         .call(
@@ -57,14 +50,12 @@ async fn create_with_profile(ws: &Client, workspace: &str, title: &str) -> anyho
     Ok(created)
 }
 
-/// Profile rows in the database at `path`.
 fn profile_rows(path: &Path) -> anyhow::Result<i64> {
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(db.query_row("SELECT count(*) FROM provider_profiles", [], |r| r.get(0))?)
 }
 
-/// Wait for this agent's first turn before inspecting the native app-server launch.
 async fn check_injection(
     home: &Path,
     ws: &Client,
@@ -124,7 +115,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     };
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
-    // A legacy daemon saves a profile and creates an agent with it.
     let mut legacy = daemon(home, "legacy", &[])?;
     let local = unix_client(home, &mut legacy).await?;
     let opened = local
@@ -143,7 +133,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, legacy).await?;
 
-    // The cutover has nothing to refuse for a profile.
     let done = cutover(home, &[]).await?;
     ensure!(done.status.success(), "{done:?}");
 
@@ -156,7 +145,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     holder_pid(home)?;
     let ws = Client::connect(&ws_url, &token).await?;
 
-    // The profile survived the cutover, where it was.
     let listed = ws
         .call("provider.profiles.list", json!({"provider": "codex"}), None)
         .await?;
@@ -172,8 +160,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "profiles.list: {advisor}"
     );
 
-    // The daemon-owned preference reaches the holder, which omits only Paseo's
-    // own endpoint from a provider launch when disabled.
     let enabled = ws.call("daemon.mcp_injection.get", json!({}), None).await?;
     ensure!(
         enabled["enabled"] == true,
@@ -187,12 +173,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .await?;
     check_injection(home, &ws, &workspace, "enabled-again", true).await?;
 
-    // A change on the front reaches the holder's next create.
     ws.call("provider.profiles.set", profile("gpt-fake"), None)
         .await?;
     let agent = create_with_profile(&ws, &workspace, "changed").await?;
     ensure!(agent["model"] == "gpt-fake", "wrong updated profile");
-    // The provider check asks the runtime which providers it offers.
     let unknown = ws
         .call(
             "provider.profiles.set",
@@ -219,7 +203,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "after the delete: {gone:?}"
     );
 
-    // One copy: the daemon's database, never the holder's store.
     ensure!(
         profile_rows(&home.join(STORE))? == 0,
         "the holder's store has profiles"

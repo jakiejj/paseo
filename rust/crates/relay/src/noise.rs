@@ -1,7 +1,3 @@
-//! `Noise_NK_25519_ChaChaPoly_SHA256` over `snow`, with the behavior of
-//! `packages/relay/src/noise/`: low-order keys are refused, each direction has
-//! its own counter, and a counter never wraps.
-
 use std::sync::Arc;
 
 use snow::params::{CipherChoice, DHChoice, HashChoice, NoiseParams};
@@ -16,7 +12,6 @@ pub const KEY_BYTES: usize = 32;
 const NOISE_NK_PROTOCOL_NAME: &str = "Noise_NK_25519_ChaChaPoly_SHA256";
 const NOISE_PROLOGUE: &[u8] = b"paseo-relay-e2ee/1";
 
-/// A Noise or record framing violation. The channel it happened on must close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct NoiseProtocolError(pub &'static str);
@@ -37,7 +32,6 @@ impl From<snow::Error> for NoiseProtocolError {
     }
 }
 
-/// The X25519 public key of `secret`.
 pub(crate) fn public_key(secret: &[u8; KEY_BYTES]) -> Result<[u8; KEY_BYTES], NoiseProtocolError> {
     let mut dh = DefaultResolver
         .resolve_dh(&DHChoice::Curve25519)
@@ -53,21 +47,17 @@ enum Role<'a> {
     Responder { local_secret: &'a [u8; KEY_BYTES] },
 }
 
-/// One side of the two-message NK handshake.
 pub struct NoiseHandshake(HandshakeState);
 
 impl NoiseHandshake {
-    /// The client side. `remote_static` is the daemon key from pairing.
     pub fn initiator(remote_static: &[u8; KEY_BYTES]) -> Result<Self, NoiseProtocolError> {
         Self::build(Role::Initiator { remote_static }, NOISE_PROLOGUE, None)
     }
 
-    /// The daemon side.
     pub fn responder(local_secret: &[u8; KEY_BYTES]) -> Result<Self, NoiseProtocolError> {
         Self::build(Role::Responder { local_secret }, NOISE_PROLOGUE, None)
     }
 
-    /// `ephemeral` is for the vector tests; `None` draws a fresh one.
     fn build(
         role: Role<'_>,
         prologue: &[u8],
@@ -89,7 +79,6 @@ impl NoiseHandshake {
         }))
     }
 
-    /// Builds the handshake message this side is due to write.
     pub fn write_message(&mut self, payload: &[u8]) -> Result<Vec<u8>, NoiseProtocolError> {
         let mut message = vec![0; KEY_BYTES + payload.len() + NOISE_TAG_BYTES];
         let written = self.0.write_message(payload, &mut message)?;
@@ -97,7 +86,6 @@ impl NoiseHandshake {
         Ok(message)
     }
 
-    /// Consumes the handshake message this side is due to read; returns its payload.
     pub fn read_message(&mut self, message: &[u8]) -> Result<Vec<u8>, NoiseProtocolError> {
         if message.len() > NOISE_MAX_MESSAGE_BYTES {
             return Err(NoiseProtocolError("handshake message too large"));
@@ -108,7 +96,6 @@ impl NoiseHandshake {
         Ok(payload)
     }
 
-    /// Derives the transport keys, oriented for this side.
     pub fn split(self) -> Result<(SendCipher, ReceiveCipher), NoiseProtocolError> {
         let state = Arc::new(self.0.into_stateless_transport_mode()?);
         let sender = SendCipher {
@@ -119,7 +106,6 @@ impl NoiseHandshake {
     }
 }
 
-/// Encrypts this side's transport messages in order.
 pub struct SendCipher {
     state: Arc<StatelessTransportState>,
     nonce: u64,
@@ -128,7 +114,6 @@ pub struct SendCipher {
 impl SendCipher {
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, NoiseProtocolError> {
         let nonce = self.nonce;
-        // 2^64-1 is reserved, so a counter that reaches it stays there.
         self.nonce = nonce
             .checked_add(1)
             .ok_or(NoiseProtocolError("nonce exhausted"))?;
@@ -141,7 +126,6 @@ impl SendCipher {
     }
 }
 
-/// Decrypts the peer's transport messages, accepting only the next one.
 pub struct ReceiveCipher {
     state: Arc<StatelessTransportState>,
     nonce: u64,
@@ -159,15 +143,11 @@ impl ReceiveCipher {
         let mut plaintext = vec![0; ciphertext.len() - NOISE_TAG_BYTES];
         self.state
             .read_message(self.nonce, ciphertext, &mut plaintext)?;
-        // Only a successful authentication advances the receive counter.
         self.nonce = next;
         Ok(plaintext)
     }
 }
 
-/// `snow`'s primitives, except that an all-zero X25519 result is an error.
-/// `snow` accepts one, which lets a peer choose a low-order key and so a known
-/// shared secret; the TypeScript implementation refuses it.
 struct StrictResolver;
 
 impl CryptoResolver for StrictResolver {
@@ -333,7 +313,6 @@ mod tests {
         assert!(daemon.1.decrypt(&first).is_err());
         assert!(client.1.decrypt(&second).is_err());
         assert!(daemon.1.decrypt(&third).is_err());
-        // A failed attempt does not advance the counter.
         assert_eq!(daemon.1.decrypt(&second)?, [2]);
         assert_eq!(daemon.1.decrypt(&third)?, [3]);
         Ok(())
@@ -370,7 +349,6 @@ mod tests {
     #[test]
     fn rejects_low_order_and_wrong_keys() -> Result<()> {
         let secret = [7; KEY_BYTES];
-        // u = 0 and u = 1 both have small order.
         for low_order in [0, 1] {
             let mut message = [0; KEY_BYTES + NOISE_TAG_BYTES];
             message[0] = low_order;

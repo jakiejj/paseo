@@ -1,19 +1,11 @@
-//! `paseo debug dump`: the SQLite state as JSON, read straight from the file
-//! (D3: the replacement for `cat`-ing Paseo's JSON files).
-
 use std::path::Path;
 
 use rusqlite::OpenFlags;
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 
-/// Stands in for every secret value.
 pub const REDACTED: &str = "<redacted>";
 
-/// Every table (or only `tables`) of `<home>/paseo.db` as `{table: [row]}`,
-/// each row `{column: value}`. Text holding a JSON object or array is inlined.
-/// Secrets are replaced by [`REDACTED`]: columns and JSON fields with a secret
-/// name, and the value of `kv` / `meta` rows whose key has one.
 pub fn dump(home: &Path, tables: &[String]) -> anyhow::Result<Value> {
     let path = home.join("paseo.db");
     anyhow::ensure!(path.exists(), "no database at {}", path.display());
@@ -66,7 +58,6 @@ fn cell(v: ValueRef<'_>) -> Value {
     }
 }
 
-/// A name that holds a secret: token hashes, link secrets, API keys, passwords.
 fn secret_name(name: &str) -> bool {
     let n = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
     n == "hash"
@@ -79,7 +70,6 @@ fn secret_name(name: &str) -> bool {
 }
 
 fn redact_row(row: &mut Map<String, Value>) {
-    // `kv` and `meta`: the key column names the secret, `v` holds it.
     if row
         .get("k")
         .and_then(Value::as_str)

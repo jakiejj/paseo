@@ -1,7 +1,5 @@
 use super::*;
 
-/// What the TS daemon's installer writes for [`USER_CLAUDE`] (generated with
-/// `installRegisteredAgentHooks` from packages/server).
 const TS_CLAUDE: &str = r#"{
   "model": "opus",
   "hooks": {
@@ -103,7 +101,6 @@ const TS_CLAUDE: &str = r#"{
 }
 "#;
 
-/// What the TS daemon writes to an empty `~/.codex/hooks.json`.
 const TS_CODEX: &str = r#"{
   "hooks": {
     "UserPromptSubmit": [
@@ -231,7 +228,6 @@ fn events_map_as_the_ts_tables() {
     assert_eq!(r("Claude", "Stop"), Some(Idle), "agent ids ignore case");
     assert_eq!(r("claude", "stop"), None, "events do not");
     assert_eq!(r("claude", "PreToolUse"), None);
-    // An answered permission prompt returns the terminal to working.
     assert_eq!(r("claude", "PostToolUse"), Some(Running));
     for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
         assert_eq!(r("codex", e), Some(Running));
@@ -255,7 +251,6 @@ fn claude_notification_needs_the_idle_or_permission_prompt() {
         )),
         Some(HookState::NeedsInput)
     );
-    // Permission dialogs and AskUserQuestion both arrive as permission_prompt.
     assert_eq!(
         n(Some(r#"{"notification_type":"permission_prompt"}"#)),
         Some(HookState::NeedsInput)
@@ -284,7 +279,6 @@ fn every_installed_event_resolves() {
         for e in p.events {
             let input = Some(r#"{"notification_type":"idle_prompt"}"#.to_string());
             assert!(resolve(p.id, e, &mut { input }).is_some(), "{} {e}", p.id);
-            // Commands are built unquoted: ids and events must be shell-safe.
             assert!(
                 e.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'),
                 "{e}"
@@ -299,7 +293,6 @@ fn hook_without_env_or_with_unknown_event_does_nothing() {
         Some(match k {
             ENV_TERMINAL_ID => "trm_1".to_string(),
             ENV_TOKEN => "t".to_string(),
-            // Nothing listens on port 9 of a test machine; an unknown event never gets here.
             ENV_URL => "http://127.0.0.1:9/api/terminal-activity".to_string(),
             _ => return None,
         })
@@ -325,7 +318,6 @@ fn claude_install_matches_the_ts_daemon_and_keeps_user_hooks() -> std::io::Resul
     std::fs::write(&path, USER_CLAUDE)?;
     assert!(install(p("claude"), &e)?.changed);
     assert_eq!(std::fs::read_to_string(&path)?, TS_CLAUDE);
-    // Idempotent, also over a file the TS daemon wrote.
     assert!(!install(p("claude"), &e)?.changed);
     assert_eq!(std::fs::read_to_string(&path)?, TS_CLAUDE);
     #[cfg(unix)]
@@ -336,7 +328,6 @@ fn claude_install_matches_the_ts_daemon_and_keeps_user_hooks() -> std::io::Resul
             0o600
         );
     }
-    // Uninstall leaves the user's hooks and keys, in order.
     assert!(uninstall(p("claude"), &e)?.changed);
     assert_eq!(
         std::fs::read_to_string(&path)?,
@@ -354,7 +345,6 @@ fn codex_install_matches_the_ts_daemon() -> std::io::Result<()> {
     let path = home.path().join(".codex/hooks.json");
     assert_eq!(std::fs::read_to_string(&path)?, TS_CODEX);
     assert!(!install(p("codex"), &e)?.changed);
-    // A hook carrying the marker only in its Windows command is ours too.
     let mut v = Json::parse(&std::fs::read_to_string(&path)?).expect("valid JSON");
     if let Json::Obj(o) = &mut v {
         o.set(
@@ -449,15 +439,12 @@ fn the_setting_installs_and_removes_only_what_this_daemon_installed() -> std::io
     let claude = home.path().join(".claude/settings.json");
     std::fs::create_dir_all(claude.parent().expect("a parent"))?;
     std::fs::write(&claude, TS_CLAUDE)?;
-    // Off, never installed here: the TS daemon's hooks stay.
     apply_setting(false, &e, &state);
     assert_eq!(std::fs::read_to_string(&claude)?, TS_CLAUDE);
-    // On: nothing to change for Claude (identical entries), the rest installed.
     apply_setting(true, &e, &state);
     assert!(state.exists());
     assert_eq!(std::fs::read_to_string(&claude)?, TS_CLAUDE);
     assert!(home.path().join(".codex/hooks.json").exists());
-    // Off while the TS daemon still wants them: left installed, forgotten here.
     std::fs::create_dir_all(home.path().join(".paseo"))?;
     std::fs::write(
         home.path().join(".paseo/config.json"),
@@ -466,7 +453,6 @@ fn the_setting_installs_and_removes_only_what_this_daemon_installed() -> std::io
     apply_setting(false, &e, &state);
     assert!(!state.exists());
     assert_eq!(std::fs::read_to_string(&claude)?, TS_CLAUDE);
-    // On, then off with the TS setting off: ours go, the user's stay.
     std::fs::write(
         home.path().join(".paseo/config.json"),
         r#"{"daemon":{"enableTerminalAgentHooks":false}}"#,

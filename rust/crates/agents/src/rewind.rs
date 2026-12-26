@@ -1,12 +1,3 @@
-//! Native rewind: a provider forks its own session just before the rewound prompt, so the
-//! conversation keeps the provider's context instead of a transcript seed. The original session
-//! is never written, so an undo resumes it (`AgentRt::undo_rewind`).
-//!
-//! Claude: the CLI's transcript is a tree of messages linked by `parentUuid`. The fork keeps the
-//! chain from the rewound prompt's parent back to the root, under a new session id.
-//! Codex: locate the user message in paged history and fork before its containing turn.
-//! Each provider checks the rewound prompt before it forks, and refuses on a mismatch.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -18,13 +9,9 @@ use serde_json::{Value, json};
 
 use paseo_provider::acp::{Conn, RpcError};
 
-/// One prompt as the provider got it: the `user_message` rows of a group sent together
-/// (`data.batch`), or a single row. As TS agent-timeline.ts `providerGroups`.
 #[derive(Debug)]
 pub(crate) struct ProviderPrompt<'a>(Vec<&'a TimelineItem>);
 
-/// The provider prompts behind a timeline's rows, in order. A row without `data.batch`, as every
-/// row was before groups were recorded, is a prompt of its own.
 pub(crate) fn provider_prompts(items: &[TimelineItem]) -> Vec<ProviderPrompt<'_>> {
     let mut prompts: Vec<ProviderPrompt> = Vec::new();
     for row in items.iter().filter(|i| i.kind == TimelineKind::UserMessage) {
@@ -37,7 +24,6 @@ pub(crate) fn provider_prompts(items: &[TimelineItem]) -> Vec<ProviderPrompt<'_>
     prompts
 }
 
-/// `rev`, or just before the group it cuts through.
 pub(crate) fn whole_prompt_cut(prompts: &[ProviderPrompt], rev: u64) -> u64 {
     prompts
         .iter()
@@ -50,8 +36,6 @@ impl ProviderPrompt<'_> {
         self.0[0].rev.unwrap_or_default()
     }
 
-    /// The text the provider's history holds, joined as `Prompt::blocks` sends a group: one block
-    /// of paragraphs, or with images a text block per message, which history readers join by line.
     pub(crate) fn text(&self) -> String {
         let images = self.0.iter().any(|r| r.data["images"].is_number());
         let texts: Vec<&str> = self
@@ -63,8 +47,6 @@ impl ProviderPrompt<'_> {
     }
 }
 
-/// The text of a prompt line of a Claude transcript: a user message with text, not a tool result
-/// and not a sub-agent's.
 fn prompt_text(line: &Value) -> Option<String> {
     if line["type"] != "user" || line["isSidechain"] == true {
         return None;
@@ -83,8 +65,6 @@ fn prompt_text(line: &Value) -> Option<String> {
     }
 }
 
-/// The transcript of a fork of `text` before its `ordinal`-th prompt, as session `new_id`.
-/// Refused unless that prompt's text is `prompt`.
 pub(crate) fn fork_claude_transcript(
     text: &str,
     ordinal: usize,
@@ -198,8 +178,6 @@ async fn codex_fork(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
         .model
         .as_deref()
         .map(|m| paseo_codex::codex::items::split_model_choice(m).0);
-    // Match revertCodexConversation: no writes to the parent, no rollback
-    // on the copy. A full fork followed by revert is not a supported RPC.
     let forked = conn
         .request(
             "thread/fork",
@@ -217,8 +195,6 @@ async fn codex_fork(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
         .context("thread/fork returned no new thread")
 }
 
-// A steer can add another user message to an existing turn. Count messages,
-// not turns, and reject a stale ordinal rather than cutting the wrong thread.
 async fn codex_target(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
     let mut query =
         json!({"threadId":f.session_id,"sortDirection":"asc","itemsView":"full","limit":32});
@@ -326,7 +302,6 @@ mod tests {
                 "assistant",
                 json!([{"type":"text","text":"Echo 2"}]),
             ),
-            // A tool result is not a prompt; it is on the second prompt's branch.
             line(
                 "t1",
                 Some("a2"),
@@ -335,7 +310,6 @@ mod tests {
             ),
         ]
         .join("\n");
-        // Rewind to before the second prompt: its parent a1 and p1 are kept.
         let out = fork_claude_transcript(&text, 1, "second ask", "new-id")?;
         let kept: Vec<Value> = out
             .lines()
@@ -344,7 +318,6 @@ mod tests {
         let uuids: Vec<&str> = kept.iter().filter_map(|v| v["uuid"].as_str()).collect();
         assert_eq!(uuids, ["p1", "a1"]);
         assert!(kept.iter().all(|v| v["sessionId"] == "new-id"));
-        // The original text is untouched.
         assert!(text.contains("\"sessionId\":\"old\""));
         Ok(())
     }

@@ -1,6 +1,3 @@
-//! file.write / file.upload / file.download / fs.suggest / fs.entry.* / fs.file
-//! through a real `Ctx`, and uploads over a real socket.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -14,8 +11,6 @@ mod common;
 
 use common::{Setup, agent, client};
 
-/// A plain (non-git) project folder `proj` with its main workspace open, and
-/// a directory outside it.
 struct Env {
     e: common::Env,
     root: PathBuf,
@@ -244,7 +239,6 @@ async fn cwd_entry_names_and_suffix_search() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(items, json!(["long.txt"]));
-    // A link can differ in case; the answer has the file's own spelling.
     let query = json!({"cwd":e.root,"query":"SRC/Long.txt","limit":1,"suffix":true});
     let items = e.call("file.search", query).await?;
     assert_eq!(items, json!(["src/long.txt"]));
@@ -272,7 +266,6 @@ async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
     assert!(r["mtime"].is_i64());
     assert_eq!(std::fs::read_to_string(e.root.join("new/dir/b.txt"))?, "hi");
 
-    // Overwrite by default keeps the mode; overwrite:false refuses.
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(e.root.join("a.txt"), std::fs::Permissions::from_mode(0o755))?;
     e.call("file.write", w("a.txt", json!({}))).await?;
@@ -286,13 +279,11 @@ async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
         "conflict"
     );
 
-    // Binary content.
     let bin = [0u8, 1, 2, 255];
     let p = json!({"workspace_id": e.wid, "path": "b.bin", "base64": B64.encode(bin)});
     e.call("file.write", p).await?;
     assert_eq!(std::fs::read(e.root.join("b.bin"))?, bin);
 
-    // Escapes: `..`, absolute paths, a symlinked dir pointing out, `.git`, dirs, the root.
     std::os::unix::fs::symlink(&e.outside, e.root.join("out"))?;
     for (bad, code) in [
         ("../x.txt", "forbidden"),
@@ -309,7 +300,6 @@ async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
     assert!(!e.outside.join("x.txt").exists());
     assert!(!e.outside.join("deeper").exists());
 
-    // Neither or both contents, and over the cap.
     let none = json!({"workspace_id": e.wid, "path": "c.txt"});
     assert_eq!(e.code("file.write", none).await, "bad_request");
     let big = "x".repeat(5 * 1024 * 1024 + 1);
@@ -317,7 +307,6 @@ async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
         e.code("file.write", w("c.txt", json!({"text": big}))).await,
         "bad_request"
     );
-    // No temp files left behind.
     let leftovers: Vec<_> = std::fs::read_dir(&e.root)?
         .flatten()
         .filter(|f| f.file_name().to_string_lossy().contains(".paseo-"))
@@ -334,7 +323,6 @@ async fn agents_write_only_in_scope() -> anyhow::Result<()> {
     e.call_as(agent(&e.wid), "file.write", p.clone()).await?;
     let err = e.call_as(agent("ws_other"), "file.write", p).await.err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
-    // Upload and download are client-only.
     let p = json!({"workspace_id": e.wid, "path": "x.txt"});
     let err = e.call_as(agent(&e.wid), "file.download", p).await.err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
@@ -367,7 +355,6 @@ async fn download_in_chunks() -> anyhow::Result<()> {
     assert_eq!(e.code("file.download", past).await, "bad_request");
     let out = json!({"workspace_id": e.wid, "path": "../x"});
     assert_eq!(e.code("file.download", out).await, "forbidden");
-    // Empty file: one empty chunk at eof.
     std::fs::write(e.root.join("empty"), "")?;
     let c = e
         .call(
@@ -401,7 +388,6 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     let channel = |r: &Value| r["channel"].as_u64().unwrap_or_default() as u16;
     let finish = |r: &Value| json!({"upload": r["upload"]});
 
-    // Exact size, in two frames, into a new directory.
     let r = c
         .call("file.upload", start("up/u.bin", 6, false), None)
         .await?;
@@ -426,14 +412,12 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     std::fs::remove_file(e.root.join("up/v.bin"))?;
     assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"abcdef");
 
-    // Existing file without overwrite: refused up front.
     let err = c
         .call("file.upload", start("up/u.bin", 1, false), None)
         .await
         .err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("conflict"));
 
-    // Short upload fails and leaves the old file alone.
     let r = c
         .call("file.upload", start("up/u.bin", 6, true), None)
         .await?;
@@ -442,7 +426,6 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
     assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"abcdef");
 
-    // Long upload fails too.
     let r = c
         .call("file.upload", start("long.bin", 2, false), None)
         .await?;
@@ -451,7 +434,6 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
     assert!(!e.root.join("long.bin").exists());
 
-    // Zero bytes, overwrite.
     let r = c
         .call("file.upload", start("up/u.bin", 0, true), None)
         .await?;
@@ -459,7 +441,6 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     c.call("file.upload.finish", finish(&r), None).await?;
     assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"");
 
-    // Over the cap and outside the workspace.
     let huge = start("h.bin", 512 * 1024 * 1024 + 1, false);
     let err = c.call("file.upload", huge, None).await.err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
@@ -469,14 +450,12 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
         .err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
 
-    // Unknown upload id.
     let err = c
         .call("file.upload.finish", json!({"upload": "upl_nope"}), None)
         .await
         .err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("not_found"));
 
-    // A dropped connection ends the upload without a file.
     let c2 = Client::connect(&url, &token).await?;
     let r = c2
         .call("file.upload", start("dropped.bin", 10, false), None)
@@ -504,7 +483,6 @@ async fn suggest_browses_absolute_paths() -> anyhow::Result<()> {
     let r = e.call("fs.suggest", json!({"query": q})).await?;
     assert_eq!(r[0]["name"], "proj");
     assert_eq!(r[0]["path"], e.root.to_string_lossy().as_ref());
-    // Client only.
     let agent = agent(&e, "agt_a", &e.wid);
     let err = e
         .call_as(agent, "fs.suggest", json!({"query": "/"}))
@@ -514,7 +492,6 @@ async fn suggest_browses_absolute_paths() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A client on the owner account holding the `preset` grants.
 fn preset_client(preset: &str) -> paseo_core::Caller {
     paseo_core::Caller::Client {
         name: preset.into(),
@@ -523,9 +500,6 @@ fn preset_client(preset: &str) -> paseo_core::Caller {
     }
 }
 
-/// A Viewer reads workspace files only: outside every workspace reading a
-/// file or browsing directories needs `workspace.write` (docs/rs-accounts.md).
-/// An Operator, who runs terminals as the host user anyway, reads as before.
 #[tokio::test]
 async fn host_reads_outside_workspaces_need_workspace_write() -> anyhow::Result<()> {
     let e = env().await?;
@@ -679,7 +653,6 @@ async fn entries_create_rename_duplicate_delete() -> anyhow::Result<()> {
         "bad_request"
     );
 
-    // A symlink pointing out is handled as a link: copied and deleted, never followed.
     std::fs::write(e.outside.join("secret"), "s")?;
     std::os::unix::fs::symlink(&e.outside, e.root.join("out"))?;
     let lc = e
@@ -700,7 +673,6 @@ async fn entries_create_rename_duplicate_delete() -> anyhow::Result<()> {
         "not_found"
     );
 
-    // Escapes, the root and .git.
     std::fs::create_dir_all(e.root.join(".git"))?;
     std::os::unix::fs::symlink(&e.outside, e.root.join("out2"))?;
     for (m, extra, code) in [
@@ -792,7 +764,6 @@ async fn file_subscription_follows_changes_until_deleted() -> anyhow::Result<()>
         sub.snapshot.as_ref().map(|s| s["text"].clone()),
         Some(json!("one\n"))
     );
-    // An atomic write (temp file + rename) is seen.
     e.call(
         "file.write",
         json!({"workspace_id": e.wid, "path": "a.txt", "text": "two\n"}),
@@ -812,7 +783,6 @@ async fn file_subscription_follows_changes_until_deleted() -> anyhow::Result<()>
         matches!(next, Some(SubEvent::Closed(ref err)) if err.code == "not_found"),
         "expected closed(not_found)"
     );
-    // Outside paths are refused.
     let bad = json!({"workspace_id": e.wid, "path": "../x"});
     let err = e
         .ctx
@@ -865,7 +835,6 @@ async fn symlinks_into_dot_git_are_refused() -> anyhow::Result<()> {
     assert!(!e.root.join(".git/hooks/pre-commit").exists());
     assert!(!e.root.join(".git/hooks/pre-push").exists());
     assert!(e.root.join(".git/hooks/existing").exists());
-    // The symlink itself is an ordinary entry: it can be removed.
     e.call("fs.entry.delete", p("gitlink")).await?;
     assert!(e.root.join(".git").is_dir());
     Ok(())
@@ -879,7 +848,6 @@ async fn write_if_mtime_is_compare_and_swap() -> anyhow::Result<()> {
         .call("file.read", json!({"workspace_id": e.wid, "path": "a.txt"}))
         .await?;
     let w = |text: &str, if_mtime: i64| json!({"workspace_id": e.wid, "path": "a.txt", "text": text, "if_mtime": if_mtime});
-    // A stale mtime: conflict with the current one in data, file untouched.
     let err = e
         .call("file.write", w("stale", mtime(&read) - 1000))
         .await
@@ -888,10 +856,8 @@ async fn write_if_mtime_is_compare_and_swap() -> anyhow::Result<()> {
     let data = err.and_then(|e| e.data).unwrap_or_default();
     assert_eq!(data["mtime"], read["mtime"]);
     assert_eq!(std::fs::read_to_string(e.root.join("a.txt"))?, "one\n");
-    // The current mtime: written.
     e.call("file.write", w("fresh", mtime(&read))).await?;
     assert_eq!(std::fs::read_to_string(e.root.join("a.txt"))?, "fresh");
-    // A missing file never matches, and no temp file is left behind.
     let missing = json!({"workspace_id": e.wid, "path": "nope.txt", "text": "x", "if_mtime": 1});
     assert_eq!(e.code("file.write", missing).await, "conflict");
     assert!(!e.root.join("nope.txt").exists());
@@ -931,7 +897,6 @@ async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
     let url = format!("{base}{}", t["url"].as_str().unwrap_or_default());
     assert!(url.contains("/api/files/download?token="), "{url}");
 
-    // No client token needed: the download token is the capability.
     let http = reqwest::Client::new();
     let res = http.get(&url).send().await?;
     assert_eq!(res.status(), 200);
@@ -950,14 +915,12 @@ async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
     );
     assert_eq!(res.bytes().await?.as_ref(), b"%PDF-1.4 hello");
 
-    // Single use; unknown and missing tokens.
     assert_eq!(http.get(&url).send().await?.status(), 403);
     let bogus = format!("{base}/api/files/download?token=nope");
     assert_eq!(http.get(&bogus).send().await?.status(), 403);
     let none = format!("{base}/api/files/download");
     assert_eq!(http.get(&none).send().await?.status(), 400);
 
-    // A file deleted after the token was issued is a 404.
     std::fs::write(e.root.join("gone.txt"), "x")?;
     let t = e
         .call(
@@ -969,7 +932,6 @@ async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
     let url = format!("{base}{}", t["url"].as_str().unwrap_or_default());
     assert_eq!(http.get(&url).send().await?.status(), 404);
 
-    // Escapes, .git (directly or through a symlink), missing files and dirs.
     std::fs::create_dir_all(e.root.join(".git"))?;
     std::fs::write(e.root.join(".git/config"), "secret")?;
     std::os::unix::fs::symlink(".git", e.root.join("gitlink"))?;
@@ -987,7 +949,6 @@ async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
     assert_eq!(code("out.txt").await, "forbidden");
     assert_eq!(code("missing.txt").await, "not_found");
     assert_eq!(code("docs").await, "bad_request");
-    // file.download shares the rules.
     let chunk = |path: &str| {
         e.code(
             "file.download",
@@ -997,7 +958,6 @@ async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
     assert_eq!(chunk(".git/config").await, "forbidden");
     assert_eq!(chunk("gitlink/config").await, "forbidden");
     assert_eq!(chunk("out.txt").await, "forbidden");
-    // Agents cannot mint tokens.
     let err = e
         .call_as(
             agent(&e, "a1", &e.wid),
@@ -1032,7 +992,6 @@ async fn upload_without_workspace_is_staged_under_home() -> anyhow::Result<()> {
     assert_eq!(done, json!({"path": expected, "size": 4}));
     assert_eq!(std::fs::read(&expected)?, b"\x89PNG");
 
-    // A short staged upload leaves no directory behind.
     let r = c
         .call("file.upload", json!({"path": "x.txt", "size": 5}), None)
         .await?;
@@ -1057,7 +1016,6 @@ async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
     let channel = |r: &Value| r["channel"].as_u64().unwrap_or_default() as u16;
     let finish = |r: &Value| json!({"upload": r["upload"]});
 
-    // `if_mtime` alone replaces the file it names (overwrite defaults to false).
     let read = e
         .call("file.read", json!({"workspace_id": e.wid, "path": "a.txt"}))
         .await?;
@@ -1072,7 +1030,6 @@ async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
     c.call("file.upload.finish", finish(&r), None).await?;
     assert_eq!(std::fs::read(e.root.join("a.txt"))?, b"new");
 
-    // A failed upload removes the directories it created.
     let r = c
         .call(
             "file.upload",
@@ -1086,7 +1043,6 @@ async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
     assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
     assert!(!e.root.join("fresh").exists());
 
-    // A directory swapped for a symlink out of the workspace mid-upload.
     std::fs::create_dir(e.root.join("sub"))?;
     let r = c
         .call(
@@ -1096,7 +1052,6 @@ async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
         )
         .await?;
     c.upload(channel(&r), b"ab".to_vec().into(), false).await?;
-    // Swap only once the temp file exists in `sub`.
     tokio::time::timeout(Duration::from_secs(10), async {
         while std::fs::read_dir(e.root.join("sub"))?.next().is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1111,12 +1066,10 @@ async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
     assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
     assert!(!e.outside.join("x.bin").exists());
     assert!(!e.root.join("sub-moved/x.bin").exists());
-    // The temp file went too, though its directory moved.
     let left: Vec<_> = std::fs::read_dir(e.root.join("sub-moved"))?.collect();
     assert!(left.is_empty(), "left behind: {left:?}");
     assert_eq!(std::fs::read_dir(&e.outside)?.count(), 0);
 
-    // `.GIT` is `.git` on case-insensitive filesystems.
     let hook = json!({"workspace_id": e.wid, "path": ".GIT/hooks/pre-commit", "text": "x"});
     assert_eq!(e.code("file.write", hook).await, "forbidden");
     Ok(())
@@ -1130,7 +1083,6 @@ async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Resul
         .write(true)
         .open(e.root.join("a.txt"))?
         .set_modified(old)?;
-    // The link's own size (5, "a.txt") and mtime (now) differ from the file's.
     std::os::unix::fs::symlink("a.txt", e.root.join("link.txt"))?;
     let list = e.call("file.list", json!({"workspace_id": e.wid})).await?;
     let find = |name: &str| {
@@ -1147,8 +1099,6 @@ async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Resul
     Ok(())
 }
 
-/// Upstream filesystem.e2e "keeps whitespace in existing file names
-/// distinct": a listed name is used exactly, leading and trailing spaces too.
 #[tokio::test]
 async fn keeps_whitespace_in_existing_file_names_distinct() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1200,9 +1150,6 @@ async fn keeps_whitespace_in_existing_file_names_distinct() -> anyhow::Result<()
     Ok(())
 }
 
-/// Upstream `service.posix.test.ts` "lists symlinks to directories as
-/// directories"; links out of the workspace and dangling links are left out,
-/// as the TS daemon leaves them out.
 #[tokio::test]
 async fn list_reports_a_symlinked_directory_as_a_directory() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1233,9 +1180,6 @@ async fn list_reports_a_symlinked_directory_as_a_directory() -> anyhow::Result<(
     Ok(())
 }
 
-/// Outside every workspace a client reads any file but daemon state, as the
-/// TypeScript daemon allows (chat links to `/tmp` previews and provider image
-/// outputs); agents keep workspace scope.
 #[tokio::test]
 async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1256,7 +1200,6 @@ async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow:
     assert_eq!(err.code, "forbidden");
 
     let home = daemon_home(&e, &["config.toml", "paseo-attachments/img.png"])?;
-    // A link outside the home does not reach into it.
     let link = e.outside.join("link.toml");
     std::os::unix::fs::symlink(home.join("config.toml"), &link)?;
     let operator = preset_client("operator");
@@ -1270,13 +1213,11 @@ async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow:
     Ok(())
 }
 
-/// `ok`, or the code of the error `caller` gets.
 async fn code_as(e: &Env, caller: &paseo_core::Caller, method: &str, params: Value) -> String {
     let res = e.call_as(caller.clone(), method, params).await;
     res.map_or_else(|err| err.code, |_| "ok".into())
 }
 
-/// Creates `files` under the daemon's home, each holding `data`.
 fn daemon_home(e: &Env, files: &[&str]) -> anyhow::Result<PathBuf> {
     for file in files {
         let path = e.ctx.config.home.join(file);
@@ -1291,8 +1232,6 @@ fn names(listed: &Value) -> Vec<&str> {
     entries.filter_map(|entry| entry["name"].as_str()).collect()
 }
 
-/// This daemon's credentials: its tokens, keys and sockets, and the databases
-/// that hold more of them.
 const SECRETS: &[&str] = &[
     "cli-token",
     "desktop-token",
@@ -1308,8 +1247,6 @@ const SECRETS: &[&str] = &[
     ".paseo-tmp-1f.tmp",
 ];
 
-/// As in TS `daemon-state-guard.ts`: an owner uses the daemon's own files, such
-/// as the build pool's `limits.json`, but no client gets its credentials.
 #[tokio::test]
 async fn owners_use_daemon_files_but_not_its_secrets() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1377,8 +1314,6 @@ async fn owners_use_daemon_files_but_not_its_secrets() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The TypeScript daemon's home on the same host follows the same rule. None of
-/// these names exists, so nothing is read from a real home.
 #[tokio::test]
 async fn the_typescript_daemon_home_is_guarded_too() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1395,7 +1330,6 @@ async fn the_typescript_daemon_home_is_guarded_too() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Credentials cannot be planted, replaced or carried off by entry calls either.
 #[tokio::test]
 async fn entry_calls_leave_daemon_secrets_in_place() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1439,8 +1373,6 @@ async fn entry_calls_leave_daemon_secrets_in_place() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The rule holds whatever directory names the file, as in TS: a workspace
-/// that contains the daemon's home does not open it.
 #[tokio::test]
 async fn a_workspace_around_the_daemon_home_does_not_open_it() -> anyhow::Result<()> {
     let e = env().await?;

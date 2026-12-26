@@ -1,9 +1,3 @@
-//! Parent chains across the cluster: who descends from whom. Agents record
-//! their parent host-qualified (`<host>/<agent id>`), so a chain can leave this
-//! host and come back (A on H1 starts B on H2, which starts C on H1). The local
-//! part is read from SQLite; each remote hop is one `agent.get` on the parent's
-//! host.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -12,21 +6,13 @@ use paseo_core::{ApiError, ApiResult, Ctx, ScopeProvider};
 
 use crate::runtime::{Agents, Route};
 
-/// Longest chain followed, in case of a corrupt cycle.
 const MAX_DEPTH: usize = 64;
-/// Budget for one remote hop: an unreachable host ends the chain there.
 const REMOTE_HOP: Duration = Duration::from_secs(2);
 
-/// A snapshot of this host's agents' parents, plus the remote parents looked
-/// up so far. Build one per check; remote lookups are remembered for its life.
 pub struct Lineage {
     ctx: Ctx,
-    /// Agent id on this host -> its parent ref.
     local: HashMap<String, Option<String>>,
-    /// Agent ids on this host, by workspace.
     by_workspace: HashMap<String, Vec<String>>,
-    /// Remote agent ref -> its parent ref (`None` when it has none or the
-    /// host could not say).
     remote: HashMap<String, Option<String>>,
 }
 
@@ -51,8 +37,6 @@ impl Lineage {
         })
     }
 
-    /// True when `ancestor` (host-qualified) is a parent, grandparent, ... of
-    /// agent `id` on this host, following the chain through other hosts.
     pub async fn is_descendant(&mut self, ancestor: &str, id: &str) -> bool {
         let prefix = format!("{}/", self.ctx.host_id);
         let mut cur = self.local.get(id).cloned().flatten();
@@ -69,7 +53,6 @@ impl Lineage {
         false
     }
 
-    /// True when a workspace on this host holds a descendant of `ancestor`.
     pub async fn holds_descendant(&mut self, ancestor: &str, workspace_id: &str) -> bool {
         let ids = self
             .by_workspace
@@ -114,9 +97,6 @@ impl Lineage {
     }
 }
 
-/// Scope rule, agents' half (see `paseo_core::Caller`): an agent owns a
-/// workspace on this host that holds one of its descendants, wherever the
-/// chain between them runs.
 pub struct AgentScope {
     pub ctx: Ctx,
 }

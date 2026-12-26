@@ -1,16 +1,10 @@
-//! Real adapters. Ignored unless asked for.
-
 use super::*;
 
 struct Real {
     provider: &'static str,
-    /// Cheap model to run with.
     model: &'static str,
-    /// A mode that asks before editing files.
     ask_mode: &'static str,
-    /// Another mode, for `set_mode`.
     other_mode: &'static str,
-    /// Another model, for `set_model`.
     other_model: &'static str,
 }
 
@@ -33,7 +27,6 @@ async fn real_wait(ctx: &Ctx, id: &str) -> anyhow::Result<Agent> {
     Ok(a)
 }
 
-/// The assistant text of the last turn, lowercased.
 async fn last_reply(ctx: &Ctx, id: &str) -> anyhow::Result<String> {
     let items = real_items(ctx, id).await?;
     let start = items
@@ -55,7 +48,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
     let db_path = dir.path().join("paseo.db");
     let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
 
-    // 1. Plain turn, created with a model and mode.
     let a: Agent = serde_json::from_value(
         real_call(
             &ctx,
@@ -95,7 +87,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
         );
     }
 
-    // 2. A file edit that asks first.
     real_call(
         &ctx,
         "agent.prompt",
@@ -142,7 +133,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
         real_items(&ctx, &a.id).await?
     );
 
-    // 3. set_mode / set_model on the live session.
     let set: Agent = serde_json::from_value(
         real_call(
             &ctx,
@@ -165,7 +155,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
     )
     .await?;
 
-    // 4. Cancel mid-turn.
     real_call(
         &ctx,
         "agent.prompt",
@@ -202,7 +191,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
         "{items:#?}"
     );
 
-    // 5. Image.
     real_call(
         &ctx,
         "agent.prompt",
@@ -219,7 +207,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
         "{items:#?}"
     );
 
-    // 6. Daemon restart; the next prompt resumes the session.
     let before = items.len();
     let session = done.session_id.clone();
     ctx.cancel.cancel();
@@ -237,7 +224,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
     let reply = last_reply(&ctx, &a.id).await?;
     assert!(reply.contains("pong"), "{reply}");
     let items = real_items(&ctx, &a.id).await?;
-    // History replayed by `session/load` is not duplicated, and nothing complained.
     assert_eq!(
         items[before..]
             .iter()
@@ -265,7 +251,6 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Needs `claude-agent-acp` on `PATH` and a logged-in Claude Code.
 #[tokio::test]
 #[ignore = "talks to the real Claude Code adapter"]
 async fn real_claude_turn() -> anyhow::Result<()> {
@@ -279,7 +264,6 @@ async fn real_claude_turn() -> anyhow::Result<()> {
     .await
 }
 
-/// Needs a logged-in Codex CLI on `PATH`.
 #[tokio::test]
 #[ignore = "talks to the real Codex adapter"]
 async fn real_codex_turn() -> anyhow::Result<()> {

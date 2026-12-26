@@ -1,16 +1,3 @@
-//! `[plugins]` in config.toml.
-//!
-//! ```toml
-//! [plugins]
-//! enabled = true                 # master switch; built-ins honour it too
-//! [plugins.claude-usage]
-//! enabled = false                # turn one off
-//! [plugins.my-quota]
-//! command = "/opt/my-quota/bin/plugin"
-//! args = []
-//! env = {}
-//! ```
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::bail;
@@ -18,10 +5,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct PluginsConfig {
-    /// Master switch; `false` turns every plugin off, built-ins too.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// `[plugins.<id>]` tables.
     #[serde(flatten)]
     pub plugins: BTreeMap<String, PluginConfig>,
 }
@@ -40,7 +25,6 @@ impl Default for PluginsConfig {
 pub struct PluginConfig {
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// Present: an external plugin, run as this program.
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
@@ -53,7 +37,6 @@ fn yes() -> bool {
     true
 }
 
-/// A plugin id: `[a-z0-9-]{1,64}`.
 pub fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -62,8 +45,6 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 impl PluginsConfig {
-    /// Read `[plugins]` and check it against the built-in ids: every id must be valid, and an
-    /// entry without `command` must name a built-in (anything else is a typo).
     pub fn load(
         config: &paseo_core::config::Config,
         builtins: &BTreeSet<String>,

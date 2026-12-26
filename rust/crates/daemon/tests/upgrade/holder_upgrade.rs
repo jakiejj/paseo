@@ -1,9 +1,3 @@
-//! `daemon.upgrade.start` on a holder-attached daemon: a passive holder
-//! probe of the candidate and the standby before the drain (also with
-//! `skip_preflight`), a planned upgrade that passes, and a failed trial that
-//! hands back after the host database is restored. One holder and one
-//! provider process serve the same turn throughout.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -20,16 +14,9 @@ use super::holder_prompt::{Fixture, count, queue, turn_texts};
 pub(super) const UPGRADE: &str =
     "\n[upgrade]\ntrial_secs = 2\ndrain_secs = 1\nhealth_every_secs = 1\ncanary = false\n";
 const BEFORE: &str = "queued before the upgrade";
-// The fake provider scripts "fail", "hang", "crash", "question", "background" and "permission".
 const TRIAL: &str = "queued during the rejected trial";
 const AFTER: &str = "queued after the handback";
-/// How long an upgrade may take to reach its outcome, and a daemon to answer
-/// after one. The standby allows a candidate `trial_secs` plus three minutes
-/// for its verdict, and a pass then hashes the candidate twice; under heavy
-/// load, debug builds take minutes for that. Polls end as soon as it is done.
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(600);
-/// The rejected trial's window. The test ends it by killing the candidate,
-/// so the window only has to outlast the steps before that, under load.
 const REJECTED_TRIAL_SECS: u64 = 600;
 
 pub(super) fn clean_env(command: &mut Command, home: &Path) {
@@ -62,7 +49,6 @@ pub(super) fn command_of(pid: u32) -> String {
         .unwrap_or_default()
 }
 
-/// A process's command line (`ps`, where there is no `/proc`).
 #[cfg(not(target_os = "linux"))]
 pub(super) fn command_of(pid: u32) -> String {
     std::process::Command::new("ps")
@@ -72,7 +58,6 @@ pub(super) fn command_of(pid: u32) -> String {
         .unwrap_or_default()
 }
 
-/// The daemon that owns the home now, once it answers on the local socket.
 pub(super) async fn local(home: &Path) -> anyhow::Result<Client> {
     tokio::time::timeout(OUTCOME_TIMEOUT, async {
         loop {
@@ -138,7 +123,6 @@ pub(super) fn kill(pid: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The candidate migrated the host database past what the standby reads.
 fn migrate_past_standby(home: &Path) -> anyhow::Result<()> {
     let db = rusqlite::Connection::open(home.join("paseo.db"))?;
     db.busy_timeout(Duration::from_secs(5))?;
@@ -186,7 +170,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
         Ok(())
     };
 
-    // The service's stable path, which a pass replaces.
     let bin = home.join("bin/paseo");
     std::fs::create_dir_all(bin.parent().context("bin dir")?)?;
     std::fs::copy(env!("CARGO_BIN_EXE_paseo"), &bin)?;
@@ -195,7 +178,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     let client = local(home).await?;
     ensure!(owner(home) == Some(first_pid));
 
-    // A restart in place cannot check the holder.
     let refused = client
         .call("daemon.update.apply", json!({"version": "99.0.0"}), None)
         .await
@@ -206,7 +188,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
         "{refused:?}"
     );
 
-    // The probe authenticates but leaves the attached daemon's lease alone.
     let mut probe = Command::new(&bin);
     probe.args(["daemon", "holder-probe"]);
     clean_env(&mut probe, home);
@@ -225,8 +206,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     let owner_queued = texts(&ws, &id).await?[0].clone();
     ws.shutdown().await;
 
-    // A candidate that cannot attach stops before the drain, even when the
-    // preflight is skipped. Nothing changes.
     let bad = home.join("bin/incompatible");
     std::fs::write(&bad, "#!/bin/sh\necho no holder support >&2\nexit 3\n")?;
     std::fs::set_permissions(&bad, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -258,8 +237,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     );
     holder_alive(fixture)?;
 
-    // Planned upgrade, with the preflight: the candidate attaches to the
-    // same holder, turn, approval and queue.
     let attempt = upgrade(
         &client,
         json!({
@@ -290,8 +267,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     assert_eq!(texts(&ws, &id).await?, [owner_queued.as_str(), BEFORE]);
     ws.shutdown().await;
 
-    // Failed trial: the candidate writes to the holder, migrates the host
-    // database and dies. The standby restores the database and attaches again.
     let attempt = upgrade(
         &client,
         json!({
@@ -399,9 +374,6 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     ws.shutdown().await;
     client.shutdown().await;
 
-    // The first process became the anchor; it exits with the daemon it
-    // follows. It reads the last owner's clean stop from the pid file and its
-    // exit record, so it need not have seen the standby that serves again.
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     let anchor = tokio::time::timeout(TIMEOUT, service.wait())
         .await

@@ -1,9 +1,3 @@
-//! Agent lifecycle against a scripted ACP agent (`tests/fixtures/fake_acp.rs`),
-//! through the registry on a real `Ctx`.
-//!
-//! Tests live in `lifecycle/<topic>.rs`, so an edit rebuilds one topic. Helpers that several
-//! topics use live here.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -71,8 +65,6 @@ struct FakeWorkspaces(PathBuf);
 #[async_trait]
 impl WorkspaceService for FakeWorkspaces {
     async fn get(&self, id: &str) -> ApiResult<Workspace> {
-        // `wks_3` is in another project. `wks_4` lives in `<home>/repo4` and
-        // reads as archived while `<home>/repo4.archived` exists.
         let project_id = match id {
             WS | "wks_2" | "wks_4" => "prj_1",
             "wks_3" => "prj_2",
@@ -119,15 +111,12 @@ fn phone() -> Caller {
     Caller::client("phone")
 }
 
-/// Nothing listens on port 1.
 const UNUSED_ADDRESS: &str = "127.0.0.1:1";
 
 fn write_config(home: &Path) -> anyhow::Result<()> {
     write_config_with(home, "")
 }
 
-/// `extra_env`: more `KEY = "value"` pairs for the fake agent's env. The
-/// catalog probe is off: it would start the built-in adapters.
 fn write_config_with(home: &Path, extra_env: &str) -> anyhow::Result<()> {
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
     let log = home.join("acp.log");
@@ -142,8 +131,6 @@ fn write_config_with(home: &Path, extra_env: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A home whose `antigravity` provider runs the fake ACP agent, with `env` (TOML inline-table
-/// entries) added.
 fn antigravity_home(env: &str) -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     std::fs::create_dir(dir.path().join("repo"))?;
@@ -157,7 +144,6 @@ fn antigravity_home(env: &str) -> anyhow::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-/// Import an Antigravity session (agy has no transcripts to check), giving up after 10s.
 async fn import_antigravity(ctx: &Ctx) -> anyhow::Result<Value> {
     let caller = phone();
     let import = call_as(
@@ -176,8 +162,6 @@ async fn boot(home: &Path, db: Db) -> anyhow::Result<Ctx> {
     Ok(boot_watching(home, db).await?.0)
 }
 
-/// [`boot`], with a subscription to `ctx.events` taken before `start`, so
-/// events from restart recovery are seen.
 async fn boot_watching(
     home: &Path,
     db: Db,
@@ -188,13 +172,10 @@ async fn boot_watching(
     boot_with(home, db, vec![]).await
 }
 
-/// [`boot`] on a host where the user has turned on no provider: a plugin's provider is off.
 async fn boot_defaults(home: &Path, db: Db) -> anyhow::Result<Ctx> {
     Ok(boot_inner(home, db, vec![], false).await?.0)
 }
 
-/// [`boot_watching`] with more provider plugins. Every plugin's provider is turned on, as the
-/// user does before using one.
 async fn boot_with(
     home: &Path,
     db: Db,
@@ -216,13 +197,10 @@ async fn boot_inner(
     tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
 )> {
     let mut config = Config::load(home)?;
-    // Not the default address: a daemon running on this machine listens there, and the agents
-    // these tests start would call it with their test tokens.
     config.server.listen = UNUSED_ADDRESS.into();
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
-    // What `paseo_plugins::init` stores: the built-in Antigravity provider.
     let mut all = vec![paseo_plugins::builtin::antigravity::provider()];
     all.extend(plugins);
     let plugin_ids: serde_json::Map<String, Value> = all
@@ -232,7 +210,6 @@ async fn boot_inner(
     ctx.services
         .put(Arc::new(paseo_plugin::ProviderPlugins(all)));
     let mut reg = ctx.new_registry();
-    // What the daemon registers beside the runtime: the host's profiles.
     paseo_agents::register_profiles(&ctx, &mut reg)?;
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
@@ -247,8 +224,6 @@ async fn boot_inner(
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     }
-    // What the daemon starts: agent attention reaches its table through the
-    // agent events.
     paseo_core::attention::start_projection(&ctx);
     let events = ctx.events.subscribe();
     paseo_agents::start(&ctx).await?;
@@ -277,8 +252,6 @@ impl Env {
         Ok(serde_json::from_value(self.call("agent.create", p).await?)?)
     }
 
-    /// The agent once it stops running. A turn still running at the end is an error: a test
-    /// that read on would see half a reply.
     async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
         let agent: Agent = serde_json::from_value(
             self.call("agent.wait", json!({"id": id, "timeout_ms": 60_000}))
@@ -325,7 +298,6 @@ async fn until<F: Fn() -> bool>(what: &str, f: F) -> anyhow::Result<()> {
     anyhow::bail!("timed out waiting for {what}")
 }
 
-/// Once the daemon applied every attention change recorded so far.
 async fn attention(ctx: &Ctx) -> anyhow::Result<Vec<(AttentionKind, String)>> {
     paseo_core::attention::settled(ctx).await?;
     Ok(paseo_core::attention::list(ctx)
@@ -335,7 +307,6 @@ async fn attention(ctx: &Ctx) -> anyhow::Result<Vec<(AttentionKind, String)>> {
         .collect())
 }
 
-/// Wait for a notice: it is written just after the agent's status changes.
 async fn raised(ctx: &Ctx, kind: AttentionKind, agent: &str) -> anyhow::Result<()> {
     let want = (kind, agent.to_owned());
     let found = tokio::time::timeout(Duration::from_secs(5), async {
@@ -373,13 +344,6 @@ fn last_texts(home: &Path, log: &str) -> Vec<String> {
         .collect()
 }
 
-//
-// Ignored: they spend real quota. Each runs five short turns: a plain one, one
-// that needs a permission, one cancelled mid-turn, one with an image, and one
-// after a daemon restart (resumed with `session/load`).
-
-/// A user message's `uploaded_images`: one uploaded file under the home's `uploads`
-/// holding [`RED_PNG`], named as the TS daemon names an inline image.
 fn assert_recorded_image(e: &Env, data: &Value) {
     use base64::Engine;
     assert_eq!(data["images"], 1);
@@ -405,11 +369,8 @@ fn assert_recorded_image(e: &Env, data: &Value) {
     assert_eq!(std::fs::read(&path).expect("saved image"), bytes);
 }
 
-/// A 16x16 solid red PNG.
 const RED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII=";
 
-/// [`write_config`]'s `fake` provider, which describes no modes, next to Claude and Antigravity,
-/// whose plugins do. All three run the fake adapter, with modes `default` and `plan`.
 fn write_config_with_tiers(home: &Path) -> anyhow::Result<()> {
     write_config(home)?;
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
@@ -456,7 +417,6 @@ fn agent_caller(e: &Env, id: &str) -> Caller {
 
 #[cfg(unix)]
 impl Env {
-    /// The models a catalog read lists for provider `id`.
     async fn models(&self, id: &str, params: Value) -> anyhow::Result<Vec<String>> {
         let list = self.call("provider.list", params).await?;
         let provider = list
@@ -483,7 +443,6 @@ impl Env {
         anyhow::bail!("{id} lists {seen:?}, not {want:?}")
     }
 
-    /// How often provider `id`'s CLI was asked for a session.
     fn sessions(&self, id: &str) -> usize {
         std::fs::read_to_string(self.dir.path().join(format!("{id}.log")))
             .unwrap_or_default()
@@ -492,7 +451,6 @@ impl Env {
     }
 }
 
-/// Running, not a zombie.
 #[cfg(target_os = "linux")]
 fn alive(pid: i64) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -501,7 +459,6 @@ fn alive(pid: i64) -> bool {
         .is_some_and(|r| !r.starts_with('Z'))
 }
 
-/// Start a "question" turn and return the agent and its open question item.
 async fn ask(e: &Env, prompt: &str) -> anyhow::Result<(Agent, TimelineItem)> {
     let a = e.create(Some(prompt)).await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Blocked);
@@ -514,7 +471,6 @@ async fn ask(e: &Env, prompt: &str) -> anyhow::Result<(Agent, TimelineItem)> {
 async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     use paseo_agents::{Agents, holder};
     let home = e.dir.path();
-    // The holder records the canonical store; macOS temp dirs sit behind /var.
     let store = home.join("paseo.db").canonicalize()?;
     std::fs::create_dir_all(home.join("agent-runtime"))?;
     let owner = holder::OwnerLock::claim(home)?;
@@ -536,13 +492,10 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The replies Paseo sent the fake: its requests' responses.
 fn replies(log: &[Value]) -> Vec<&Value> {
     log.iter().filter(|m| m.get("method").is_none()).collect()
 }
 
-/// Side chats for the `fake` provider: each answers by echoing, and counts the forks it opened
-/// and closed.
 #[derive(Default)]
 struct FakeSides {
     opened: std::sync::atomic::AtomicUsize,
@@ -584,7 +537,6 @@ impl paseo_plugin::SideConversation for FakeSide {
     }
 }
 
-/// A plugin for the configured `fake` provider that adds [`FakeSides`].
 struct SidePlugin(Arc<FakeSides>);
 
 #[async_trait]
@@ -603,7 +555,6 @@ impl paseo_plugin::ProviderPlugin for SidePlugin {
     }
 }
 
-/// The `session/prompt` texts the adapter got, in order.
 fn prompt_texts(log: &[Value]) -> Vec<Vec<String>> {
     log.iter()
         .filter(|m| m["method"] == "session/prompt")

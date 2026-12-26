@@ -1,14 +1,8 @@
-//! Validation of the settings the built-in providers share (the zod schemas in
-//! `providers/{claude,codex}/instance-hooks.ts`).
-
 use serde_json::{Map, Value};
 
 use super::home::DirectoryChoice;
 use super::js_trim;
 
-/// Reads `raw` with the shape both CLIs' settings have: a directory choice under `directory_key`,
-/// one of `credential_sources` (the first is the default), an optional `baseUrl` and
-/// `shareStaticConfig`. Unknown keys are dropped.
 pub(super) fn parse(
     raw: &Map<String, Value>,
     directory_key: &str,

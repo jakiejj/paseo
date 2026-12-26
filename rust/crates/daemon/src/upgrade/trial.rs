@@ -1,24 +1,3 @@
-//! The candidate's trial: for `trial_secs` it serves for real while it
-//! checks that it works, then reports a verdict to the standby.
-//!
-//! It fails, as soon as one is seen, on:
-//! - a health check: `daemon.status` over the local socket, `GET /health`
-//!   and `daemon.status` over the WebSocket with a short-lived token;
-//! - an `agent.error` event (a turn that ended in an error, a session that
-//!   would not resume), except one whose provider cannot run turns now
-//!   (`provider_unavailable`: no quota, signed out, rate limited) and the
-//!   canary's own, which the canary judges;
-//! - an ERROR event or a panic in this process ([`crate::logfile::ERRORS`]);
-//! - the canary: a fresh agent (the first of `[upgrade] canary_providers`,
-//!   Haiku for Claude) is told to run a shell command and reply with its
-//!   output, and must reply with exactly what the command prints. A provider
-//!   that cannot run turns now hands the canary to the next one. When none
-//!   can, the trial fails as inconclusive: the standby serves again, and the
-//!   build is not skipped;
-//! - at the end, a cluster host reachable before the handover that is not
-//!   reachable now. Peers already unreachable before handover are logged and
-//!   recorded as skipped, and do not affect the verdict.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -32,11 +11,8 @@ use paseo_agents::PROVIDER_UNAVAILABLE;
 use super::UpgradeConfig;
 use super::handover::{Link, Msg};
 
-/// Why a trial failed.
 struct Failed {
     reason: String,
-    /// The canary found no provider that could run a turn: not the build's
-    /// fault ([`super::UpgradeRecord::inconclusive`]).
     inconclusive: bool,
 }
 
@@ -49,17 +25,11 @@ impl From<String> for Failed {
     }
 }
 
-/// How one canary provider did.
 enum Canary {
-    /// The provider cannot run turns now (`auth`, `usage_limit`,
-    /// `rate_limit`); the next one may.
     Unavailable(String),
-    /// Anything else: the build's fault.
     Failed(String),
 }
 
-/// Run the trial and act on its verdict. A pass keeps this daemon serving;
-/// a fail drains it and ends the run, so the standby serves again.
 pub async fn run(ctx: Ctx, link: Arc<Link>) {
     let cfg = super::UpgradeConfig::load(&ctx).unwrap_or_default();
     let verdict = tokio::select! {
@@ -88,9 +58,6 @@ pub async fn run(ctx: Ctx, link: Arc<Link>) {
     }
 }
 
-/// The control connection closed while this daemon owns the home. The
-/// standby can no longer finalize this trial. Keep serving without claiming
-/// that the candidate was installed.
 fn finish_without_standby(home: &std::path::Path, attempt: &str) {
     if let Some(record) = super::history(home).pop()
         && record.attempt == attempt
@@ -123,8 +90,6 @@ async fn hand_back(ctx: &Ctx, link: &Link, failed: Failed) {
 }
 
 async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), Failed> {
-    // Through the agent interface: the in-process runtime's errors or the
-    // agent session holder's.
     let (error_tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
     let following = paseo_core::agent_api::follow(
         ctx,
@@ -136,7 +101,6 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), Failed
     );
     let end = tokio::time::Instant::now() + Duration::from_secs(link.trial_secs);
     let probe = Probe::new(ctx).await?;
-    // The canary's workspace: its agents' errors are the canary's to judge.
     let canary_ws = Arc::new(std::sync::OnceLock::<String>::new());
     let canary = {
         let (ctx, cfg, ws) = (ctx.clone(), cfg.clone(), canary_ws.clone());
@@ -221,9 +185,6 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), Failed
     Ok(())
 }
 
-/// A holder-attached candidate passes only while its holder answers the
-/// passive probe (no controller lease); a dead or hung holder fails the
-/// trial instead of being installed over.
 #[cfg(unix)]
 async fn holder_live(ctx: &Ctx) -> Result<(), String> {
     if !crate::holder_attached(ctx) {
@@ -248,7 +209,6 @@ fn missing_peers(reachable_before: &[String], reachable_after: &[String]) -> Vec
         .collect()
 }
 
-/// The ways clients reach this daemon.
 struct Probe {
     ctx: Ctx,
     token_id: Option<String>,
@@ -327,7 +287,6 @@ async fn local(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> 
         .map_err(|e| format!("{method}: {}", e.message))
 }
 
-/// What the canary's command prints, and the command.
 fn canary_task(seed: u64) -> (String, String) {
     let (a, b) = (11 + seed % 89, 13 + (seed / 89) % 97);
     (
@@ -343,9 +302,6 @@ pub fn canary_prompt(cmd: &str) -> String {
     )
 }
 
-/// Run the canary with each of `[upgrade] canary_providers` in turn until
-/// one answers; the next one runs only when a provider cannot run turns
-/// now. Sets `ws` to the canary's workspace.
 async fn canary(
     ctx: &Ctx,
     cfg: &UpgradeConfig,
@@ -384,7 +340,6 @@ async fn canary(
             }
         }
     }
-    // Out of the app's project list again.
     if let Some(pid) = opened["project"]["id"].as_str() {
         let _ = local(ctx, "project.remove", json!({ "id": pid })).await;
     }
@@ -399,7 +354,6 @@ async fn canary(
     })
 }
 
-/// One canary agent of `provider` in the canary's workspace `ws`.
 async fn canary_with(
     ctx: &Ctx,
     cfg: &UpgradeConfig,
@@ -440,8 +394,6 @@ async fn canary_with(
     }
 }
 
-/// Wait for the canary's turn to end, allowing whatever it asks permission
-/// for, and return its last reply.
 async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, Canary> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
@@ -495,8 +447,6 @@ async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, Canary> 
     }
 }
 
-/// The canary agent's turn ended in an error: its last `error` item says
-/// whether its provider cannot run turns now (`provider_unavailable`).
 fn errored(items: &[&Value]) -> Canary {
     let error = items.iter().rev().find(|i| i["kind"] == json!("error"));
     let message = error
@@ -564,7 +514,6 @@ mod tests {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         assert_eq!(out, expect);
-        // The answer is not in the prompt.
         assert!(!canary_prompt(&cmd).contains(&expect));
     }
 }

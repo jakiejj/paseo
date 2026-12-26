@@ -1,8 +1,5 @@
-//! Who sent a message and when.
-
 use super::*;
 
-/// Record changes move `updated_at` but never `last_turn_at`; a prompt and its turn do.
 #[tokio::test]
 async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
     let e = env().await?;
@@ -36,7 +33,6 @@ async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
     assert!(turned >= user, "stamped no earlier than the prompt");
     assert!(turned >= end, "the turn end stamps it too");
 
-    // A rename after the turn keeps the turn's stamp.
     e.call("agent.rename", json!({"id": a.id, "title": "again"}))
         .await?;
     let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
@@ -44,8 +40,6 @@ async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A prompt sets `last_user_message_at`, the time the workspace's "last prompt" sort reads; the
-/// turn it starts sets `last_turn_at` only, and record edits never touch either.
 #[tokio::test]
 async fn a_prompt_sets_last_user_message_at() -> anyhow::Result<()> {
     let e = env().await?;
@@ -73,7 +67,6 @@ async fn a_prompt_sets_last_user_message_at() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A device prompt as the daemon's connection records it.
 fn phone_origin(via_host: Option<&str>) -> paseo_core::origin::MessageOrigin {
     paseo_core::origin::MessageOrigin {
         kind: "device".into(),
@@ -90,9 +83,6 @@ fn phone_origin(via_host: Option<&str>) -> paseo_core::origin::MessageOrigin {
     }
 }
 
-/// Every user message keeps who sent it on its timeline item, and `agent.origin` reads it
-/// back: a device (routed through another host), a schedule, another agent, and a client
-/// that did not describe itself. The provider is never told.
 #[tokio::test]
 async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     use paseo_core::origin::{self, MessageOrigin};
@@ -101,7 +91,6 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     let a = e.create(None).await?;
     let origin_of = |params: Value| e.call("agent.origin", params);
 
-    // A device, forwarded here by another cluster host.
     let prompt = e.call(
         "agent.prompt",
         json!({"id": a.id, "text": "from the phone"}),
@@ -129,7 +118,6 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
         "the provider must not see the origin"
     );
 
-    // A schedule's firing (heartbeats too) queues as the daemon itself.
     let queued = e.ctx.call_local(
         Caller::Internal,
         "agent.queue_prompt",
@@ -146,7 +134,6 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     );
     assert!(got.get("device").is_none(), "{got}");
 
-    // A client that sent no device kind (an older app).
     let old = e.call("agent.prompt", json!({"id": a.id, "text": "old app"}));
     let unknown = MessageOrigin {
         kind: "device".into(),
@@ -159,13 +146,11 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     assert_eq!(got["device"], Value::Null, "{got}");
     assert_eq!(got["reason"], "unknown device");
 
-    // An earlier message by its id.
     let got = origin_of(json!({"agent_id": a.id, "message_id": phone_msg})).await?;
     assert_eq!(got["device"]["name"], "Mo's iPhone");
     let missing = origin_of(json!({"agent_id": a.id, "message_id": "itm_missing"})).await;
     assert_eq!(missing.err().map(|e| e.code), Some("not_found".into()));
 
-    // Another agent prompts its child; the child asks with no arguments.
     let parent = Caller::Agent {
         name: "agent".into(),
         agent_id: a.id.clone(),
@@ -204,7 +189,6 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
         got["source_id"],
         json!(paseo_core::agent_ref(&e.ctx.host_id, &a.id))
     );
-    // A client names the agent; an agent out of scope may not look.
     let stranger = Caller::Agent {
         name: "y".into(),
         agent_id: "agt_y".into(),
@@ -220,7 +204,6 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The origin crosses the holder connection with the prompt it belongs to.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_prompt_through_the_holder_keeps_its_origin() -> anyhow::Result<()> {

@@ -1,21 +1,11 @@
-//! Which mode a new agent starts in, and how much an agent may grant another one. The rules of
-//! TS `create-agent-mode.ts`, over what the providers' plugins declare about their modes
-//! ([`crate::ProviderPlugin::mode_permission`]).
-
 use serde::{Deserialize, Serialize};
 
-/// What a mode lets an agent do unasked, least first (TS `AGENT_MODE_PERMISSION_TIERS`).
-/// `color_tier` is only how a mode looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionTier {
-    /// Reads and plans.
     Planning,
-    /// Asks before it changes anything.
     Safe,
-    /// Does some work, such as file edits, unasked.
     Moderate,
-    /// Never asks.
     Dangerous,
 }
 
@@ -30,11 +20,9 @@ impl PermissionTier {
     }
 }
 
-/// A provider's own statement about one of its modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModePermission {
     pub tier: PermissionTier,
-    /// The provider's no-prompt mode: work nobody watches runs in it (TS `isUnattended`).
     pub unattended: bool,
 }
 
@@ -55,21 +43,16 @@ impl ModePermission {
     }
 }
 
-/// A mode a provider offers. `permission` is `None` for one its plugin does not describe, and for
-/// every mode of a provider without a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedMode {
     pub id: String,
     pub permission: Option<ModePermission>,
 }
 
-/// A provider's mode and what it allows (TS `AgentModePrivilege`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModePrivilege {
     pub provider: String,
-    /// `None`: no mode is known, or the provider has none.
     pub mode: Option<String>,
-    /// `None`: unclassified.
     pub permission: Option<ModePermission>,
 }
 
@@ -83,22 +66,15 @@ impl ModePrivilege {
     }
 }
 
-/// [`resolve`]'s input (TS `ResolveCreateAgentModeInput`).
 #[derive(Debug, Clone, Copy)]
 pub struct NewMode<'a> {
     pub requested: Option<&'a str>,
     pub provider: &'a str,
-    /// The agent that creates this one.
     pub parent: Option<&'a ModePrivilege>,
-    /// Nobody watches the new agent, as in a scheduled run.
     pub unattended: bool,
-    /// `None`: not known. An explicit mode then passes unchecked. Empty: the provider has none.
     pub offered: Option<&'a [OfferedMode]>,
 }
 
-/// The mode a new agent starts in, `None` for the provider's own default (TS
-/// `resolveAndValidateCreateAgentMode`). It does not say whether an agent may grant that mode:
-/// check [`check_ceiling`] too.
 pub fn resolve(new: NewMode<'_>) -> Result<Option<String>, String> {
     let NewMode {
         requested,
@@ -153,9 +129,6 @@ pub fn resolve(new: NewMode<'_>) -> Result<Option<String>, String> {
     ))
 }
 
-/// Whether an agent in `caller` may start an agent in `target` (TS
-/// `checkModeCeiling`). TS applies it only to an agent that changes its own mode, and leaves what
-/// an agent creates to its harness. Here an agent cannot pass on more than it has.
 pub fn check_ceiling(caller: &ModePrivilege, target: &ModePrivilege) -> Result<(), String> {
     if caller.unattended() {
         return Ok(());
@@ -249,7 +222,6 @@ mod tests {
         }
     }
 
-    // TS `create-agent-mode.test.ts`, `resolveAndValidateCreateAgentMode`.
     #[test]
     fn an_explicit_mode_is_checked_against_the_offered_ones() {
         let modes = opencode();
@@ -269,7 +241,6 @@ mod tests {
             ..new("zai-custom", None)
         };
         assert_eq!(resolve(unknown), Ok(Some("default".into())));
-        // It wins over an unattended parent's.
         let (parent, modes) = (bypass(), codex());
         let explicit = NewMode {
             requested: Some("auto"),
@@ -290,7 +261,6 @@ mod tests {
             })
         };
         assert_eq!(run("codex", Some(&modes)), Ok(Some("full-access".into())));
-        // Nothing to pick: the provider's default.
         assert_eq!(run("opencode", Some(&attended)), Ok(None));
         assert_eq!(run("custom", None), Ok(None));
     }
@@ -321,7 +291,6 @@ mod tests {
             child("codex", &bypass(), Some(&codex)),
             Ok(Some("full-access".into()))
         );
-        // The target has no unattended mode, or its modes are unknown.
         assert_eq!(
             child("opencode", &bypass(), Some(&opencode)),
             Err("cannot inherit mode 'bypassPermissions' from caller (provider 'claude') for new agent (provider 'opencode'). Pass an explicit mode. Available modes for 'opencode': build, plan".into())
@@ -330,20 +299,17 @@ mod tests {
             child("zai-custom", &bypass(), None)
                 .is_err_and(|e| e.contains("Available modes for 'zai-custom': unknown"))
         );
-        // The caller is not unattended.
         for parent in [
             privilege("claude", Some("default"), Some(ModePermission::SAFE)),
             privilege("opencode", None, None),
         ] {
             assert!(child("codex", &parent, Some(&codex)).is_err(), "{parent:?}");
         }
-        // The target has no modes at all.
         for parent in [bypass(), privilege("codex", Some("auto"), None)] {
             assert_eq!(child("pi", &parent, Some(&[])), Ok(None));
         }
     }
 
-    // TS `agent-caller-policy.test.ts`, "stops a constrained caller …", and "ranks self mode …".
     #[test]
     fn a_caller_passes_on_no_more_than_it_has() {
         let of = |provider: &str, mode: &str, p| privilege(provider, Some(mode), p);
@@ -367,13 +333,11 @@ mod tests {
             (&codex_auto, &never_asks, "more permissive"),
             (&auto, &bypass(), "unattended"),
             (&codex_auto, &full, "unattended"),
-            // The top tier alone does not make a caller unattended.
             (&never_asks, &full, "unattended"),
             (&unclassified, &full, "unattended"),
             (&auto, &unclassified, "unclassified"),
             (&unclassified, &plan, "unclassified"),
             (&unclassified, &other, "unclassified"),
-            // The same id on another provider is another mode.
             (&of("a", "x", None), &of("b", "x", None), "unclassified"),
         ] {
             let got = check_ceiling(caller, target);

@@ -1,6 +1,3 @@
-//! The macOS Keychain item Claude Code stores its login in. Read through the `security` CLI like
-//! the TS plugin, behind traits so tests never touch the real Keychain.
-
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -9,19 +6,16 @@ use super::store::parse_credentials;
 pub const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 const FALLBACK_ACCOUNT: &str = "claude-code-user";
 
-/// Reads one Keychain item as parsed JSON. `None` when there is no usable item.
 #[async_trait]
 pub trait Keychain: Send + Sync {
     async fn read(&self, service: &str, account: &str) -> Option<Value>;
 }
 
-/// Runs `security` with `args`; trimmed stdout, or `None` on failure or empty output.
 #[async_trait]
 pub trait SecurityRunner: Send + Sync {
     async fn run(&self, args: &[String]) -> Option<String>;
 }
 
-/// A [`Keychain`] backed by a `security` runner.
 pub struct SecurityKeychain<R>(pub R);
 
 #[async_trait]
@@ -31,7 +25,6 @@ impl<R: SecurityRunner> Keychain for SecurityKeychain<R> {
     }
 }
 
-/// Keep in sync with Claude Code's Keychain account derivation.
 pub fn keychain_account(user: Option<&str>) -> String {
     match user {
         Some(user)
@@ -46,7 +39,6 @@ pub fn keychain_account(user: Option<&str>) -> String {
     }
 }
 
-/// Read Claude Code's account-specific Keychain item, then try the legacy lookup.
 pub async fn read_keychain_credentials(
     run: &(impl SecurityRunner + ?Sized),
     account: &str,
@@ -81,7 +73,6 @@ pub async fn read_keychain_credentials(
     None
 }
 
-/// The real `security` CLI, with the TS plugin's 2 s timeout.
 #[cfg(target_os = "macos")]
 pub struct SecurityCli;
 
@@ -107,7 +98,6 @@ impl SecurityRunner for SecurityCli {
     }
 }
 
-/// The Keychain on macOS; none elsewhere (Claude Code only uses it on macOS).
 pub fn default_keychain() -> Option<std::sync::Arc<dyn Keychain>> {
     #[cfg(target_os = "macos")]
     {

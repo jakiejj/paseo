@@ -1,8 +1,3 @@
-//! `agent.prompt` through a marked daemon front: the daemon checks the
-//! caller's workspace, the persistent holder checks lineage, attributes the
-//! sender and applies the op key once, and remains the only provider owner
-//! across a daemon replacement.
-
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -50,15 +45,12 @@ pub(super) async fn queue(client: &Client, id: &Value) -> anyhow::Result<Vec<Val
     )?)
 }
 
-/// A marked home whose persistent holder owns one agent, blocked on a
-/// permission with one prompt queued, plus a client and an agent token.
 pub(super) struct Fixture {
     _temp: tempfile::TempDir,
     pub home: PathBuf,
     pub store: PathBuf,
     pub port: u16,
     pub owner: Child,
-    /// Kept open so the holder never writes to a closed pipe.
     _report: Lines<BufReader<ChildStdout>>,
     pub initial: Agent,
     pub initial_provider: u32,
@@ -67,7 +59,6 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    /// `extra` is appended to config.toml.
     pub async fn start(prefix: &str, extra: &str) -> anyhow::Result<Self> {
         let temp = tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp")?;
         let home = temp.path().canonicalize()?;
@@ -115,7 +106,6 @@ impl Fixture {
             .issue_client(CLIENT)
             .await?
             .1;
-        // The agent's own token is the one its holder issued at launch.
         let agent_token = tokio::time::timeout(TIMEOUT, async {
             loop {
                 if let Ok((_, token)) = super::holder_boot::launch_token(&home) {
@@ -140,7 +130,6 @@ impl Fixture {
         })
     }
 
-    /// Stop the holder and check it exited cleanly.
     pub async fn stop_owner(&mut self) -> anyhow::Result<()> {
         drop(self.owner.stdin.take());
         ensure!(
@@ -163,7 +152,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     let id = json!({"id": initial.id});
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
-    // First daemon front.
     let mut first = daemon(home, true)?;
     let local = unix_client(home, &mut first).await?;
     let ws = Client::connect(&ws_url, &token).await?;
@@ -192,7 +180,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
         .expect_err("unknown agent");
     assert_eq!(missing.code, "not_found");
 
-    // Larger than the holder's hello frame: images travel with the prompt.
     let image = json!({"mime": "image/png", "base64": "A".repeat(16 * 1024)});
     let first_prompt = json!({
         "id": initial.id, "text": FIRST, "images": [image], "op": "front-1",
@@ -205,9 +192,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
         accepted,
         "a retried op returns the stored result"
     );
-    // The owner's op record lives in the holder store, not the daemon's: the
-    // owner queued another prompt under this op, so this one is refused
-    // instead of sent as new.
     let owner_op = ws
         .call(
             "agent.prompt",
@@ -225,8 +209,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     );
     assert_eq!(blocked[0]["text"], "queued while blocked");
 
-    // The holder owns the self check: an agent may prompt any agent but
-    // itself.
     let agent = Client::connect(&ws_url, &agent_token).await?;
     let denied = agent
         .call(
@@ -255,7 +237,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     ensure!(first.wait().await?.success());
 
-    // Replacement front: the lost-response retry and a new prompt.
     let mut second = daemon(home, true)?;
     let local = unix_client(home, &mut second).await?;
     let ws = Client::connect(&ws_url, &token).await?;
@@ -305,7 +286,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     })
     .await??;
 
-    // One provider owner: one process, one thread, each prompt sent once in order.
     let calls = provider_requests(home)?;
     assert_eq!(count(&calls, "initialize"), 1);
     assert_eq!(count(&calls, "thread/start"), 1);
@@ -331,7 +311,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     ensure!(second.wait().await?.success());
 
-    // The daemon kept no agent or op records of its own.
     let host = rusqlite::Connection::open(home.join("paseo.db"))?;
     let tables: i64 = host.query_row(
         "SELECT count(*) FROM sqlite_master WHERE name IN ('agents', 'prompt_ops')",
@@ -342,10 +321,6 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     fixture.stop_owner().await
 }
 
-/// The holder checks a client's grants against the daemon's accounts, the
-/// only copy: a viewer reads through it and is refused a write, and once
-/// the account is revoked the holder refuses it even while the front still
-/// lets the open connection's call through.
 pub async fn checks_account_grants() -> anyhow::Result<()> {
     use paseo_core::permissions::{Permission, PermissionSet};
     let mut fixture = Fixture::start("pa", "").await?;
@@ -362,7 +337,6 @@ pub async fn checks_account_grants() -> anyhow::Result<()> {
     let local = unix_client(&home, &mut front).await?;
     let ws = Client::connect(&format!("ws://127.0.0.1:{}/ws", fixture.port), &token).await?;
     let id = json!({"id": fixture.initial.id});
-    // `agent.timeline.get` runs in the holder; the front only forwards it.
     let items = ws.call("agent.timeline.get", id.clone(), None).await?;
     ensure!(
         items.as_array().is_some_and(|i| !i.is_empty()),
@@ -379,8 +353,6 @@ pub async fn checks_account_grants() -> anyhow::Result<()> {
     assert_eq!(write.code, "forbidden", "{write:?}");
     assert_eq!(queue(&ws, &id).await?.len(), 1, "nothing was queued");
 
-    // Revoked in the daemon's database by another process: the front's
-    // grants are cached, so the holder's own check is what refuses it.
     assert!(auth.revoke_account(&viewer).await?);
     let cut = ws
         .call("agent.timeline.get", id.clone(), None)
@@ -389,8 +361,6 @@ pub async fn checks_account_grants() -> anyhow::Result<()> {
     assert_eq!(cut.code, "forbidden", "{cut:?}");
     assert!(cut.message.contains(&viewer), "{cut:?}");
 
-    // An operator's agent in the holder acts for the operator, and revoking
-    // the operator through the daemon cancels its turn in the holder.
     let operator = auth
         .create_account(
             "Operator",

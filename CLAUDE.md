@@ -101,7 +101,7 @@ At the start of non-trivial work, list `docs/` and skim anything relevant to the
 - **One subject per doc.** If the subject doesn't fit in a sentence, split the doc. A section per provider, vendor, or platform is a table plus one worked example.
 - **Delete.** Obsolete sections go. Prefer a `packages/app/src/thing.ts:120` reference over a pasted block.
 - **New doc?** Add a row to the table above and link it from the docs that should send readers there.
-- Code-level facts belong in comments next to the code, not here.
+- Code-level facts belong in the code, not here. Rust code carries no comments; see [comments and noise](docs/coding-standards.md#comments-and-noise).
 
 ### Doc voice
 

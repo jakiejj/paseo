@@ -1,5 +1,3 @@
-//! Host tools inherited by RS provider processes. These are cooperative PATH
-//! shims, not a sandbox. Keep interactive tools on their original stdio.
 use super::{Args, Pool, inherited, run_job};
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -173,8 +171,6 @@ pub fn dispatch() -> Option<Result<i32>> {
         }
         if let Some(project) = super::local_project(&pool) {
             let bin = pool.root.join("toolchains").join(&project).join("bin");
-            // Use the resolved absolute path when only the interpreter is
-            // overridden. Searching PATH again would recurse into this shim.
             let program = if bin.join(name).is_file() {
                 name
             } else {

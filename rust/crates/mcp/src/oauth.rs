@@ -1,5 +1,3 @@
-//! OAuth sign-in for the external MCP server. Only the client signing key and
-//! issued credentials survive a restart. Browser and owner secrets are distinct.
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -286,7 +284,6 @@ impl SignIns {
     fn spend(&mut self, issuer: &str, p: &Params) -> Option<AuthorizationCode> {
         let code = p.one("code")?;
         let i = self.codes.iter().position(|c| c.code == code)?;
-        // A failed binding or PKCE check spends the code too.
         let c = self.codes.remove(i);
         c.req.verify(issuer, p).then_some(c)
     }
@@ -450,7 +447,6 @@ async fn gate(State(ctx): State<Ctx>, mut req: HttpRequest, next: Next) -> Respo
         sessions,
     });
     let mut r = next.run(req).await;
-    // A form submission can redirect to an external app, so omit form-action.
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,

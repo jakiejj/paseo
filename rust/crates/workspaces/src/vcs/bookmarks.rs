@@ -1,7 +1,3 @@
-//! Bookmarks, and the two commands that talk to a remote through jj:
-//! `jj git fetch` and `jj git push`. A workspace pushes the bookmark it owns;
-//! a pull request points at that bookmark.
-
 use std::sync::Arc;
 
 use paseo_core::Permission;
@@ -82,7 +78,6 @@ pub struct JjPushed {
     pub output: String,
 }
 
-/// A bookmark name the daemon may pass to jj: not a flag, no whitespace.
 fn name(s: &str) -> ApiResult<&str> {
     let t = s.trim();
     if t.is_empty()
@@ -96,7 +91,6 @@ fn name(s: &str) -> ApiResult<&str> {
     Ok(t)
 }
 
-/// The bookmark `name` as jj shows it now, or `not_found`.
 async fn bookmark(ws: &paseo_jj::Workspace, name: &str) -> ApiResult<Bookmark> {
     ws.bookmarks()
         .await?
@@ -239,7 +233,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
             async move {
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 let (w, ws) = (&jw.w, &jw.ws);
-                // Pushes take the working copy as it is on disk.
                 snapshot(ws).await?;
                 let (bm, rev) = match p.bookmark.as_deref() {
                     Some(b) => (name(b)?.to_string(), None),
@@ -282,8 +275,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     );
 }
 
-/// The shim's push guard for `jj.git.push` ([`push_guard`]): refuse a push that moves a
-/// protected bookmark backward or sideways. A dry run that fails lets the push report it.
 async fn check_push(ws: &paseo_jj::Workspace, push: &[String]) -> ApiResult<()> {
     let trunk = ws
         .read()

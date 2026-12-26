@@ -1,17 +1,9 @@
-//! Binary frame layout: `[flags u8][channel u16 big-endian][payload]`.
-//!
-//! Channel 0 is control JSON (only used as a binary frame when a codec is
-//! negotiated). Channels 1.. are assigned by the daemon to byte-stream
-//! subscriptions (terminal output) and uploads (dictation audio, files).
-
 use bytes::{BufMut, Bytes, BytesMut};
 
 pub const CONTROL_CHANNEL: u16 = 0;
 
 pub mod flags {
-    /// Payload is compressed with the channel's streaming codec.
     pub const COMPRESSED: u8 = 0b0000_0001;
-    /// Last frame of a finite stream (upload end).
     pub const END: u8 = 0b0000_0010;
 }
 

@@ -1,5 +1,3 @@
-//! Issue and PR references for the composer. Resolve the repository through
-//! the workspace, including detached jj checkouts without a pushed bookmark.
 use super::*;
 use paseo_core::Permission;
 
@@ -140,7 +138,6 @@ impl Forge {
             ))
         };
         let (issues, prs) = tokio::join!(list(Issue), list(ChangeRequest));
-        // Repositories can disable issues while PR references still work.
         let mut items = match (issues, prs) {
             (Ok(Some(mut issues)), Ok(Some(prs))) => {
                 issues.extend(prs);

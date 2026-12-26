@@ -1,5 +1,3 @@
-//! Provider shells can rebuild PATH after launch (notably macOS path_helper
-//! and Homebrew). Restore precedence before the provider snapshots the shell.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -11,8 +9,6 @@ if [[ -n ${PASEO_AGENT_SHIMS-} && ${PATH-} != "$PASEO_AGENT_SHIMS:"* ]]; then
 fi
 "#;
 
-// Startup files can change ZDOTDIR. Remember the user's choice between
-// files, leaving the wrapper exported for nested shells.
 const ZSH: &str = r#"_paseo_agent_dir=$ZDOTDIR
 ZDOTDIR=${PASEO_USER_ZDOTDIR:-$HOME}
 if [[ $ZDOTDIR != "$_paseo_agent_dir" && -f "$ZDOTDIR/@FILE@" ]]; then
@@ -49,8 +45,6 @@ pub(super) fn configure(env: &mut BTreeMap<String, String>, shims: &Path) -> std
         ("BASH_ENV", ".agent-shell/bash-env"),
     ] {
         let previous = env.get(key).cloned().or_else(|| std::env::var(key).ok());
-        // A daemon started by another agent inherits that agent's wrappers.
-        // Sourcing the outer bash-env as the user profile recurses until SIGSEGV.
         if let Some(previous) = previous
             && !Path::new(&previous).ends_with(wrapper)
         {

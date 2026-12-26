@@ -1,5 +1,3 @@
-//! Private Unix connection to an existing agent runtime owner.
-
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -35,40 +33,12 @@ pub use progress::{Patience, Progress, Seen, patiently};
 mod stop;
 pub use stop::{MAX_STOP_WAIT_SECS, StopReply, stop_store, wait_for_provider_exit};
 
-/// Under the home: the holder's socket and private endpoint record.
 pub const DIRECTORY: &str = "agent-holder";
-/// Under the home: held exclusively, with the holder's pid in it, for as long
-/// as a holder owns the store ([`OwnerLock`]).
 pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
-/// In [`DIRECTORY`]: the endpoint record and the socket.
 pub const RECORD: &str = "endpoint.json";
 pub const SOCKET: &str = "s";
-/// Bump it whenever a daemon of this build cannot run beside a holder of
-/// the previous one: a changed message, or a method or topic the daemon now
-/// needs the holder to serve ([`paseo_core::agent_api::METHODS`] and
-/// [`paseo_core::agent_api::TOPICS`], pinned by a test below). An upgrade then
-/// replaces the running holder; without the bump the candidate attaches to
-/// the old holder and exits at startup.
-///
-/// 10: the holder serves `provider.plugins.reload` and reads the plugin
-/// settings from the daemon's database.
-/// 11: the daemon serves the provider profiles and needs `provider.list`
-/// from the holder; the holder reads a profile from the daemon's database.
-/// 12: no interface change; replaces the holders that hand agents port 0 for
-/// MCP after a bump, kill a turn the adapter starts on its own, and cannot be
-/// probed on macOS.
-/// 13: the holder serves `agent.session.reload`.
-/// 14: the holder records the account that started an agent, declares a
-/// permission for every method, and serves `agent.account.changed`. A daemon
-/// never runs beside an older holder, whose agents would act for the owner
-/// whoever started them.
-/// 15: the daemon retries `agent.queue_prompt` with an operation key. Older
-/// holders ignore the key and could deliver the same watch update twice.
 pub const PROTOCOL: u32 = 15;
 
-/// The holder protocol this process speaks: [`PROTOCOL`], or, in a
-/// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
-/// a candidate that looks like a protocol bump.
 pub fn protocol() -> u32 {
     #[cfg(feature = "holder-fault")]
     {
@@ -83,17 +53,8 @@ pub fn protocol() -> u32 {
     #[cfg(not(feature = "holder-fault"))]
     PROTOCOL
 }
-/// The holder's code id, as the process that runs the holder knows it
-/// (`paseo_daemon::HOLDER_CODE`). Put it in the runtime's services before
-/// binding the [`Listener`].
 pub struct Code(pub &'static str);
 
-/// The build a holder reports in its acks: an upgrade replaces an idle
-/// holder whose build differs from the candidate's (a holder refresh),
-/// without a protocol bump. `code` is the holder's code id, so a deploy that
-/// changes no holder code keeps the holder; without one (a holder the daemon
-/// did not start, as in tests) the version label (`<stamp>-<revision>`).
-/// `holder-fault` builds take it from `$PASEO_HOLDER_FAULT_BUILD`.
 pub fn build(code: Option<&str>) -> String {
     #[cfg(feature = "holder-fault")]
     if let Ok(b) = std::env::var("PASEO_HOLDER_FAULT_BUILD") {
@@ -107,7 +68,6 @@ fn build_of(agents: &Agents) -> String {
 }
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
-/// After authentication: a prompt carries its images, as on the client socket.
 const MAX_REQUEST: usize = 64 << 20;
 const MAX_RESPONSE: usize = 1024 * 1024;
 
@@ -117,25 +77,14 @@ struct Hello {
     secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store: Option<PathBuf>,
-    /// Authenticate and get the ack without taking the controller lease.
-    /// A holder older than protocol 5 rejects the hello's protocol first, so
-    /// a probe never fences its controller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     probe: bool,
-    /// A stop request is passive, including when sent to an older listener.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stop_wait_secs: Option<u64>,
-    /// Who asks for the lease: random per controller, kept across its
-    /// reattaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     controller: Option<String>,
-    /// Reattach after losing the connection: take the lease only while this
-    /// `controller` still holds it, so a reattach never takes it from
-    /// another controller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     resume: bool,
-    /// Open a call socket ([`CallClient`]) under this controller lease
-    /// instead of taking the lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_lease: Option<u64>,
 }
@@ -143,11 +92,8 @@ struct Hello {
 #[derive(Serialize, Deserialize)]
 struct HelloAck {
     protocol: u32,
-    /// The controller lease this holder generation granted last; each
-    /// granted controller hello adds one. A probe changes nothing.
     #[serde(default)]
     lease: u64,
-    /// Why a resume hello was refused; no lease changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -156,7 +102,6 @@ struct HelloAck {
     host_calls: bool,
     #[serde(default)]
     routing: bool,
-    /// The holder's [`build`]; holders before it send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<String>,
 }
@@ -167,8 +112,6 @@ enum Request {
     List {
         workspace_id: Option<String>,
         archived: Option<bool>,
-        /// A stop preview includes running adapters' background work. Older
-        /// holders ignore this flag and reply with their ordinary list.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         for_stop: bool,
     },
@@ -185,57 +128,37 @@ enum Request {
         params: RespondParams,
         actor: String,
     },
-    /// `agent.prompt` after the daemon's workspace scope check. The runtime
-    /// checks lineage, attributes the caller and applies `op` once.
     Prompt {
         id: String,
         text: String,
         images: Vec<Image>,
-        /// `agent.prompt`'s `op`; `op` itself tags the request.
         op_key: Option<String>,
         caller: Caller,
-        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
-        /// it ignores the field, and its user message records an unknown sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<MessageOrigin>,
     },
-    /// An agent token the runtime issued at launch, presented to the
-    /// daemon (its MCP endpoint): `(token id, caller)` when it is live.
     VerifyToken {
         token: String,
     },
-    /// Whether the token with this id is still live.
     TokenActive {
         id: String,
     },
-    /// `agent.queue_prompt` (internal: schedules, heartbeats): queue as
-    /// `sender`, never interrupting.
     QueuePrompt {
         id: String,
         text: String,
         sender: String,
-        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
-        /// it ignores the field, and its user message records an unknown sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<MessageOrigin>,
 
-        /// Idempotency key; a holder that predates it ignores the field and
-        /// queues a retry again.
         #[serde(rename = "op_key", default, skip_serializing_if = "Option::is_none")]
         op: Option<String>,
     },
-    /// `agent.create`'s parameters after the daemon's workspace check
-    /// ([`authorize_create`]).
     Create {
         params: serde_json::Value,
         caller: Caller,
-        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
-        /// it ignores the field, and its user message records an unknown sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<MessageOrigin>,
     },
-    /// The agent methods and topics the holder serves, for the daemon to
-    /// forward ([`CallClient`]).
     Methods,
 }
 
@@ -256,8 +179,6 @@ impl Request {
         }
     }
 
-    /// Safe to send again after a lost reply: a read, or a prompt or
-    /// create whose `op` the holder applies once.
     fn idempotent(&self) -> bool {
         match self {
             Self::List { .. }
@@ -274,7 +195,6 @@ impl Request {
         }
     }
 
-    /// The fault-injection label: the method, and `:<op>` when it has one.
     fn label(&self) -> String {
         let op = match self {
             Self::Prompt { op_key, .. } => op_key.clone(),
@@ -292,10 +212,6 @@ impl Request {
     }
 }
 
-/// Test faults for the holder fixture; always empty without the
-/// `holder-fault` feature. `PASEO_HOLDER_FAULT_DROP_REPLY` lists request labels
-/// ([`Request::label`]), comma-separated: the next request with each label
-/// is applied and its reply dropped with the connection, once.
 #[derive(Clone, Default)]
 struct Faults(Arc<std::sync::Mutex<Vec<String>>>);
 
@@ -383,17 +299,12 @@ impl Drop for EndpointDirectory {
     }
 }
 
-/// The store's exclusive owner lock ([`OWNER_LOCK`]), held until dropped.
-/// The kernel releases it when the holder exits however it exits, so a lock
-/// this process takes proves that no live holder owns the home.
 pub struct OwnerLock {
     _file: fs::File,
     home: PathBuf,
 }
 
 impl OwnerLock {
-    /// Take `home`'s owner lock without waiting and record this pid in it.
-    /// Fails while another process holds it.
     pub fn claim(home: &Path) -> anyhow::Result<Self> {
         use std::io::Write as _;
         let path = home.join(OWNER_LOCK);
@@ -415,10 +326,6 @@ impl OwnerLock {
     }
 }
 
-/// Remove the endpoint a holder left behind when it died without a clean
-/// stop. Only the owner lock's holder may call this: no live holder can be
-/// serving there. Removes only the record and the socket; with anything else
-/// in the directory nothing is removed and the start stays fenced.
 fn clear_dead_endpoint(home: &Path, _owner: &OwnerLock) -> anyhow::Result<()> {
     let path = home.join(DIRECTORY);
     let meta = match fs::symlink_metadata(&path) {
@@ -465,15 +372,10 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Publish the endpoint for the home that owns `agents`. An existing
-    /// directory fences startup, including after an unclean holder exit.
     pub fn bind(agents: Arc<Agents>) -> anyhow::Result<Self> {
         Self::bind_endpoint(agents, None)
     }
 
-    /// Bind a controller endpoint to the actual persistent runtime database.
-    /// `owner` proves no live holder serves this home, so an endpoint left
-    /// by one that died is cleared first ([`clear_dead_endpoint`]).
     pub fn bind_for_store(
         agents: Arc<Agents>,
         store: &Path,
@@ -544,14 +446,12 @@ impl Listener {
         self.serve_inner(false).await.map(|_| ())
     }
 
-    /// The owner finishes shutdown and then sends the stop reply.
     pub async fn serve_until_stop(&self) -> anyhow::Result<StopReply> {
         self.serve_inner(true)
             .await?
             .context("holder listener exited without a stop request")
     }
 
-    /// Leave evidence of an unclean release to fence the next owner.
     pub fn retain_endpoint(&mut self) {
         self.directory.remove_on_drop = false;
     }
@@ -634,7 +534,6 @@ impl Listener {
                 && (hello.controller.is_none() || hello.controller != holder_of_lease))
                 .then(|| format!("another controller took the lease (now {granted})"));
             if hello.probe || refused.is_some() {
-                // Passive: the current controller keeps its lease.
                 let ack = HelloAck {
                     protocol: protocol(),
                     lease: granted,
@@ -661,13 +560,10 @@ impl Listener {
                 continue;
             }
 
-            // Wait for an in-flight request to finish before granting another lease.
             lease.cancel();
             let _ = controller.join_next().await;
             lease = CancellationToken::new();
             granted += 1;
-            // A detached mutation may ask for host work before the new
-            // daemon finishes attaching. Never offer it the previous socket.
             self.agents
                 .ctx
                 .services
@@ -772,7 +668,6 @@ async fn serve_controller(
                 }
                 _ => Err(stop::admission_closed()),
             }),
-            // Only agent tokens: the holder issues no other kind.
             Request::VerifyToken { token } => {
                 Response::Token(match agents.ctx.auth.verify_id(&token).await {
                     Ok(Some((id, caller @ Caller::Agent { .. }))) => Ok(Some((id, caller))),
@@ -836,18 +731,6 @@ async fn serve_controller(
     }
 }
 
-/// A daemon's connection to one holder generation.
-///
-/// After socket I/O loss it reattaches on the next request, but only to the
-/// generation it first authenticated with (the endpoint secret), served by
-/// the same running process, and only while no other controller took the
-/// lease since ([`Hello::resume`]). It never starts or adopts a holder. Any
-/// other finding fences it for good: the daemon has to attach again from the
-/// start, with its checks.
-///
-/// After a loss, idempotent requests (reads, and a prompt or create with an
-/// `op`) are sent once more; the holder applies an `op` once. Others report
-/// that their outcome is unknown instead of being sent again.
 pub struct Controller {
     stream: Option<UnixStream>,
     link: Link,
@@ -857,33 +740,25 @@ pub struct Controller {
 }
 
 struct Link {
-    /// This controller's id in its hellos ([`Hello::controller`]).
     id: String,
     home: PathBuf,
     store: Option<PathBuf>,
     secret: String,
-    /// The holder process, and its start time and command line.
     pid: Option<u32>,
     identity: Option<(String, String)>,
     lease: u64,
     fenced: Option<String>,
 }
 
-/// What a passive probe saw.
 pub struct Probe {
     pub protocol: u32,
-    /// The process that answered, when the platform reports it.
     pub pid: Option<u32>,
-    /// The holder's last granted controller lease.
     pub lease: u64,
-    /// The holder's [`build`]; `None` from a holder that does not say.
     pub build: Option<String>,
 }
 
 enum Lost {
-    /// Worth another try on a later request.
     Transient(anyhow::Error),
-    /// Never reattach: the holder is gone, replaced or controlled by another.
     Fenced(String),
 }
 
@@ -896,13 +771,10 @@ impl Controller {
         Self::attach(home, Some(store)).await
     }
 
-    /// Check that the holder for `store` is running, authenticates this
-    /// build and speaks its protocol, without taking the controller lease.
     pub async fn probe_store(home: &Path, store: &Path) -> anyhow::Result<u32> {
         Ok(Self::probe(home, store).await?.protocol)
     }
 
-    /// [`Self::probe_store`], with what the probe saw.
     pub async fn probe(home: &Path, store: &Path) -> anyhow::Result<Probe> {
         let mut record = read_record(home, Some(store))?;
         record.probe = true;
@@ -938,12 +810,10 @@ impl Controller {
         })
     }
 
-    /// The controller lease this connection holds.
     pub fn lease(&self) -> u64 {
         self.link.lease
     }
 
-    /// Why this connection will not reattach, once it is fenced.
     pub fn fenced(&self) -> Option<&str> {
         self.link.fenced.as_deref()
     }
@@ -961,8 +831,6 @@ impl Controller {
         .await
     }
 
-    /// An advisory snapshot for the upgrade wait and restart confirmation.
-    /// The holder checks again with admission closed during the actual stop.
     pub async fn busy_agents(&mut self) -> anyhow::Result<Vec<Agent>> {
         let preview: StopPreview = self
             .exchange(Request::List {
@@ -986,8 +854,6 @@ impl Controller {
         self.exchange(Request::Queue { id: id.into() }).await
     }
 
-    /// Not sent again after a loss: a second answer would fail or answer a
-    /// later request.
     pub async fn respond(
         &mut self,
         params: RespondParams,
@@ -1000,7 +866,6 @@ impl Controller {
         .await
     }
 
-    /// Forward `agent.prompt` for `caller`. A retry with the same `op` returns the stored result.
     pub async fn prompt(
         &mut self,
         id: &str,
@@ -1020,7 +885,6 @@ impl Controller {
         .await
     }
 
-    /// Verify an agent token this holder issued ([`Request::VerifyToken`]).
     pub async fn verify_token(&mut self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
         self.exchange(Request::VerifyToken {
             token: token.into(),
@@ -1028,13 +892,10 @@ impl Controller {
         .await
     }
 
-    /// Whether the agent token with this id is live.
     pub async fn token_active(&mut self, id: &str) -> anyhow::Result<bool> {
         self.exchange(Request::TokenActive { id: id.into() }).await
     }
 
-    /// Forward `agent.queue_prompt`; returns the queued prompt's id. Sent
-    /// again after a loss only with an `op`.
     pub async fn queue_prompt(
         &mut self,
         id: &str,
@@ -1052,8 +913,6 @@ impl Controller {
         .await
     }
 
-    /// Forward `agent.create` for `caller`, whose workspace the daemon
-    /// authorized with [`authorize_create`].
     pub async fn create(
         &mut self,
         params: serde_json::Value,
@@ -1067,15 +926,10 @@ impl Controller {
         .await
     }
 
-    /// The agent methods and topics the holder serves.
     pub async fn methods(&mut self) -> anyhow::Result<Vec<RemoteMethod>> {
         self.exchange(Request::Methods).await
     }
 
-    /// A client for calls and subscriptions on their own sockets, under
-    /// this controller's current lease. With `renew`, reattach first: the
-    /// holder refused the last one because it dropped this lease
-    /// ([`LeaseExpired`]) after losing the controller socket.
     pub async fn call_client(&mut self, renew: bool) -> anyhow::Result<CallClient> {
         if renew {
             self.stream = None;
@@ -1100,9 +954,6 @@ impl Controller {
                 .stream
                 .take()
                 .context("agent holder connection closed")?;
-            // As long as the holder runs and makes progress: a loaded host
-            // stalls it for minutes, and a fixed deadline would cut a request
-            // it is still applying.
             let exchanged = patiently("the agent holder", self.link.pid, Patience::HOLDER, async {
                 write_frame(&mut stream, &request, MAX_REQUEST).await?;
                 read_frame::<ApiResult<T>>(&mut stream, MAX_RESPONSE).await
@@ -1116,7 +967,6 @@ impl Controller {
                 Ok(Err(e)) => anyhow::Error::from(e),
                 Err(e) => e,
             };
-            // Dropped, so a later read never takes the reply to this request.
             drop(stream);
             if !request.idempotent() {
                 anyhow::bail!(
@@ -1211,8 +1061,6 @@ fn fenced_message(why: &str) -> String {
     )
 }
 
-/// The daemon's half of `agent.create`: may `caller` start an agent in
-/// `workspace_id`. The same rule the in-process handler applies.
 pub async fn authorize_create(
     ctx: &Ctx,
     caller: &Caller,
@@ -1221,7 +1069,6 @@ pub async fn authorize_create(
     crate::api::check_child_workspace(ctx, caller, workspace_id).await
 }
 
-/// The holder's endpoint record for `store`, checked; see [`Hello`].
 fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
     let record = home.join(DIRECTORY).join(RECORD);
     let owner = fs::metadata(home)?.uid();
@@ -1231,7 +1078,6 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
         "agent holder endpoint is not a private file owned by the Paseo home owner"
     );
     let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
-    // The holder records the resolved path; the home may be reached through a symlink.
     let store = store.map(|s| s.canonicalize().unwrap_or_else(|_| s.to_path_buf()));
     ensure!(
         hello.store == store,
@@ -1245,10 +1091,6 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
     Ok(hello)
 }
 
-/// Authenticate with `hello` (see [`Hello::probe`], [`Hello::resume`]).
-/// Also returns the holder's pid, read before the exchange: the holder
-/// closes a probe or a refused connection after its ack, and on macOS a
-/// socket whose peer closed has no peer credentials (`ENOTCONN`).
 async fn say_hello(
     home: &Path,
     hello: &Hello,
@@ -1260,8 +1102,6 @@ async fn say_hello(
         stream.peer_cred()?.uid() == owner,
         "agent holder peer does not own the endpoint"
     );
-    // The holder reads hellos one at a time; on a loaded host it may take
-    // minutes. Wait while it runs and makes progress.
     let peer = peer_pid(&stream)?;
     let ack = patiently("the agent holder's hello", peer, Patience::HOLDER, async {
         write_frame(&mut stream, hello, MAX_HELLO).await?;
@@ -1347,10 +1187,6 @@ mod tests {
         ));
     }
 
-    /// The daemon refuses to start unless whatever runs its agents serves
-    /// every method and topic of the agent interface, and a daemon attaches to
-    /// a running holder of its own protocol. A change to the interface
-    /// therefore needs a [`PROTOCOL`] bump: update both together.
     #[test]
     fn the_agent_interface_changes_with_the_protocol() {
         let mut interface: Vec<&str> = paseo_core::agent_api::METHODS

@@ -1,7 +1,3 @@
-//! What the worker's SDK launch starts Claude Code with: the CLI's arguments (`argv.rs`,
-//! a port of sdk.mjs), its environment, and the `initialize` request. The option values
-//! follow agent.ts `buildOptions` and query.ts.
-
 mod argv;
 pub(super) mod warnings;
 
@@ -16,18 +12,13 @@ use sha2::{Digest, Sha256};
 use super::mcp::SERVER_NAME;
 use super::{EFFORT_HOOKS, STOP_HOOK, Session};
 
-/// The append the worker launches with: RS sends the system prompt itself.
 pub(super) const APPEND_SYSTEM_PROMPT: &str = "";
 
-/// The SDK version the worker's bundled SDK reports (`CLAUDE_AGENT_SDK_VERSION`).
 const SDK_VERSION: &str = "0.3.354";
 
-/// `CLAUDE_DISABLED_THINKING_OPTION_ID` and `CLAUDE_ULTRACODE_THINKING_OPTION_ID`
-/// (model-manifest.ts).
 const DISABLED_THINKING: &str = "off";
 const ULTRACODE_THINKING: &str = "ultracode";
 
-/// The daemon's environment, as a child inherits it (names that are not UTF-8 are lossy).
 pub(super) fn inherited_env() -> BTreeMap<String, String> {
     std::env::vars_os()
         .map(|(k, v)| {
@@ -39,8 +30,6 @@ pub(super) fn inherited_env() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Variables of a parent Claude Code session, removed from a child (`PARENT_SESSION_ENV_VARS`,
-/// provider-launch-config.ts). A configured value is removed too: the list applies last.
 const PARENT_SESSION_ENV: [&str; 4] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -48,8 +37,6 @@ const PARENT_SESSION_ENV: [&str; 4] = [
     "CLAUDE_AGENT_SDK_VERSION",
 ];
 
-/// Electron and esbuild control variables of the daemon's process (`RUNTIME_CONTROL_ENV_KEYS`,
-/// paseo-env.ts), which no child process gets.
 const RUNTIME_CONTROL_ENV: [&str; 6] = [
     "PASEO_NODE_ENV",
     "PASEO_DESKTOP_MANAGED",
@@ -59,22 +46,14 @@ const RUNTIME_CONTROL_ENV: [&str; 6] = [
     "ESBUILD_BINARY_PATH",
 ];
 
-/// `LOOPBACK_NO_PROXY_HOSTS` (provider-launch-config.ts).
 const LOOPBACK_NO_PROXY: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 
-/// The environment one Claude Code process starts with: the daemon's, then the provider's
-/// configured `env`, minus the parent-session and runtime-control variables, with loopback
-/// hosts in `NO_PROXY`. `sdk` is the SDK launch, which also sets its own variables and deletes
-/// `NODE_OPTIONS` and, unless SDK debugging is on, `DEBUG` (sdk.mjs `initialize`). The CLI
-/// probe gets the environment without those.
 pub(super) fn child_env(
     inherited: BTreeMap<String, String>,
     configured: &BTreeMap<String, String>,
     sdk: bool,
 ) -> BTreeMap<String, String> {
     let mut env = inherited;
-    // The worker never sees the daemon's PASEO_* settings (RS spawns it without them, see
-    // `Conn::spawn_command`), so the CLI, which inherits from the worker, does not either.
     env.retain(|key, _| !key.starts_with("PASEO_"));
     env.extend(configured.clone());
     for key in PARENT_SESSION_ENV {
@@ -91,7 +70,6 @@ pub(super) fn child_env(
     env
 }
 
-/// [`child_env`] of `launch`, over the daemon's environment.
 pub(super) fn launch_env(
     launch: &paseo_provider::acp::Launch,
     sdk: bool,
@@ -105,18 +83,14 @@ pub(super) fn launch_env(
 
 const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
 
-/// The environment of a model discovery: `env` (a [`child_env`] without the SDK's changes) as
-/// the SDK changes it for any process. A discovery sets no session options.
 pub(super) fn discovery_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = env.clone();
     apply_sdk_env(&mut env);
     env
 }
 
-/// What the SDK changes for every process it starts (sdk.mjs `query` and `initialize`).
 fn apply_sdk_env(env: &mut BTreeMap<String, String>) {
     env.insert("CLAUDE_AGENT_SDK_VERSION".into(), SDK_VERSION.into());
-    // The SDK's default: only when no spelling of the name is set.
     if !env
         .keys()
         .any(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
@@ -124,7 +98,6 @@ fn apply_sdk_env(env: &mut BTreeMap<String, String>) {
         env.insert(READS_SESSION_STATE.into(), "1".into());
     }
     env.remove("NODE_OPTIONS");
-    // `xe` in sdk.mjs: `1`, `true`, `yes` or `on`, trimmed and case-insensitive.
     let debugging = env.get("DEBUG_CLAUDE_AGENT_SDK").is_some_and(|value| {
         matches!(
             value.trim().to_lowercase().as_str(),
@@ -145,7 +118,6 @@ fn apply_sdk_env(env: &mut BTreeMap<String, String>) {
     disable_bun_crash_reports(env);
 }
 
-/// `sG` in sdk.mjs: without the empty entries, which the loader reads as the working directory.
 fn clean_library_path(path: &str) -> String {
     let separator = |c: char| matches!(c, ':' | ';' | '\n');
     let mut out = String::new();
@@ -171,7 +143,6 @@ fn clean_library_path(path: &str) -> String {
     }
 }
 
-/// The SDK turns Bun's crash reports off unless one of their variables has a value.
 fn disable_bun_crash_reports(env: &mut BTreeMap<String, String>) {
     const REPORTING: &str = "BUN_ENABLE_CRASH_REPORTING";
     let named = |key: &str, name: &str| {
@@ -190,7 +161,6 @@ fn disable_bun_crash_reports(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// `applyLoopbackNoProxy` (provider-launch-config.ts), for the platform the daemon runs on.
 fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
     if cfg!(windows) {
         let keys: Vec<String> = env
@@ -226,8 +196,6 @@ fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// `mergeLoopbackNoProxyValue` (provider-launch-config.ts): the entries, with each missing
-/// loopback host appended; a `*` entry leaves the list as it is.
 fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
     let mut entries: Vec<String> = existing
         .unwrap_or_default()
@@ -258,9 +226,6 @@ fn normalize_no_proxy_entry(entry: &str) -> String {
     }
 }
 
-/// `probeClaudeLaunchVersion` (query.ts) with `parseReportedClaudeVersion` (agent.ts): the
-/// CLI's own version, trusted only when its output names itself Claude Code. Five seconds at
-/// most, as the probe's `execCommand` allows.
 pub(super) async fn probe_version(
     launch: &paseo_provider::acp::Launch,
     cwd: &Path,
@@ -291,7 +256,6 @@ pub(super) async fn probe_version(
     warnings::parse_claude_code_version(&raw).map(|[a, b, c]| format!("{a}.{b}.{c}"))
 }
 
-/// `/\d+\.\d+\.\d+\s+\(Claude Code\)/i`: a version directly before the name, ASCII digits only.
 fn identifies_as_claude_code(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     lower.match_indices("(claude code)").any(|(at, _)| {
@@ -317,8 +281,6 @@ fn ends_with_semver(text: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// The SDK's message when the CLI does not read MCP servers from `initialize` (sdk.mjs,
-/// `mcp_servers_applied` not a boolean). agent.ts matches it to launch without them.
 pub(super) fn too_old_error(reported: &Value) -> String {
     let suffix = reported
         .as_str()
@@ -333,8 +295,6 @@ pub(super) fn append_hash() -> String {
     format!("{:x}", Sha256::digest(APPEND_SYSTEM_PROMPT.as_bytes()))
 }
 
-/// Port of `planPromptSnapshot` (agent.ts): the receipt a launch leaves, and whether
-/// Claude Code keeps the system prompt it recorded for the conversation.
 pub(super) fn plan_prompt_snapshot(s: &Session) -> (Value, bool) {
     if let Some(id) = &s.fresh_id {
         return (json!({"sessionId": id, "appendHash": append_hash()}), true);
@@ -348,24 +308,16 @@ pub(super) fn plan_prompt_snapshot(s: &Session) -> (Value, bool) {
     }
 }
 
-/// The environment variables of a session's launch (agent.ts `buildSdkEnv`, and the SDK's for
-/// `enableFileCheckpointing`).
 fn session_env() -> [(String, String); 2] {
     [
-        // Its "idle" closes an autonomous turn, as in TypeScript.
         ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
         ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
 }
 
-/// An external MCP server as the SDK's `mcpServers` option holds it (agent.ts
-/// `toClaudeSdkMcpConfig`): its name and its fields in order. Headers and environment are
-/// `[name, value]` pairs.
 pub(super) type Server = (String, Vec<(String, Value)>);
 
-/// `pairs` in rs-worker.ts as ordered `[name, value]` pairs. A repeated name keeps its
-/// first place and takes the later value (`Object.fromEntries`).
 fn pair_list(v: &Value) -> Value {
     let mut out: Vec<Value> = vec![];
     for p in v.as_array().into_iter().flatten() {
@@ -380,7 +332,6 @@ fn pair_list(v: &Value) -> Value {
     Value::Array(out)
 }
 
-/// The same pairs as a JSON object, for the `initialize` request.
 fn pair_object(list: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for e in list.as_array().into_iter().flatten() {
@@ -389,8 +340,6 @@ fn pair_object(list: &Value) -> Value {
     Value::Object(out)
 }
 
-/// The external servers of `session/new` in request order. The builtin Paseo server is
-/// not one: it is served in process (`mcp.rs`). Field order is `toClaudeSdkMcpConfig`'s.
 pub(super) fn external_servers(servers: &Value) -> Vec<Server> {
     let mut out = vec![];
     for s in servers.as_array().into_iter().flatten() {
@@ -411,7 +360,6 @@ pub(super) fn external_servers(servers: &Value) -> Vec<Server> {
                 ("type".to_string(), json!("stdio")),
                 ("command".into(), s["command"].clone()),
             ];
-            // An absent `args` stays absent: JSON.stringify drops the undefined field.
             if s.get("args").is_some_and(|a| !a.is_null()) {
                 fields.push(("args".into(), s["args"].clone()));
             }
@@ -423,7 +371,6 @@ pub(super) fn external_servers(servers: &Value) -> Vec<Server> {
     out
 }
 
-/// The `mcpServers` option as argv.rs reads it: each server with its fields in order.
 fn servers_option(servers: &[Server]) -> Value {
     Value::Array(
         servers
@@ -436,10 +383,6 @@ fn servers_option(servers: &[Server]) -> Value {
     )
 }
 
-/// The SDK options of this launch, as sdk.mjs reads them for the CLI's arguments. The
-/// thinking option maps as `resolveThinkingConfig` does (agent.ts).
-///
-/// `settings` are the flag settings of `buildCliOptions` (`OptionState::launch_settings`).
 pub(super) fn options(
     s: &Session,
     mode: &str,
@@ -453,7 +396,6 @@ pub(super) fn options(
         "allowDangerouslySkipPermissions": true,
         "includePartialMessages": true,
         "settingSources": ["user", "project", "local"],
-        // buildCliOptions' extraArgs: the SDK renders them last.
         "extraArgs": [["replay-user-messages", null]],
         "mcpServers": servers_option(external),
         "mcpServersViaInitialize": via_initialize,
@@ -484,7 +426,6 @@ pub(super) fn options(
     options
 }
 
-/// The CLI's arguments for this session.
 pub(super) fn args(
     s: &Session,
     mode: &str,
@@ -495,9 +436,6 @@ pub(super) fn args(
     argv::cli_args(&options(s, mode, external, via_initialize, settings))
 }
 
-/// The control request that opens the CLI's stream-json session. The hook callbacks are
-/// numbered as TypeScript numbers them: the subagent effort hooks, then Stop (agent.ts
-/// buildOptions).
 pub(super) fn initialize(
     keep_snapshot: bool,
     sdk_server: bool,
@@ -519,14 +457,12 @@ pub(super) fn initialize(
     if !keep_snapshot {
         init["systemPromptSnapshot"] = json!(false);
     }
-    // The builtin Paseo server is in process: the CLI calls it over `mcp_message`.
     if sdk_server {
         init["sdkMcpServers"] = json!([SERVER_NAME]);
     }
     if let Some(manifest) = manifest {
         init["sdkMcpServerManifests"] = json!({SERVER_NAME: manifest});
     }
-    // External servers travel here, not on argv, so their headers and env stay out of `ps`.
     if !external.is_empty() {
         let mut servers = serde_json::Map::new();
         for (name, fields) in external {
@@ -705,7 +641,6 @@ mod tests {
         ("::;", "/dev/null/none"),
     ];
 
-    /// Expected values from running `sG` of sdk.mjs in Node.
     #[test]
     fn a_library_path_loses_its_empty_entries() {
         for (path, clean) in LIBRARY_PATHS {

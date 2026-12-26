@@ -1,8 +1,5 @@
-//! Human output for the CLI. `--json` skips all of this and prints the result.
-
 use serde_json::Value;
 
-/// How to show a call result without `--json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Agents,
@@ -13,26 +10,18 @@ pub enum View {
     Attention,
     Hosts,
     Tokens,
-    /// `daemon.status`.
     Status,
     Methods,
     Skills,
     Projects,
     Workspaces,
     Workspace,
-    /// `workspace cache-rules`: the effective rules, with their layer.
     CacheRules,
-    /// `agent logs`: one line per timeline item.
     Timeline,
-    /// `agent.options.list`.
     Options,
-    /// `agent.permissions`.
     Permissions,
-    /// `agent.sessions.list`.
     Sessions,
-    /// The result's `text` field.
     Text,
-    /// Pretty JSON.
     Json,
 }
 
@@ -44,7 +33,6 @@ fn s(v: &Value) -> String {
     }
 }
 
-/// Left-aligned columns separated by two spaces; the last is not padded.
 fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut width: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
     for r in rows {
@@ -77,7 +65,6 @@ fn rows(v: &Value, f: impl Fn(&Value) -> Vec<String>) -> Vec<Vec<String>> {
     v.as_array().into_iter().flatten().map(f).collect()
 }
 
-/// A table of the given fields of each item, headed by the field names in capitals.
 fn fields(v: &Value, keys: &[&str]) -> String {
     let header: Vec<String> = keys.iter().map(|k| k.to_uppercase()).collect();
     let header: Vec<&str> = header.iter().map(String::as_str).collect();
@@ -87,7 +74,6 @@ fn fields(v: &Value, keys: &[&str]) -> String {
     )
 }
 
-/// `f` of each item of an array, comma separated.
 fn ids(v: &Value, f: impl Fn(&Value) -> String) -> String {
     v.as_array()
         .into_iter()
@@ -97,7 +83,6 @@ fn ids(v: &Value, f: impl Fn(&Value) -> String) -> String {
         .join(", ")
 }
 
-/// `3725` → `1h 2m 5s`.
 fn uptime(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     match (h, m) {
@@ -330,7 +315,6 @@ pub fn render(view: View, v: &Value) -> String {
     }
 }
 
-/// One readable line per timeline item for `paseo agent logs`.
 fn timeline_line(item: &Value) -> String {
     let kind = item["kind"].as_str().unwrap_or("?");
     let d = &item["data"];
@@ -340,7 +324,6 @@ fn timeline_line(item: &Value) -> String {
         }
         "tool_call" => {
             let status = d["status"].as_str().unwrap_or_default();
-            // Turn cleanup can close a row without a final status from the provider.
             let label = match (item["done"].as_bool(), status) {
                 (Some(true), "pending" | "in_progress") => "outcome unknown",
                 _ => status,

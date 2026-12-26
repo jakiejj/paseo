@@ -1,9 +1,3 @@
-//! A fixture daemon that starts its own agent holder (`--holder-fixture-start`)
-//! on an isolated marked home: one exclusive owner, a persistent endpoint
-//! across daemon restarts, one provider process, and a start that recovers
-//! the store when a holder died and left its endpoint, with one owner even
-//! when starts race.
-
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
@@ -82,7 +76,6 @@ pub(super) fn endpoint(home: &Path) -> anyhow::Result<u64> {
         .ino())
 }
 
-/// Running, and not a zombie.
 #[cfg(target_os = "linux")]
 pub(super) fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -94,7 +87,6 @@ pub(super) fn alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// Running, and not a zombie (`ps`, where there is no `/proc`).
 #[cfg(not(target_os = "linux"))]
 pub(super) fn alive(pid: u32) -> bool {
     std::process::Command::new("ps")
@@ -108,7 +100,6 @@ pub(super) fn alive(pid: u32) -> bool {
         })
 }
 
-/// Whether some process holds the store's owner lock.
 pub(super) fn owned(home: &Path) -> anyhow::Result<bool> {
     let file = std::fs::File::open(home.join(OWNER_LOCK))?;
     Ok(file.try_lock_shared().is_err())
@@ -153,7 +144,6 @@ pub async fn daemon_starts_holder() -> anyhow::Result<()> {
             );
         }
     }
-    // Whatever is left: the holder and its provider.
     if let Ok(pid) = holder_pid(home)
         && alive(pid)
     {
@@ -162,9 +152,6 @@ pub async fn daemon_starts_holder() -> anyhow::Result<()> {
     result
 }
 
-/// An isolated home after the storage cutover: an empty marked store, the
-/// fake Codex provider, and `extra` appended to config.toml. Returns the
-/// port and a client token.
 pub(super) async fn marked_home(home: &Path, extra: &str) -> anyhow::Result<(u16, String)> {
     let store = home.join(STORE);
     paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
@@ -197,7 +184,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let (port, token) = marked_home(home, "").await?;
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
-    // The daemon finds no holder and starts one outside its own session.
     let mut first = daemon(home, 1)?;
     let local = unix_client(home, &mut first).await?;
     let holder = holder_pid(home)?;
@@ -241,7 +227,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(accepted["position"], 1);
     let provider = provider_pid(&store, &agent)?;
 
-    // Exclusive: a second holder refuses the store and changes nothing.
     let second = command(home, &["daemon", "holder-run"]).output().await?;
     ensure!(!second.status.success(), "a second holder started");
     let stderr = String::from_utf8_lossy(&second.stderr);
@@ -251,12 +236,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     ws.shutdown().await;
     local.shutdown().await;
 
-    // The holder, its endpoint and its provider outlive the daemon.
     stop(home, first).await?;
     ensure!(alive(holder) && alive(provider));
     assert_eq!(endpoint(home)?, published);
 
-    // The next daemon attaches to the same holder instead of starting one.
     let mut replacement = daemon(home, 2)?;
     let local = unix_client(home, &mut replacement).await?;
     assert_eq!(holder_pid(home)?, holder);
@@ -312,13 +295,11 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(tables, 0, "the daemon keeps no agent records");
     drop(host);
 
-    // A clean holder stop removes the endpoint and frees the store.
     signal(holder, "-TERM")?;
     until("the holder to stop", || !alive(holder)).await?;
     ensure!(!home.join("agent-holder").exists() && !owned(home)?);
     until("the provider to stop", || !alive(provider)).await?;
 
-    // A clean home gets a new holder that reopens the same store.
     let mut third = daemon(home, 3)?;
     let local = unix_client(home, &mut third).await?;
     let restarted = holder_pid(home)?;
@@ -331,12 +312,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, third).await?;
 
-    // A holder that dies without a clean stop leaves its endpoint. No one
-    // holds the owner lock, so the next start brings up a new holder: it
-    // clears the stale endpoint and reopens the same store.
     signal(restarted, "-KILL")?;
-    // Its other threads still hold the lock for a moment after its main
-    // thread shows as exited.
     until("the killed holder to release the store", || {
         !alive(restarted) && !owned(home).unwrap_or(true)
     })
@@ -364,7 +340,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Live `paseo daemon holder-run` processes of `home`.
 fn holder_runs(home: &Path) -> Vec<u32> {
     let wanted = format!("PASEO_RS_HOME={}", home.display());
     let mut pids: Vec<u32> = std::fs::read_dir("/proc")
@@ -405,9 +380,6 @@ pub async fn daemons_race_to_recover() -> anyhow::Result<()> {
     result
 }
 
-/// A holder dies; two daemons and a bare `holder-run` then start at once,
-/// three times over. Each time one daemon serves, the other loses the pid
-/// file, and exactly one holder owns the store, whichever process took it.
 async fn race(home: &Path) -> anyhow::Result<()> {
     let store = home.join(STORE);
     let (port, token) = marked_home(home, "").await?;
@@ -492,8 +464,6 @@ async fn race(home: &Path) -> anyhow::Result<()> {
                 "round {round}: the bare holder: {stderr}"
             );
         } else {
-            // Ours to stop at the next round's start; keep it from being
-            // killed when the child handle drops.
             std::mem::forget(bare);
         }
         let ws = Client::connect(&ws_url, &token).await?;
@@ -508,18 +478,12 @@ async fn race(home: &Path) -> anyhow::Result<()> {
             "round {round}: the holder outlives the daemon"
         );
     }
-    // No provider a dead holder left still runs.
     ensure!(!alive(provider), "the dead holder's provider still runs");
     Ok(())
 }
 
-/// How long the slowed holder takes to publish its endpoint: past the fixed
-/// 20 s the daemon used to allow.
 const SLOW_START: Duration = Duration::from_secs(25);
 
-/// A holder that takes longer to start than any fixed deadline would allow
-/// (a loaded host stalls it with no CPU and no output) is still waited on,
-/// because it runs; the daemon then serves through it.
 pub async fn daemon_waits_for_a_slow_holder() -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp")?;
     let home = temp.path().canonicalize()?;

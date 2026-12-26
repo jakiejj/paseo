@@ -1,13 +1,3 @@
-//! Provider profiles (V12): named sets of model, mode and session config
-//! options per provider, chosen at `agent.create {profile}`.
-//!
-//! Stored in the daemon's SQLite database (`provider_profiles`), not in
-//! `config.toml`: the daemon never rewrites its config file, and profiles are
-//! edited from the app at runtime. Each host keeps its own. The daemon serves
-//! the profile methods ([`crate::register_profiles`]) whichever runtime runs
-//! its agents; the runtime reads a profile at `agent.create` through
-//! [`ProfileReader`].
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
@@ -54,7 +44,6 @@ pub struct ProfileDetails {
     pub launch_options: Option<BTreeMap<String, serde_json::Value>>,
 }
 
-/// What `agent.create` asked for explicitly; the profile fills the gaps.
 #[derive(Debug, Default, PartialEq)]
 pub struct Chosen {
     pub model: Option<String>,
@@ -63,8 +52,6 @@ pub struct Chosen {
 }
 
 impl Profile {
-    /// Explicit `model` and `mode` win over the profile's; explicit options
-    /// win key by key, the profile's other keys stay.
     pub fn apply(&self, explicit: Chosen) -> Chosen {
         let mut options = self.options.clone();
         if let Some(level) = &self.details.thinking_option_id {
@@ -93,10 +80,6 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `daemon_preferences` table. Its own agents migration step, since the
-/// released baseline calls [`init_schema`]; also run by
-/// [`crate::register_profiles`], because a daemon whose holder owns the agents
-/// skips the agents steps.
 pub fn init_preferences(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS daemon_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
@@ -104,7 +87,6 @@ pub fn init_preferences(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Host-wide preference; absent rows retain the enabled default for existing databases.
 pub async fn mcp_injection_enabled(ctx: &Ctx) -> ApiResult<bool> {
     if let Some(reader) = ctx.services.get::<dyn McpInjectionReader>() {
         return reader.enabled().await;
@@ -140,7 +122,6 @@ pub async fn set_mcp_injection_enabled(ctx: &Ctx, enabled: bool) -> ApiResult<()
     }).await.map_err(internal)
 }
 
-/// Profiles by provider then name; of one provider with `Some`.
 pub async fn list(ctx: &Ctx, provider: Option<String>) -> ApiResult<Vec<Profile>> {
     let rows: Vec<String> = ctx
         .db
@@ -158,15 +139,11 @@ pub async fn list(ctx: &Ctx, provider: Option<String>) -> ApiResult<Vec<Profile>
         .collect()
 }
 
-/// Where the runtime reads a profile from: the daemon's database, the one
-/// copy. In process that is `ctx.db`; a runtime beside the daemon, such as
-/// the agent session holder, puts a [`DbFile`] of it in `ctx.services`.
 #[async_trait::async_trait]
 pub trait ProfileReader: Send + Sync {
     async fn profile(&self, provider: &str, name: &str) -> ApiResult<Option<Profile>>;
 }
 
-/// The daemon's database at a path, read only.
 pub struct DbFile(pub PathBuf);
 
 #[async_trait::async_trait]
@@ -224,8 +201,6 @@ impl McpInjectionReader for DbFile {
     }
 }
 
-/// The profile `agent.create {profile}` names, from the [`ProfileReader`] in
-/// `ctx.services`, else from `ctx.db`.
 pub async fn lookup(ctx: &Ctx, provider: &str, name: &str) -> ApiResult<Option<Profile>> {
     match ctx.services.get::<dyn ProfileReader>() {
         Some(reader) => reader.profile(provider, name).await,
@@ -273,7 +248,6 @@ fn write(c: &Connection, p: &Profile) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Insert or replace a profile (the name is trimmed; empty is `bad_request`).
 pub async fn set(ctx: &Ctx, p: Profile) -> ApiResult<Profile> {
     let mut p = normalize(p)?;
     p.updated_at = paseo_core::ids::now_ms();
@@ -286,7 +260,6 @@ pub async fn set(ctx: &Ctx, p: Profile) -> ApiResult<Profile> {
         .map_err(internal)
 }
 
-/// Replace the editor's host-local list in one transaction, including renames.
 pub async fn replace(ctx: &Ctx, list: Vec<Profile>) -> ApiResult<Vec<Profile>> {
     let list: Vec<_> = list.into_iter().map(normalize).collect::<ApiResult<_>>()?;
     let mut keys = HashSet::new();
@@ -323,7 +296,6 @@ pub async fn replace(ctx: &Ctx, list: Vec<Profile>) -> ApiResult<Vec<Profile>> {
         .map_err(internal)
 }
 
-/// Whether a profile was there to delete.
 pub async fn delete(ctx: &Ctx, provider: &str, name: &str) -> ApiResult<bool> {
     let (provider, name) = (provider.to_string(), name.to_string());
     ctx.db
@@ -359,7 +331,6 @@ mod tests {
             updated_at: 0,
             details: ProfileDetails::default(),
         };
-        // Nothing explicit: all from the profile.
         assert_eq!(
             p.apply(Chosen::default()),
             Chosen {
@@ -368,7 +339,6 @@ mod tests {
                 options: p.options.clone(),
             }
         );
-        // Explicit model and one option override; the rest is the profile's.
         assert_eq!(
             p.apply(Chosen {
                 model: Some("sonnet".into()),

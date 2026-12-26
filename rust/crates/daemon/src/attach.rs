@@ -1,12 +1,3 @@
-//! `paseo terminal attach`: the terminal's output to stdout, stdin (raw when
-//! it is a TTY) to `terminal.input`, until the detach key or the terminal goes.
-//!
-//! The daemon answers terminal queries (DA, DSR/CPR, OSC 10/11/12 colours,
-//! kitty `CSI ? u`) whether or not anyone is attached, since the app's
-//! renderer never does. The local terminal answers the same queries when it
-//! sees them on stdout, so its answers are dropped from stdin here: the
-//! program must see one answer, not two.
-
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,28 +6,20 @@ use paseo_core::client::{Client, ClientEvent};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 
-/// Ctrl-] detaches, as in telnet.
 pub const DETACH_KEY: u8 = 0x1d;
 
-/// Why an attach ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
-    /// The detach key, or stdin closed.
     Detached,
-    /// The daemon ended the subscription or the connection; the text says why.
     Closed(String),
 }
 
-/// Turns raw stdin chunks into the UTF-8 strings `terminal.input` takes,
-/// holding back a sequence split across reads and stopping at the detach key.
 #[derive(Default)]
 struct InputDecoder {
     pending: Vec<u8>,
 }
 
 impl InputDecoder {
-    /// The text to send, and whether the detach key was pressed (bytes after
-    /// it are dropped).
     fn feed(&mut self, bytes: &[u8]) -> (String, bool) {
         let (bytes, detach) = match bytes.iter().position(|b| *b == DETACH_KEY) {
             Some(i) => (&bytes[..i], true),
@@ -55,7 +38,6 @@ impl InputDecoder {
                     let good = e.valid_up_to();
                     out.push_str(&String::from_utf8_lossy(&self.pending[..good]));
                     match e.error_len() {
-                        // Incomplete at the end: wait for the rest, unless detaching.
                         None if !detach => {
                             self.pending.drain(..good);
                             break;
@@ -77,21 +59,14 @@ impl InputDecoder {
     }
 }
 
-/// The cursor position query: its plain answer `CSI row ; col R` is also
-/// what xterm sends for a modified F3, so it is only dropped while a query is
-/// outstanding.
 const CPR_QUERY: &[u8] = b"\x1b[6n";
 
-/// CPR queries in an output chunk (one split across chunks is missed).
 fn count_cpr_queries(out: &[u8]) -> usize {
     out.windows(CPR_QUERY.len())
         .filter(|w| *w == CPR_QUERY)
         .count()
 }
 
-/// Drop the local terminal's answers to queries the daemon also answers.
-/// Terminals write an answer in one piece, so only sequences complete in
-/// this chunk are dropped; anything else (a lone Esc, keys) passes through.
 fn strip_replies(input: &[u8], cpr_pending: &AtomicUsize) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
@@ -112,7 +87,6 @@ fn strip_replies(input: &[u8], cpr_pending: &AtomicUsize) -> Vec<u8> {
     out
 }
 
-/// Length of a query answer starting with `ESC [` (`rest` follows it).
 fn csi_reply_len(rest: &[u8], cpr_pending: &AtomicUsize) -> Option<usize> {
     let prefix = rest.first().copied().filter(|b| matches!(b, b'?' | b'>'));
     let start = usize::from(prefix.is_some());
@@ -123,7 +97,6 @@ fn csi_reply_len(rest: &[u8], cpr_pending: &AtomicUsize) -> Option<usize> {
     let params = &rest[start..start + params_len];
     let fin = *rest.get(start + params_len)?;
     let reply = match (prefix, fin) {
-        // DA1, DA2, DECXCPR, kitty flags.
         (Some(b'?'), b'c' | b'R' | b'u') | (Some(b'>'), b'c') => true,
         (None, b'n') => params == b"0",
         (None, b'R') => {
@@ -137,7 +110,6 @@ fn csi_reply_len(rest: &[u8], cpr_pending: &AtomicUsize) -> Option<usize> {
     reply.then_some(2 + start + params_len + 1)
 }
 
-/// Length of an `OSC 1x ;` colour answer, through its BEL or ST.
 fn osc_len(rest: &[u8]) -> Option<usize> {
     let head = 5;
     for (i, b) in rest.iter().enumerate() {
@@ -150,14 +122,8 @@ fn osc_len(rest: &[u8]) -> Option<usize> {
     None
 }
 
-/// Leaves the alternate screen; turns off mouse reporting, bracketed paste,
-/// application cursor and keypad modes; shows the cursor; pops a kitty
-/// keyboard mode; resets colours. What the attached program may have
-/// switched on in the local terminal and not switched off before detach.
 pub const RESET_LOCAL: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[<999u\x1b[m";
 
-/// Writes [`RESET_LOCAL`] when dropped, so every way out of an attach
-/// (detach, close, error, panic) leaves a usable terminal.
 struct ResetLocal;
 
 impl Drop for ResetLocal {
@@ -166,7 +132,6 @@ impl Drop for ResetLocal {
     }
 }
 
-/// Restores the TTY's settings when dropped.
 #[cfg(unix)]
 struct RawMode(rustix::termios::Termios);
 
@@ -202,9 +167,6 @@ fn local_size() -> Option<(u16, u16)> {
     None
 }
 
-/// `terminal.resize` params. `pane` is this attach session's stable client
-/// id, so the daemon's claim/update model tells it apart from app panes. Every
-/// resize here is a claim: attaching and resizing this window are direct actions.
 fn resize_params(id: &str, pane: &str, cols: u16, rows: u16) -> serde_json::Value {
     json!({ "id": id, "cols": cols, "rows": rows, "client": pane })
 }
@@ -221,27 +183,18 @@ async fn resize(client: &Client, host: &Option<String>, id: &str, pane: &str) {
     }
 }
 
-/// Write to stdout and flush. Unlike `print!`, a closed stdout is an error,
-/// not a panic.
 pub fn write_out(bytes: &[u8]) -> std::io::Result<()> {
     let mut o = std::io::stdout().lock();
     o.write_all(bytes)?;
     o.flush()
 }
 
-/// Attach until detach or close. When stdin is a TTY it is put in raw mode
-/// (restored before this returns) and the terminal is resized to this window,
-/// also on SIGWINCH.
-///
-/// Reading stdin parks a blocking thread that cannot be cancelled, so the
-/// caller should exit the process once this returns.
 pub async fn attach(client: &Client, host: Option<String>, id: &str) -> anyhow::Result<End> {
     use std::io::IsTerminal;
     let mut sub = client
         .subscribe("terminal.output", json!({ "id": id }), None, host.clone())
         .await?;
     let tty = std::io::stdin().is_terminal();
-    // Dropped after `_raw` (declared later), on every return.
     let _reset = std::io::stdout().is_terminal().then_some(ResetLocal);
     let pane = paseo_core::ids::new_id("attach");
     if tty {
@@ -260,7 +213,6 @@ pub async fn attach(client: &Client, host: Option<String>, id: &str) -> anyhow::
         write_out(replay.as_bytes())?;
     }
 
-    // Stdin in its own task, so a slow `terminal.input` never stalls output.
     let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Option<String>>(64);
     let cpr_pending = Arc::new(AtomicUsize::new(0));
     let cpr_in = cpr_pending.clone();
@@ -367,7 +319,6 @@ mod tests {
         let cpr = AtomicUsize::new(0);
         let strip =
             |s: &str| String::from_utf8_lossy(&strip_replies(s.as_bytes(), &cpr)).into_owned();
-        // DA1, DA2, DSR, DECXCPR, kitty flags, OSC colours (BEL and ST).
         assert_eq!(
             strip("a\x1b[?62;4;22cb\x1b[>0;276;0c\x1b[0n\x1b[?2;3R\x1b[?0u"),
             "ab"
@@ -376,10 +327,8 @@ mod tests {
             strip("\x1b]11;rgb:0b0b/0b0b/0b0b\x07x\x1b]10;rgb:e6e6/e6e6/e6e6\x1b\\"),
             "x"
         );
-        // Keys pass: Esc, arrows, kitty key events, modified F3 with no query out.
         let keys = "\x1b\x1b[A\x1b[97;5u\x1b[1;2R\x1b[1n\x1b]11;?";
         assert_eq!(strip(keys), keys);
-        // A plain CPR answer is dropped once per query sent.
         cpr.store(count_cpr_queries(b"\x1b[6n..\x1b[6n"), Ordering::SeqCst);
         assert_eq!(strip("\x1b[2;3R\x1b[1;1R\x1b[1;2R"), "\x1b[1;2R");
     }

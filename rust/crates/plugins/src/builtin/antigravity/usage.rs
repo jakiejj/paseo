@@ -1,10 +1,3 @@
-//! Port of `plugins/antigravity-provider/server/usage.ts`: Antigravity plan quota from
-//! `agy -p /usage --output-format json`.
-//!
-//! Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
-//! polling interval; its CLI maintainers ask callers to run it only when the user asks. So the
-//! source is [`Refresh::Manual`].
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -83,12 +76,8 @@ impl UsageSource for AntigravityUsage {
     }
 }
 
-/// The `agy` command and environment for this scope: the daemon's resolved launch when it passes
-/// one, else `agy` on the scope's `PATH` with the scope's environment minus `PASEO_*`, as the
-/// provider would run it.
 fn usage_launch(scope: &UsageScope) -> Option<Launch> {
     if let Some(launch) = &scope.launch {
-        // The launch ends with the `acp` subcommand; `-p /usage` goes where it was.
         let acp = launch.args.iter().position(|a| a == "acp")?;
         return Some(Launch {
             args: launch.args[..acp].to_vec(),
@@ -126,7 +115,6 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// agy's state directory, which holds its sign-in: one account per directory.
 fn state_dir(env: &BTreeMap<String, String>) -> PathBuf {
     match env.get("ANTIGRAVITY_HOME") {
         Some(home) => PathBuf::from(home),
@@ -136,7 +124,6 @@ fn state_dir(env: &BTreeMap<String, String>) -> PathBuf {
     }
 }
 
-/// `(exited zero, stdout)`, or `None` when agy could not start or timed out.
 async fn run(launch: &Launch) -> Option<(bool, String)> {
     let mut child = tokio::process::Command::new(&launch.command)
         .args(&launch.args)
@@ -201,7 +188,6 @@ struct Bucket {
     disabled: bool,
 }
 
-/// What agy printed when it exited zero.
 pub(super) fn map_success(stdout: &str) -> UsageReport {
     let data: Response = match serde_json::from_str(stdout) {
         Ok(d) => d,
@@ -224,7 +210,6 @@ pub(super) fn map_success(stdout: &str) -> UsageReport {
     }
 }
 
-/// agy can print a structured error before exiting non-zero.
 pub(super) fn map_failure(stdout: &str) -> UsageReport {
     match serde_json::from_str::<Response>(stdout) {
         Ok(data) if data.status != "SUCCESS" => usage_error(&data),
@@ -255,7 +240,6 @@ fn usage_error(data: &Response) -> UsageReport {
     }
 }
 
-/// agy has no subscription quota to report when it signs in with an API key.
 fn is_api_key_sign_in(message: &str) -> bool {
     let lower = message.to_lowercase();
     message.contains("GEMINI_API_KEY")
@@ -337,7 +321,6 @@ fn bucket_window(b: &Bucket, group_label: &str, include_group: bool) -> UsageWin
     }
 }
 
-/// "Gemini Models" → "Gemini"; "Claude and GPT models" → "Claude and GPT".
 fn group_label(name: &str) -> String {
     let trimmed = name.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -350,7 +333,6 @@ fn group_label(name: &str) -> String {
     }
 }
 
-/// "Weekly Limit Remaining" → "Weekly"; a `5h` window reads "5h".
 fn window_label(name: &str, window: Option<&str>) -> String {
     if window.is_some_and(|w| w.trim().eq_ignore_ascii_case("5h")) {
         return "5h".into();
@@ -380,7 +362,6 @@ fn short_window(window: &str) -> String {
     }
 }
 
-/// agy reports the Unix epoch as the reset time of a window nobody has used yet.
 fn is_epoch(time: &str) -> bool {
     let t = time.trim();
     if t.is_empty() {
@@ -403,7 +384,6 @@ mod tests {
     use super::*;
     use paseo_plugin::usage::Tone;
 
-    /// agy 1.6.1's `/usage` output, trimmed of descriptions.
     const AGY_1_6_1: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-27T19:17:13Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.05,"reset_time":"2026-12-21T00:17:13Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","disabled":true}]}]}}}"#;
 
     #[test]

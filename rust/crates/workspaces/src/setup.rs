@@ -1,9 +1,3 @@
-//! `worktree.setup`: the daemon runs each command in turn with `sh -c` in the
-//! worktree and keeps per-command status and output in memory. A failed
-//! command stops the run. The `workspace.setups` collection carries each
-//! workspace's overall status; `workspace.setup` carries one workspace's full
-//! status with output. Status dies with the daemon.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -25,13 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{WsParams, store, ws_for};
 
-/// Collection of [`SetupSummary`].
 pub const SETUPS: &str = "workspace.setups";
-/// One workspace's [`WorkspaceSetup`].
 pub const TOPIC: &str = "workspace.setup";
-/// Output kept per command (the tail).
 const LOG_CAP: usize = 64 * 1024;
-/// Deltas on [`TOPIC`] are at least this far apart while output streams.
 const COALESCE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -96,12 +86,8 @@ struct Entry {
     cancel: CancellationToken,
 }
 
-/// Setup status by workspace id. An entry exists once a setup ran or someone
-/// subscribed; archiving the workspace drops it.
 pub struct Setups {
     entries: Mutex<HashMap<String, Entry>>,
-    /// The change-log seq at startup: older `workspace.setups` deltas describe
-    /// runs this daemon does not know.
     boot_seq: u64,
 }
 
@@ -137,7 +123,6 @@ fn setups(ctx: &Ctx) -> ApiResult<Arc<Setups>> {
         .ok_or_else(|| ApiError::unavailable("workspace setup is not running"))
 }
 
-/// Start `commands` in `w`; `conflict` while a setup runs there.
 pub(crate) fn start(ctx: &Ctx, w: &Workspace, commands: Vec<String>) -> ApiResult<WorkspaceSetup> {
     let all = setups(ctx)?;
     let mut state = WorkspaceSetup {
@@ -171,7 +156,6 @@ pub(crate) fn start(ctx: &Ctx, w: &Workspace, commands: Vec<String>) -> ApiResul
         {
             return Err(ApiError::conflict("setup is already running"));
         }
-        // A retry must sort after the previous run even on the same clock tick.
         if let Some(previous) = e.tx.borrow().as_ref() {
             state.started_at = state.started_at.max(previous.started_at.saturating_add(1));
         }
@@ -212,7 +196,6 @@ pub(super) fn running(ctx: &Ctx, id: &str) -> ApiResult<bool> {
         .is_some_and(|s| s.status == SetupState::Running))
 }
 
-/// Stop a running setup and forget the workspace's status (`workspace.archive`).
 pub(crate) async fn forget(ctx: &Ctx, ws_id: &str) {
     let Some(all) = ctx.services.get::<Setups>() else {
         return;
@@ -276,7 +259,6 @@ async fn run(tx: &watch::Sender<Option<WorkspaceSetup>>, dir: &Path) {
     });
 }
 
-/// Kills the command's process group when dropped (cancelled run).
 struct Group(Option<u32>);
 
 impl Drop for Group {
@@ -292,7 +274,6 @@ impl Drop for Group {
     }
 }
 
-/// The exit code (`-1` when killed by a signal), or why it could not run.
 async fn run_one(
     tx: &watch::Sender<Option<WorkspaceSetup>>,
     i: usize,
@@ -318,7 +299,6 @@ async fn run_one(
     Ok(status.code().unwrap_or(-1))
 }
 
-/// Append a stream to command `i`'s log, holding back a split UTF-8 sequence.
 async fn pump(
     tx: &watch::Sender<Option<WorkspaceSetup>>,
     i: usize,
@@ -362,8 +342,6 @@ fn append(tx: &watch::Sender<Option<WorkspaceSetup>>, i: usize, text: &str) {
     });
 }
 
-/// `worktree.setup` for a new worktree; nothing when there are no commands.
-/// Untrusted projects skip it (and raise `project_untrusted`).
 pub(crate) async fn run_for_new(ctx: &Ctx, project_path: &str, w: &Workspace) {
     let cfg = match project_config::load_trusted_checkout_for(
         ctx,
@@ -387,7 +365,6 @@ pub(crate) async fn run_for_new(ctx: &Ctx, project_path: &str, w: &Workspace) {
     }
 }
 
-/// `workspace.setup.run`: setup again in a jj workspace.
 async fn rerun(ctx: &Ctx, w: &Workspace) -> ApiResult<WorkspaceSetup> {
     if w.kind != WorkspaceKind::Added {
         return Err(ApiError::bad_request("setup runs only in added workspaces"));

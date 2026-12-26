@@ -1,8 +1,5 @@
-//! Questions and permission requests.
-
 use super::*;
 
-/// The `answer: <json>` the fake echoes once the agent's turn ends.
 async fn echoed_answer(e: &Env, id: &str) -> anyhow::Result<Value> {
     for _ in 0..200 {
         let items = e.items(id).await?;
@@ -67,7 +64,6 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
     let listed = e.call("agent.permissions", json!({"id": a.id})).await?;
     assert_eq!(listed[0]["questions"], *qs);
 
-    // Submit needs answers; answers must name a question; other items take none.
     for (params, why) in [
         (json!({"option_id": "submit"}), "no answers"),
         (
@@ -94,8 +90,6 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
         );
     }
 
-    // Single select by label, multi select with free text, custom text for a
-    // single select (keyed by header, as the app's form does).
     let answered: TimelineItem = serde_json::from_value(
         e.call(
             "agent.permission.decide",
@@ -119,7 +113,6 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
             "question_2_custom": "DuckDB",
         }})
     );
-    // The asking tool call shows what was answered.
     let items = e.items(&a.id).await?;
     let call = of_kind(&items, TimelineKind::ToolCall)
         .into_iter()
@@ -138,8 +131,6 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The app's question form keys each answer by both its header and its
-/// question text (headers may repeat); that is one answer per question.
 #[tokio::test]
 async fn question_form_decide_takes_header_and_question_keys() -> anyhow::Result<()> {
     let e = env().await?;
@@ -192,7 +183,6 @@ async fn question_form_cancelled_with_the_turn() -> anyhow::Result<()> {
     let e = env().await?;
     let (a, _) = ask(&e, "ask a question").await?;
     e.call("agent.cancel", json!({"id": a.id})).await?;
-    // The fake ends the turn on the reply; the reply is a cancel.
     let log = || {
         e.log()
             .into_iter()
@@ -333,8 +323,6 @@ async fn permission_withdrawn_by_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Answering a request the agent already withdrew fails, and nothing more
-/// reaches the agent: one reply (the cancel), one answer on the item.
 #[tokio::test]
 async fn answering_a_withdrawn_permission_is_not_found() -> anyhow::Result<()> {
     let e = env().await?;
@@ -361,8 +349,6 @@ async fn answering_a_withdrawn_permission_is_not_found() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A withdrawal that arrives after the answer changes nothing: the agent
-/// got the answer, once, and the item keeps it.
 #[tokio::test]
 async fn a_late_withdrawal_keeps_the_answer() -> anyhow::Result<()> {
     let e = env().await?;
@@ -387,7 +373,6 @@ async fn a_late_withdrawal_keeps_the_answer() -> anyhow::Result<()> {
     let sent = replies(&log);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["result"], allow);
-    // Answering again: it is gone.
     let res = e
         .call(
             "agent.permission.respond",
@@ -398,8 +383,6 @@ async fn a_late_withdrawal_keeps_the_answer() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Answering after the turn was cancelled fails; the agent got only the
-/// cancel outcome and the item keeps `cancelled`.
 #[tokio::test]
 async fn answering_a_permission_cancelled_with_the_turn_is_not_found() -> anyhow::Result<()> {
     let e = env().await?;
@@ -509,7 +492,6 @@ async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() ->
     Ok(())
 }
 
-/// Ask from `agent`'s chat as the daemon does, and wait for the card.
 async fn ask_host_approval(
     e: &Env,
     agent: &str,
@@ -532,8 +514,6 @@ async fn ask_host_approval(
     anyhow::bail!("no approval card")
 }
 
-/// A change to the host: only a person who may manage tunnels answers, and
-/// only through the app's own method.
 #[tokio::test]
 async fn host_approval_is_answered_by_a_person_only() -> anyhow::Result<()> {
     let e = env().await?;
@@ -546,12 +526,10 @@ async fn host_approval_is_answered_by_a_person_only() -> anyhow::Result<()> {
     assert_eq!(card.data["options"][0]["name"], "Turn on");
     let request_id = card.data["request_id"].clone();
 
-    // One question at a time.
     let again = json!({"id": a.id, "title": "t", "text": "x", "approve": "y"});
     let again = call_as(&e.ctx, &Caller::Internal, "agent.host_approval.ask", again).await;
     assert_eq!(again.err().map(|e| e.code), Some("conflict".into()));
 
-    // The method agents and outside MCP apps reach refuses it from everyone.
     let option = json!({"id": a.id, "request_id": request_id, "option_id": "approve"});
     for caller in [phone(), agent_caller(&e, "agt_x"), agent_caller(&e, &a.id)] {
         let r = call_as(&e.ctx, &caller, "agent.permission.respond", option.clone()).await;
@@ -580,7 +558,6 @@ async fn host_approval_is_answered_by_a_person_only() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The asking call went away (the daemon restarted, the tool call ended).
 #[tokio::test]
 async fn host_approval_is_withdrawn_when_the_call_is_dropped() -> anyhow::Result<()> {
     let e = env().await?;

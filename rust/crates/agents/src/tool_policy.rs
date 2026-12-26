@@ -1,32 +1,20 @@
-//! An agent's tool policy (TS `tool-policy.ts`): the daemon answers the permission requests and
-//! questions it covers before anyone is asked, the same way for every provider. What differs
-//! between providers is only how a request names an MCP tool
-//! (`ProviderPlugin::permission_mcp_tool`).
-
 use paseo_plugin::McpToolIdentity;
 use paseo_protocol::types::{ToolPolicy, ToolRef, UnmatchedPermission};
 
-/// Never blank: some providers abort the turn on a refusal that carries no message.
 pub(crate) const DEFAULT_DENY_MESSAGE: &str = "This request was refused automatically: no person is available to approve tools or answer questions. Do not ask. Continue without this tool call, or do the work another way that needs no approval.";
 
-/// The policy's answer to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
     Allow,
-    /// Refused, with what the agent is told.
     Deny(String),
 }
 
-/// What a permission request is for, as a policy names tools (TS
-/// `AgentPermissionRequest.name` and `.mcp`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Requested {
     pub name: Option<String>,
     pub mcp: Option<McpToolIdentity>,
 }
 
-/// ACP packs the identity into the name. Separators can also occur inside a server name,
-/// so accept only one configured match (TS `parseMcpToolName`).
 pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpToolIdentity> {
     let mut found: Option<McpToolIdentity> = None;
     for server in servers {
@@ -51,7 +39,6 @@ pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpToolIden
     found
 }
 
-/// The policy's answer to `request`, or `None` when a person decides.
 pub(crate) fn answer(policy: Option<&ToolPolicy>, request: &Requested) -> Option<Answer> {
     let policy = policy?;
     if policy.preapproved.iter().any(|r| refers_to(r, request)) {
@@ -60,8 +47,6 @@ pub(crate) fn answer(policy: Option<&ToolPolicy>, request: &Requested) -> Option
     refusal(Some(policy))
 }
 
-/// The refusal `unmatched: deny` gives every request it does not approve; `None` when a person
-/// decides.
 pub(crate) fn refusal(policy: Option<&ToolPolicy>) -> Option<Answer> {
     let policy = policy?;
     if policy.unmatched != Some(UnmatchedPermission::Deny) {
@@ -76,8 +61,6 @@ pub(crate) fn refusal(policy: Option<&ToolPolicy>) -> Option<Answer> {
     Some(Answer::Deny(message.to_string()))
 }
 
-/// The policy of a subagent. A parent that nobody answers for cannot create a child that waits
-/// for someone, so the refusal carries over. Approvals do not.
 pub(crate) fn inherit(own: Option<ToolPolicy>, parent: Option<&ToolPolicy>) -> Option<ToolPolicy> {
     let Some(parent) = parent.filter(|p| p.unmatched == Some(UnmatchedPermission::Deny)) else {
         return own;
@@ -93,9 +76,6 @@ pub(crate) fn inherit(own: Option<ToolPolicy>, parent: Option<&ToolPolicy>) -> O
     })
 }
 
-/// Checks a policy `agent.create` was given: every name is non-blank, and every MCP approval
-/// names a server the agent's sessions get (`servers`, the daemon's own `paseo` included), so a
-/// misspelt one fails here rather than never matching.
 pub(crate) fn check(policy: &mut ToolPolicy, servers: &[String]) -> Result<(), String> {
     for r in &mut policy.preapproved {
         match r {
@@ -123,7 +103,6 @@ pub(crate) fn check(policy: &mut ToolPolicy, servers: &[String]) -> Result<(), S
     Ok(())
 }
 
-// A plain name never matches an MCP request: two servers can expose the same name.
 fn refers_to(r: &ToolRef, request: &Requested) -> bool {
     match r {
         ToolRef::Tool { name } => request.mcp.is_none() && request.name.as_deref() == Some(name),
@@ -190,7 +169,6 @@ mod tests {
         }
     }
 
-    /// TS "approves a preapproved %s without showing a prompt".
     #[test]
     fn approves_a_preapproved_mcp_or_native_tool() {
         let p = policy(vec![mcp("test_mcp", "echo_ping")], None);
@@ -202,7 +180,6 @@ mod tests {
         assert_eq!(answer(Some(&p), &bash()), Some(Answer::Allow));
     }
 
-    /// TS "leaves %s to a person by default".
     #[test]
     fn leaves_unlisted_tools_to_a_person_by_default() {
         let p = policy(
@@ -212,19 +189,14 @@ mod tests {
             ],
             None,
         );
-        // A tool the policy does not list.
         assert_eq!(answer(Some(&p), &bash()), None);
-        // The same tool on another MCP server.
         assert_eq!(answer(Some(&p), &echo_ping("other")), None);
-        // An MCP tool whose native name is listed as a plain tool.
         assert_eq!(answer(Some(&p), &echo_ping("test_mcp")), None);
-        // Explicit `ask` is the default.
         let ask = policy(vec![], Some(UnmatchedPermission::Ask));
         assert_eq!(answer(Some(&ask), &bash()), None);
         assert_eq!(answer(None, &bash()), None);
     }
 
-    /// TS "denies %s the policy does not cover when unmatched is deny" and "denies with %s".
     #[test]
     fn denies_unmatched_requests_with_the_policys_message_or_the_default() {
         let mut p = policy(vec![], Some(UnmatchedPermission::Deny));
@@ -244,8 +216,6 @@ mod tests {
         );
     }
 
-    /// TS "a subagent of an agent that denies unmatched requests denies them too" and "a
-    /// subagent of an agent without a refusal still asks a person".
     #[test]
     fn a_subagent_inherits_the_refusal_but_not_the_approvals() {
         let root = ToolPolicy {

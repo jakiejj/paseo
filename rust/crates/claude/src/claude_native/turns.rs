@@ -1,11 +1,3 @@
-//! The turns of `ClaudeAgentSession` (agent.ts), with the parts of rs-worker.ts that report
-//! them: who owns a turn and how it ends, interrupting and steering, the CLI process and its
-//! exit, background work, and when the runtime may be stopped.
-//!
-//! JavaScript runs each of these steps without interruption. Here a step is a function on
-//! [`St`], run by [`Inner::with`] under one lock. It queues what it sends ([`Out`], and the
-//! CLI's own queue), so frames keep the order of the steps.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitStatus;
@@ -22,80 +14,59 @@ use super::worker_events::Event;
 use super::{CliSide, Inner, St, launch, now_ms, random_uuid, turn_error, turn_text};
 use paseo_provider::acp::{Conn, RpcError};
 
-/// `STOP_SETTLEMENT_TIMEOUT_MS`: how long a stop waits for Claude to finish the stopped turn.
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
-/// How long `stopBackgroundWork` waits for the task to end.
 const STOP_WAIT: Duration = Duration::from_secs(15);
-/// `terminateWithTreeKill`'s graceful and forced waits.
 const GRACE: Duration = Duration::from_secs(2);
 const RETIRE_WAIT: Duration = Duration::from_secs(4);
-/// `MAX_RECENT_STDERR_CHARS` and `STDERR_FLUSH_WAIT_MS`.
 const RECENT_STDERR: usize = 4000;
 const STDERR_FLUSH: Duration = Duration::from_millis(150);
-/// What the SDK rejects a control request with when its query closes.
 const QUERY_CLOSED: &str = "Query closed before response received";
 const SESSION_CLOSED: &str = "Claude session is closed";
 
 pub(super) type Reply = Result<Value, RpcError>;
-/// A finished launch, with its generation if that query has already ended.
 type Launched = Result<Option<u64>, String>;
 
 pub(super) fn mode_update(mode: &str) -> Value {
     json!({"sessionUpdate": "current_mode_update", "currentModeId": mode})
 }
-/// The answer to a control request: its response, or the CLI's error.
 pub(super) type Answer = oneshot::Receiver<Result<Value, String>>;
 
-/// What goes to the runtime, in order.
 pub(super) enum Out {
     Update(Value),
-    /// Show a permission ask. Its reply goes to [`Inner::answered`].
     Ask {
         id: String,
         method: &'static str,
         params: Value,
     },
-    /// Take back an ask, if it was shown.
     Withdraw(String),
-    /// Everything before this was sent.
     Barrier(oneshot::Sender<()>),
 }
 
-/// The running CLI and its input queue (`query` and `input` in agent.ts).
 pub(super) struct Query {
     pub(super) conn: Arc<Conn>,
     pub(super) generation: u64,
     to_cli: mpsc::UnboundedSender<Value>,
-    /// Its setup finished, so its messages are read (`startQueryPump`).
     pumping: bool,
-    /// It ended before that, with the error the pump will throw.
     pub(super) ended: Option<Option<String>>,
-    /// `supportedCommands`: known once `initialize` is answered.
     commands: Option<Vec<Value>>,
-    /// Closes with this query, for [`Inner::exit_handled`].
     gone: watch::Sender<()>,
 }
 
 pub(super) struct Foreground {
     id: String,
-    /// The prompt's message, which Claude reports through `command_lifecycle`.
     uuid: String,
 }
 
-/// How the runtime's prompt ended (`runProviderTurn`).
 enum Ended {
     Returned,
     Canceled,
     Threw(String),
 }
 
-/// The turn state of `ClaudeAgentSession` and `WorkerSession`. The names are agent.ts's.
 #[derive(Default)]
 pub(super) struct Turns {
     pub(super) query: Option<Query>,
-    /// The process whose exit still matters (`childProcess`).
     pub(super) child: Option<u64>,
-    /// The callers waiting for the launch in flight (`queryStart`).
     launching: Option<Vec<oneshot::Sender<Launched>>>,
     foreground: Option<Foreground>,
     autonomous: Option<String>,
@@ -103,42 +74,32 @@ pub(super) struct Turns {
     pub(super) runs: Runs,
     withheld_reply: Vec<Value>,
     has_assistant_text: bool,
-    /// The turn and the code of the error Claude last reported.
     pending_error: Option<(String, String)>,
     namespace: String,
     ordinal: u64,
-    /// `backgroundStops`: the stops waiting for their task's end.
     stops: HashMap<String, oneshot::Sender<String>>,
-    /// The end of the last process's stderr, once it is gone.
     last_stderr: String,
 
-    // WorkerSession.
     busy: bool,
-    /// `startTurn` has not returned, so the prompt cannot be answered yet.
     starting: bool,
     prompt_turn: String,
     ended: Option<Ended>,
     reply: Option<oneshot::Sender<Reply>>,
     failure_code: Option<String>,
-    /// An event was sent, so the runtime's idleness is due a look (`refreshSafety`).
     probe: bool,
     commands_requested: bool,
     commands_due: bool,
-    /// The resume metadata last published.
     resume_metadata: Value,
     listed_children: Value,
 }
 
 impl Turns {
-    /// The turn Claude is working on (`currentTurnId`). A prompt queued behind an autonomous turn
-    /// is not it yet.
     fn turn_id(&self) -> Option<&str> {
         self.autonomous
             .as_deref()
             .or(self.foreground.as_ref().map(|f| f.id.as_str()))
     }
 
-    /// The turn a frame's events belong to, if that turn is open (`turnIdFor`).
     fn turn_id_for(&self, owner: &Owner) -> Option<String> {
         match owner {
             Owner::None => self.turn_id().map(String::from),
@@ -152,12 +113,10 @@ impl Turns {
         }
     }
 
-    /// Whether what the main session asks now comes from work we stopped.
     pub(super) fn asks_for_stopped_work(&self) -> bool {
         self.runs.owner() == Owner::Stopped
     }
 
-    /// Claude has a turn that settings or a steer must not take the process from.
     fn has_running_turn(&self) -> bool {
         self.autonomous.is_some()
             || self
@@ -177,7 +136,6 @@ fn chunk(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 }
 
-/// A result's `errors`, those that are strings.
 fn errors(msg: &Value) -> Vec<String> {
     msg["errors"]
         .as_array()
@@ -187,7 +145,6 @@ fn errors(msg: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Port of `extractSessionIdRaw` (agent.ts), trimmed.
 fn session_id_of(msg: &Value) -> Option<String> {
     let raw = [&msg["session_id"], &msg["sessionId"], &msg["session"]["id"]]
         .into_iter()
@@ -195,7 +152,6 @@ fn session_id_of(msg: &Value) -> Option<String> {
     Some(super::js::trim(raw).to_string()).filter(|s| !s.is_empty())
 }
 
-/// Port of `toSdkUserMessage` (agent.ts). The text and images are the worker's `prompt` schema.
 fn user_message(prompt: &Value, session_id: &str) -> Result<(String, Value), RpcError> {
     let invalid = || turn_error("Invalid Claude request parameters", None);
     let given = prompt
@@ -231,7 +187,6 @@ fn user_message(prompt: &Value, session_id: &str) -> Result<(String, Value), Rpc
     Ok((uuid, message))
 }
 
-/// Port of `claudeConfigDir` (project-dir.ts), for the CLI's environment.
 pub(super) fn config_dir(env: &std::collections::BTreeMap<String, String>) -> String {
     let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
     var("CLAUDE_CONFIG_DIR")
@@ -245,7 +200,6 @@ impl St {
         }
     }
 
-    /// Queues a line for the running CLI. False without one.
     pub(super) fn to_cli(&self, message: Value) -> bool {
         self.turns
             .query
@@ -253,10 +207,8 @@ impl St {
             .is_some_and(|q| q.to_cli.send(message).is_ok())
     }
 
-    /// A control request to the query `generation`, queued now and answered later.
     pub(super) fn request(&mut self, generation: u64, request: Value) -> Answer {
         let (tx, rx) = oneshot::channel();
-        // A query that ended during its launch answers nothing either.
         let ended = self.turns.query.as_ref().is_some_and(|q| q.ended.is_some());
         if ended || !self.turns.owns(generation) {
             let _ = tx.send(Err(QUERY_CLOSED.into()));
@@ -283,15 +235,11 @@ impl St {
         }
     }
 
-    // ---- What the runtime sees.
-
-    /// Port of `notifySubscribers` (agent.ts) and `WorkerSession.observe` (rs-worker.ts).
     pub(super) fn emit(&mut self, event: Event) {
         let turn = self.turns.turn_id().map(String::from);
         self.emit_in(turn, event);
     }
 
-    /// [`St::emit`] for the turn `turn`, which need not be the one Claude works on.
     fn emit_in(&mut self, turn: Option<String>, event: Event) {
         let terminal = event.terminal();
         if terminal {
@@ -315,7 +263,6 @@ impl St {
         {
             t.failure_code = code.clone();
         }
-        // `runProviderTurn`: the prompt ends with its own turn's first terminal.
         if t.busy && t.ended.is_none() && turn.as_ref().is_none_or(|id| *id == t.prompt_turn) {
             t.ended = match &event {
                 Event::TurnCompleted => Some(Ended::Returned),
@@ -325,7 +272,6 @@ impl St {
             };
         }
         self.events.observe(event, turn.as_deref(), now_ms());
-        // Another turn's end leaves the active turn as it is.
         if terminal && self.events.active_turn().is_none() {
             self.timeline.end_turn();
         }
@@ -334,7 +280,6 @@ impl St {
         self.turns.probe = true;
     }
 
-    /// `permission_resolved`, with the row a denial or a plan's approval settles its call with.
     pub(super) fn emit_answer(&mut self, row: Option<Value>) {
         if let Some(row) = &row {
             self.timeline.settle(row);
@@ -348,7 +293,6 @@ impl St {
         }
     }
 
-    /// Port of `refreshSafety` (rs-worker.ts), `isRuntimeIdle` and `isRuntimeSafeToStop`.
     fn refresh_safety(&mut self) {
         let idle = self.runtime_idle() && !self.turns.busy;
         self.events
@@ -364,8 +308,6 @@ impl St {
             && self.permissions.is_empty()
     }
 
-    /// The end of a step. JavaScript's `setImmediate` probes once the step's events are out, and
-    /// `sendPrompt` answers once its turn ended.
     fn tick(&mut self) {
         if !self.turns.starting
             && let Some(ended) = self.turns.ended.take()
@@ -384,7 +326,6 @@ impl St {
         }
     }
 
-    /// `sendPrompt`'s answer (rs-worker.ts), and `run`'s last check (agent.ts).
     fn prompt_reply(&mut self, ended: Ended) -> Reply {
         let bound = self.session.as_ref().is_some_and(|s| s.claude_id.is_some());
         let error = match ended {
@@ -402,7 +343,6 @@ impl St {
         }
     }
 
-    /// One runtime safety frame. True when the background inventory changed.
     pub(super) fn safety(&mut self, input: Value) -> bool {
         let mut update = json!({
             "sessionUpdate": "paseo_claude_runtime_safety",
@@ -418,7 +358,6 @@ impl St {
         changed
     }
 
-    /// The background tasks as `ClaudeWorkerEvents.replaceTasks` lists them.
     fn emit_tasks(&mut self) {
         let items = self
             .decisions
@@ -448,11 +387,6 @@ impl St {
         self.emit(Event::Tasks(items));
     }
 
-    /// The children changed: an event with the list the inventory shows now.
-    ///
-    /// Children hook: call this (or [`St::emit_children`]) after any step that may change
-    /// `St::children`. [`WorkerEvents`](super::worker_events::WorkerEvents) holds the runtime
-    /// while a listed child runs, and sends the inventory in order with the turn's other frames.
     fn children_event(&mut self) -> Option<Event> {
         let listed = json!(self.children.listed());
         if listed == self.turns.listed_children {
@@ -471,9 +405,6 @@ impl St {
         }
     }
 
-    // ---- Resume metadata.
-
-    /// Port of `publishResumeMetadata` (rs-worker.ts).
     pub(super) fn publish_resume_metadata(&mut self) {
         if self.closed {
             return;
@@ -491,7 +422,6 @@ impl St {
         ));
     }
 
-    /// What the session opened with, which the runtime already stores.
     pub(super) fn opened(&mut self) {
         if let Some(s) = self.session.as_mut() {
             self.turns.resume_metadata = s.resume_metadata();
@@ -505,9 +435,6 @@ impl St {
         self.tick();
     }
 
-    // ---- Commands.
-
-    /// Port of `publishCommands` (rs-worker.ts): once, with the first turn.
     fn request_commands(&mut self) {
         if !self.turns.commands_requested {
             self.turns.commands_requested = true;
@@ -516,7 +443,6 @@ impl St {
         }
     }
 
-    /// Port of `listCommands` (agent.ts), once Claude answered `initialize`.
     pub(super) fn publish_commands(&mut self) {
         let t = &mut self.turns;
         let Some(commands) = t.query.as_ref().and_then(|q| q.commands.as_ref()) else {
@@ -562,8 +488,6 @@ impl St {
         ));
     }
 
-    // ---- Turns.
-
     fn next_turn_id(&mut self, owner: &str) -> String {
         self.turns.ordinal += 1;
         format!(
@@ -572,15 +496,12 @@ impl St {
         )
     }
 
-    /// Area hook: a turn begins, before `turn_started`.
     fn begin_turn_hooks(&mut self) {
         self.metrics.begin_turn();
     }
 
-    /// Area hook: a turn ends, before its terminal event.
     fn end_turn_hooks(&mut self) {}
 
-    /// Port of `flushPendingToolCalls` (agent.ts).
     fn flush_pending(&mut self) {
         for update in self.timeline.flush_turn() {
             self.emit(Event::Update(update));
@@ -596,7 +517,6 @@ impl St {
             .unwrap_or_default()
     }
 
-    /// Port of `finishForegroundTurn` (agent.ts).
     fn finish_foreground(&mut self, event: Event) {
         if event != Event::TurnCompleted {
             self.flush_pending();
@@ -607,7 +527,6 @@ impl St {
         self.turns.has_assistant_text = false;
     }
 
-    /// Port of `clearForegroundTurn` (agent.ts).
     fn clear_foreground(&mut self) {
         let t = &mut self.turns;
         if let Some(prompt) = t.foreground.take() {
@@ -615,7 +534,6 @@ impl St {
         }
     }
 
-    /// Port of `dispatchEvents` (agent.ts).
     fn dispatch(&mut self, events: Vec<Event>) {
         let mut terminal = false;
         for event in events {
@@ -630,7 +548,6 @@ impl St {
         }
     }
 
-    /// Port of `startAutonomousTurn` (agent.ts).
     fn start_autonomous(&mut self) {
         if self.turns.autonomous.is_some() {
             return;
@@ -646,7 +563,6 @@ impl St {
         self.emit(Event::TurnStarted);
     }
 
-    /// Port of `completeAutonomousTurn` (agent.ts).
     fn complete_autonomous(&mut self) {
         if self.turns.autonomous.is_none() {
             return;
@@ -657,7 +573,6 @@ impl St {
         t.has_assistant_text = false;
     }
 
-    /// Port of `buildTurnFailedEvent` (agent.ts).
     fn turn_failed(&mut self, message: &str) -> Event {
         let id = self
             .session
@@ -684,7 +599,6 @@ impl St {
         String::from_utf16_lossy(&units[units.len().saturating_sub(RECENT_STDERR)..])
     }
 
-    /// Port of `failActiveTurns` (agent.ts).
     fn fail_active_turns(&mut self, message: &str) {
         let failure = self.turn_failed(message);
         self.flush_pending();
@@ -696,8 +610,6 @@ impl St {
         }
     }
 
-    /// The start of `sendPrompt` (rs-worker.ts) and `startTurn` (agent.ts). Returns the message
-    /// to send once Claude runs.
     fn begin_prompt(&mut self, prompt: &Value) -> Result<(String, Value), RpcError> {
         if self.turns.busy {
             return Err(turn_error("Claude prompt already active", None));
@@ -717,8 +629,6 @@ impl St {
         self.send_events();
 
         self.turns.prompt_turn.clear();
-        // The prompt needs a new process, which ends whatever Claude is doing on its own in this
-        // one.
         if self.session.as_ref().is_some_and(|s| s.restart_needed) {
             self.complete_autonomous();
         }
@@ -738,7 +648,6 @@ impl St {
         Ok((uuid, message))
     }
 
-    /// The rest of `startTurn`, once Claude runs or failed to start.
     fn send_prompt(&mut self, uuid: &str, message: Value, launched: Result<u64, String>) {
         self.turns.starting = false;
         let ours = self
@@ -754,13 +663,11 @@ impl St {
             }
         });
         match launched {
-            // Stopped while Claude was still starting up: withdrawn by never sending it.
             Ok(_) if !ours => self.turns.runs.discard_if_held_back(uuid),
             Ok(_) => {
                 self.turns.runs.mark_sent(uuid);
                 self.safety(json!({"type": "prompt_sent"}));
                 self.to_cli(message);
-                // `emitSubmittedUserMessage`: the runtime saved the prompt itself.
                 self.emit(Event::Unseen);
             }
             Err(e) => {
@@ -773,10 +680,7 @@ impl St {
         }
     }
 
-    /// Port of `steerActiveTurn` and `enqueueSteer` (agent.ts), as the worker calls them. The
-    /// worker never sets `clearPendingPermissions`, so a steer leaves the asks pending.
     pub(super) fn steer(&mut self, prompt: &Value) -> Reply {
-        // The runtime owns fallback delivery. Starting a new turn here would bypass its queue.
         let session_id = self
             .session
             .as_ref()
@@ -786,16 +690,12 @@ impl St {
         if self.turns.query.is_none() || !self.turns.has_running_turn() {
             return Ok(json!({"outcome": "promptRequired"}));
         }
-        // Claude Code holds a `next` message until the current step ends.
         message["priority"] = json!("next");
         self.turns.runs.add_steer(&uuid);
         self.to_cli(message);
         Ok(json!({"outcome": "injected"}))
     }
 
-    // ---- The CLI's messages.
-
-    /// `handlePumpedMessage` (agent.ts), in the order the CLI printed them.
     pub(super) fn pumped(self: &mut St, inner: &Arc<Inner>, generation: u64, msg: &Value) {
         if self.closed || !self.turns.owns(generation) {
             return;
@@ -820,8 +720,6 @@ impl St {
         if self.missing_resumed_conversation(inner, msg) {
             return;
         }
-        // Paseo publishes the prompts it submits. The replay stream supplies the prompt of a
-        // turn submitted by a Claude Code plugin.
         if !(msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin")
         {
             self.route(msg, &inner.catalog);
@@ -831,7 +729,6 @@ impl St {
         }
     }
 
-    /// Port of `routeSdkMessage` (agent.ts).
     fn route(&mut self, msg: &Value, catalog: &Catalog) {
         let system = msg["type"] == "system";
         let idle = self.turns.runs.is_idle();
@@ -840,9 +737,7 @@ impl St {
             autonomous,
             starts_message,
         } = self.turns.runs.observe(msg);
-        // A frame can settle the last of Claude's work without any event.
         self.turns.probe |= !idle && self.turns.runs.is_idle();
-        // observeNotificationTurn
         if starts_message {
             self.turns.notification_turn = None;
         } else if owner == Owner::None
@@ -859,7 +754,6 @@ impl St {
             Autonomous::Ends => self.complete_autonomous(),
             Autonomous::Unchanged => {}
         }
-        // cancelDroppedPrompt
         if let Owner::Dropped(uuid) = &owner
             && self
                 .turns
@@ -869,13 +763,11 @@ impl St {
         {
             self.finish_foreground(Event::TurnCanceled);
         }
-        // Bookkeeping that never reaches the timeline.
         if system && msg["subtype"] == "session_state_changed" {
             return;
         }
         let turn = self.turns.turn_id_for(&owner);
         if msg["type"] == "result" && (owner == Owner::None || turn.is_none()) {
-            // The turn it ends is already over. Its cost still counts towards the session's total.
             let configured = self.session.as_ref().and_then(|s| s.opts.model.clone());
             if let Err(e) = self.metrics.observe_result(msg, configured.as_deref()) {
                 tracing::warn!(target: "paseo_agents::claude_native::turns", "claude usage: {e}");
@@ -895,7 +787,6 @@ impl St {
         self.dispatch(events);
     }
 
-    /// Port of `buildPumpedMessageEvents` and `translateMessageToEvents` (agent.ts).
     fn translate(&mut self, msg: &Value, turn: Option<String>, catalog: &Catalog) -> Vec<Event> {
         let mut events = vec![];
         let cards = self.children.observe(msg, now_ms());
@@ -931,8 +822,6 @@ impl St {
                     }
                 }
             }
-            // Claude reports the reason before the result. A retry can still recover
-            // (`trackTurnError`).
             "rate_limit_event" => {
                 if let Some(turn) = turn
                     && msg["rate_limit_info"]["status"] == "rejected"
@@ -949,8 +838,6 @@ impl St {
                 let rows = self.rows(msg);
                 let text = self.timeline.text(msg, turn.as_deref());
                 if error.is_some() {
-                    // The reply Claude Code writes when a turn stops on an API error waits for
-                    // the result: a failed turn shows the same text as its error.
                     self.turns.withheld_reply.extend(text);
                     events.extend(rows);
                 } else {
@@ -970,7 +857,6 @@ impl St {
         events
     }
 
-    /// The timeline and usage updates of one message of the main conversation.
     fn rows(&mut self, msg: &Value) -> Vec<Event> {
         let children = &self.children;
         let rows = self
@@ -984,7 +870,6 @@ impl St {
                 tracing::warn!(target: "paseo_agents::claude_native::turns", "claude usage: {e}");
                 vec![]
             });
-        // A stream event's usage comes before its rows; other messages' comes after (agent.ts).
         let (first, second) = if msg["type"] == "stream_event" {
             (usage, rows)
         } else {
@@ -997,8 +882,6 @@ impl St {
         events.extend(self.turns.withheld_reply.drain(..).map(Event::Update));
     }
 
-    /// Port of `appendResultEvents` (agent.ts): the usage belongs to the turn, and the session's
-    /// metrics follow its end.
     fn result_events(&mut self, msg: &Value, events: &mut Vec<Event>) {
         let (metrics, usage) = self.rows(msg).into_iter().partition(
             |e| matches!(e, Event::Update(u) if u["sessionUpdate"] == "paseo_session_metrics"),
@@ -1008,12 +891,9 @@ impl St {
         events.extend(metrics);
     }
 
-    /// Port of `appendTurnOutcomeEvents` (agent.ts).
     fn outcome_events(&mut self, msg: &Value, usage: Vec<Event>, events: &mut Vec<Event>) {
         let success = msg["subtype"] == "success";
         let text = super::js::trim(msg["result"].as_str().unwrap_or_default()).to_string();
-        // Claude Code reports a turn that stopped on an API error as `success` with `is_error`,
-        // carrying the error text in `result`.
         if success && msg["is_error"] == true {
             let withheld: Vec<String> = std::mem::take(&mut self.turns.withheld_reply)
                 .iter()
@@ -1043,8 +923,6 @@ impl St {
         self.release_withheld(events);
         if success {
             self.finish_children("completed", events);
-            // A built-in slash command runs in the CLI with no model turn: `output_tokens` is 0
-            // and its text is only in `result`.
             if !text.is_empty()
                 && msg["usage"]["output_tokens"].as_f64() == Some(0.0)
                 && !self.turns.has_assistant_text
@@ -1072,7 +950,6 @@ impl St {
         events.extend(self.children_event());
     }
 
-    /// Port of `captureSessionIdFromMessage` (agent.ts), also `handleSystemMessage`'s half.
     fn capture_session_id(&mut self, msg: &Value, events: &mut Vec<Event>) {
         let (Some(id), Some(session)) = (session_id_of(msg), self.session.as_mut()) else {
             return;
@@ -1080,7 +957,6 @@ impl St {
         session.fresh_id = None;
         match session.claude_id.replace(id.clone()) {
             Some(old) if old == id => return,
-            // A hook can make Claude restart with a new session mid-turn. Accept the new id.
             Some(old) => {
                 tracing::warn!(target: "paseo_agents::claude_native::turns", "claude session id changed; accepting the new session");
                 events.push(Event::Update(chunk(&format!(
@@ -1090,7 +966,6 @@ impl St {
             None => {}
         }
         session.persisted = None;
-        // `thread_started`
         events.push(Event::Unseen);
     }
 
@@ -1102,7 +977,6 @@ impl St {
         if let Some(mode) = msg["permissionMode"].as_str() {
             self.observe_mode(mode);
         }
-        // Claude Code names the model it runs, also when none was chosen or an alias was.
         if let Some(model) = msg["model"].as_str().filter(|m| !m.is_empty()) {
             self.metrics
                 .observe_init(model, catalog.context_window(Some(model)));
@@ -1116,7 +990,6 @@ impl St {
         }
     }
 
-    /// A mode Claude Code reports on its own, such as entering plan mode.
     fn system_status(&mut self, msg: &Value, events: &mut Vec<Event>) {
         if let Some(mode) = msg["permissionMode"].as_str().filter(|m| super::is_mode(m))
             && self.observe_mode(mode)
@@ -1125,7 +998,6 @@ impl St {
         }
     }
 
-    /// Port of `observePermissionMode` (agent.ts).
     pub(super) fn observe_mode(&mut self, mode: &str) -> bool {
         self.permissions.observe_mode(mode);
         let Some(s) = self.session.as_mut() else {
@@ -1140,9 +1012,6 @@ impl St {
         changed
     }
 
-    // ---- Interrupting.
-
-    /// The pending ask that process `generation` sent as `cli_id`.
     pub(super) fn ask_from(&self, generation: u64, cli_id: &str) -> Option<String> {
         self.asks
             .iter()
@@ -1150,7 +1019,6 @@ impl St {
             .map(|(id, _)| id.clone())
     }
 
-    /// Shows an ask again whose reply could not be used. Nothing, once it is withdrawn.
     pub(super) fn show_again(&mut self, id: &str) {
         if let Some((method, params)) = self.permissions.reprompt(id) {
             self.send(Out::Ask {
@@ -1161,10 +1029,6 @@ impl St {
         }
     }
 
-    /// Takes back every pending ask. Returns the CLI's ids of them, in arrival order.
-    ///
-    /// The end of a process does this too (`performCleanup` in the SDK aborts `canUseTool`): a
-    /// later reply must not reach, or start, another one.
     fn withdraw_asks(&mut self) -> Vec<String> {
         let mut cli_ids = vec![];
         for id in self.permissions.withdraw_all() {
@@ -1175,8 +1039,6 @@ impl St {
         cli_ids
     }
 
-    /// Port of `rejectAllPendingPermissions` (agent.ts). Returns what Claude is told: the SDK
-    /// writes it once the promises settle, after the interrupt.
     fn reject_permissions(&mut self, error: &str) -> Vec<Value> {
         self.withdraw_asks()
             .iter()
@@ -1184,7 +1046,6 @@ impl St {
             .collect()
     }
 
-    /// The Stop hook (`observeStop` in agent.ts): what Claude scheduled to wake it.
     pub(super) fn stop_hook(&mut self, generation: u64, input: &Value) {
         if self.closed || !self.turns.owns(generation) {
             return;
@@ -1195,26 +1056,19 @@ impl St {
         }
     }
 
-    // ---- The CLI process.
-
-    /// Port of `detachQuery` (agent.ts).
     fn detach_query(&mut self) -> Option<Query> {
         let query = self.turns.query.take();
         if let Some(q) = &query {
             self.turns.last_stderr = q.conn.stderr_text();
             if q.commands.is_none() && std::mem::take(&mut self.turns.commands_due) {
-                // `supportedCommands` was rejected: the next turn asks again.
                 self.turns.commands_requested = false;
             }
         }
-        // What this process was sent dies with it. A foreground prompt can already be waiting for
-        // a replacement.
         self.turns.runs.reset();
         self.withdraw_asks();
         query
     }
 
-    /// Port of `failRunningRuntimeTasks` (agent.ts).
     fn fail_running_tasks(&mut self) {
         for (_, stop) in self.turns.stops.drain() {
             let _ = stop.send("connection lost".into());
@@ -1226,7 +1080,6 @@ impl St {
         self.emit(Event::Tasks(vec![]));
     }
 
-    /// Port of `handleRuntimeExit` (agent.ts).
     fn runtime_exit(&mut self, code: Option<i64>, signal: Option<&str>) {
         self.turns.child = None;
         if code == Some(0)
@@ -1241,7 +1094,6 @@ impl St {
             return;
         }
         if self.turns.turn_id().is_some() {
-            // The pump reports the real cause, with stderr.
             self.fail_running_tasks();
             return;
         }
@@ -1255,23 +1107,18 @@ impl St {
                 "Claude stopped unexpectedly (exit code {code}). Any background shells, monitors or other work it had running were terminated with it."
             ),
         };
-        // The failure goes first: an idle agent whose background work just ended otherwise
-        // reads as settled to anyone waiting for it to finish.
         let failure = self.turn_failed(&message);
         self.dispatch(vec![failure]);
         self.fail_running_tasks();
     }
 
-    /// The end of `runQueryPump` (agent.ts), with the error the SDK's stream throws.
     fn pump_ended(&mut self, error: Option<&str>) {
-        // An interrupted request ends the SDK's stream like any other end.
         let error = error.filter(|e| !e.to_lowercase().contains("request was aborted"));
         self.withdraw_asks();
         self.fail_active_turns(error.unwrap_or("Claude stream ended before terminal result"));
         self.detach_query();
     }
 
-    /// Port of `handleMissingResumedConversation` (agent.ts).
     fn missing_resumed_conversation(&mut self, inner: &Arc<Inner>, msg: &Value) -> bool {
         if msg["type"] != "result" || msg["subtype"] != "error_during_execution" {
             return false;
@@ -1299,7 +1146,6 @@ impl St {
 }
 
 impl Inner {
-    /// Runs one step: JavaScript's code between two awaits.
     pub(super) fn with<T>(&self, step: impl FnOnce(&mut St) -> T) -> T {
         let mut st = self.st();
         let out = step(&mut st);
@@ -1307,20 +1153,17 @@ impl Inner {
         out
     }
 
-    /// Waits until everything queued so far was sent, so that a reply comes after it.
     pub(super) async fn flush(&self) {
         let (tx, rx) = oneshot::channel();
         self.st().send(Out::Barrier(tx));
         let _ = rx.await;
     }
 
-    /// Sends the queue to the runtime, in order.
     pub(super) fn start_writer(self: &Arc<Self>) {
         let (tx, mut rx) = mpsc::unbounded_channel();
         self.st().out = Some(tx);
         let inner = Arc::downgrade(self);
         tokio::spawn(async move {
-            // The JSON-RPC ids of the asks shown, by the Paseo id.
             let mut shown = HashMap::new();
             while let Some(out) = rx.recv().await {
                 let Some(inner) = inner.upgrade() else { return };
@@ -1357,14 +1200,12 @@ impl Inner {
         });
     }
 
-    /// Port of `sendPrompt` (rs-worker.ts) and `startTurn` (agent.ts).
     pub(super) async fn prompt(
         self: &Arc<Self>,
         params: &Value,
         arrived: Option<Arrived<'_>>,
     ) -> Reply {
         self.request_catalog_refresh();
-        // A turn begun now would fail with a process that ended before it.
         self.exit_handled().await;
         let (tx, rx) = oneshot::channel();
         let (uuid, message) = self.with(|st| {
@@ -1379,8 +1220,6 @@ impl Inner {
             .unwrap_or_else(|_| Err(turn_error(SESSION_CLOSED, None)))
     }
 
-    /// Waits until the exit of a Claude that ended was handled, which is a moment later. A
-    /// running turn ends with the output, which another process can hold open for long.
     async fn exit_handled(&self) {
         let gone = {
             let st = self.st();
@@ -1399,12 +1238,8 @@ impl Inner {
         }
     }
 
-    /// Port of `interrupt` (agent.ts). `wait`: until Claude finished what was stopped, as the
-    /// RPC does.
     pub(super) async fn interrupt(self: &Arc<Self>, wait: bool, arrived: Option<Arrived<'_>>) {
         let stopped = self.with(|st| {
-            // Stop Claude before announcing it: the announcement can bring the next prompt, which
-            // must run.
             let stopped = self.stop_main_session(st);
             if st.turns.autonomous.is_some() {
                 st.flush_pending();
@@ -1433,12 +1268,6 @@ impl Inner {
         }
     }
 
-    /// Port of `stopMainSession` and `withdrawMessages` (agent.ts). Stops everything the main
-    /// session was sent or is doing. The future ends once none of it can run any more.
-    ///
-    /// Claude is interrupted only when withdrawing its queued messages leaves something running:
-    /// an interrupt with nothing to stop would reach only background helpers. What goes to Claude
-    /// first is queued now, before any later prompt.
     fn stop_main_session(self: &Arc<Self>, st: &mut St) -> impl Future<Output = ()> + Send + use<> {
         let inner = self.clone();
         let withdraw =
@@ -1481,8 +1310,6 @@ impl Inner {
                     return None;
                 }
                 if !st.turns.runs.has_stopped_work() {
-                    // Claude took none of the queued prompts, so the turn this process was sent a
-                    // prompt for never started, unless a newer one has.
                     if !uuids.is_empty() && st.turns.runs.is_idle() {
                         st.safety(json!({"type": "prompt_withdrawn"}));
                     }
@@ -1501,11 +1328,8 @@ impl Inner {
         }
     }
 
-    /// Port of `ensureQuery` (agent.ts): the running query, launching it (again) when needed.
-    /// `mode` is the mode to launch in when it is not the session's.
     pub(super) async fn ensure_query(self: &Arc<Self>, mode: Option<&str>) -> Result<u64, String> {
         loop {
-            // A turn that already began fails with its process.
             let idle = self.st().turns.turn_id().is_none();
             if idle {
                 self.exit_handled().await;
@@ -1524,8 +1348,6 @@ impl Inner {
                     let live = t.query.as_ref().map(|q| q.generation);
                     let running = t.has_running_turn();
                     let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
-                    // Controls use the running turn's query. Pending launch settings take effect
-                    // after that turn.
                     if let Some(live) = live
                         && (!restart || running)
                     {
@@ -1555,11 +1377,8 @@ impl Inner {
         }
     }
 
-    /// Port of `launchQuery` (agent.ts). Returns the query if it ended before its setup did:
-    /// agent.ts hands that one out too, and its pump then fails the turn.
     async fn launch_query(self: &Arc<Self>, mode: Option<&str>) -> Launched {
         let mut launched = self.launch_once(mode, None).await;
-        // A Claude Code too old for MCP servers in `initialize` starts without them.
         if let Err(e) = &launched
             && let Some(version) = warnings::match_initialize_version_error(e)
         {
@@ -1568,14 +1387,11 @@ impl Inner {
         launched.map_err(|e| warnings::normalize_sdk_error_message(&e))
     }
 
-    /// The external servers one launch passes in `initialize`: none when Claude Code predates
-    /// them, or when a retry skips them (`resolveMcpServersForLaunch` in agent.ts).
     async fn external_for_launch(&self, skip: Option<Option<String>>) -> Vec<launch::Server> {
         let (servers, cwd) = match self.st().session.as_ref() {
             Some(s) if !s.mcp.is_empty() => (s.mcp.clone(), PathBuf::from(&s.cwd)),
             _ => return vec![],
         };
-        // Probed for each launch, so an upgrade of Claude Code is noticed.
         let version = match skip {
             Some(version) => version,
             None => {
@@ -1595,7 +1411,6 @@ impl Inner {
         vec![]
     }
 
-    /// One try of `launchQuery`. `skip` is the version that turned the external servers down.
     async fn launch_once(
         self: &Arc<Self>,
         mode: Option<&str>,
@@ -1609,15 +1424,12 @@ impl Inner {
             let mut st = self.st();
             let s = st.session.as_mut().ok_or("No open Claude session")?;
             s.persisted = None;
-            // Settings written before this point are in this launch's options. Only a later
-            // change makes the next caller relaunch.
             s.restart_needed = false;
             (s.paseo.clone(), s.invalid_mode.clone())
         };
         if let Some(mode) = invalid {
             return Err(super::invalid_mode(&mode));
         }
-        // The SDK captures the in-process server before it sends `initialize`.
         let manifest = match &paseo {
             Some(server) => server.capture_manifest().await,
             None => None,
@@ -1633,8 +1445,6 @@ impl Inner {
             let settings = s.opts.launch_settings(&caps);
             let model = s.opts.model.clone();
             let mut launch = self.launch.clone();
-            // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
-            // are not on argv.
             launch.args.extend(launch::args(
                 s,
                 mode.unwrap_or(&s.mode),
@@ -1643,7 +1453,6 @@ impl Inner {
                 settings,
             ));
             let cwd = PathBuf::from(&s.cwd);
-            // `buildOptions` keeps the model it launches with.
             if let Some(s) = st.session.as_mut() {
                 s.opts.last_model = model;
             }
@@ -1658,7 +1467,6 @@ impl Inner {
                 inner: self.clone(),
                 generation,
             });
-            // The CLI gets what a Claude Code child gets (`launch::child_env`), nothing else.
             let env = launch::launch_env(&launch, true);
             let launch = paseo_provider::acp::Launch {
                 env,
@@ -1693,7 +1501,6 @@ impl Inner {
             .initialize_launched(generation, answer, !external.is_empty())
             .await;
         if let Err(e) = setup {
-            // A half-set-up query must not serve the next attempt.
             if self.st().turns.owns(generation) {
                 self.retire_query().await;
             }
@@ -1703,7 +1510,6 @@ impl Inner {
             if !st.turns.owns(generation) {
                 return None;
             }
-            // Only a launch whose setup finished changes what Claude Code's record holds.
             if let Some(s) = st.session.as_mut()
                 && s.prompt_snapshot.as_ref() != Some(&receipt)
             {
@@ -1718,8 +1524,6 @@ impl Inner {
         }))
     }
 
-    /// Port of `initializeLaunchedQuery` (agent.ts): only external servers make a launch wait
-    /// for `initialize`, and every launch waits for its flag settings.
     async fn initialize_launched(
         self: &Arc<Self>,
         generation: u64,
@@ -1728,7 +1532,6 @@ impl Inner {
     ) -> Result<(), String> {
         if external {
             let response = answer.await.unwrap_or_else(|_| Err(QUERY_CLOSED.into()))?;
-            // The CLI must confirm the servers it was sent (the SDK's check).
             if !response["mcp_servers_applied"].is_boolean() {
                 return Err(launch::too_old_error(&response["claude_code_version"]));
             }
@@ -1743,7 +1546,6 @@ impl Inner {
                 inner.with(|st| st.initialized(generation, answer.ok().and_then(Result::ok)));
             });
         }
-        // Read now: a setting can change while Claude starts.
         let settings = self.st().session.as_ref().and_then(|s| {
             let caps = self.catalog.capabilities(s.opts.model.as_deref());
             s.opts.startup_settings(&caps)
@@ -1754,7 +1556,6 @@ impl Inner {
         }
     }
 
-    /// Port of `retireQuery` (agent.ts).
     async fn retire_query(self: &Arc<Self>) {
         let query = self.with(|st| {
             for (_, stop) in st.turns.stops.drain() {
@@ -1764,7 +1565,6 @@ impl Inner {
             if let Some(s) = st.session.as_mut() {
                 s.restart_needed = false;
             }
-            // Detached first, so its exit is not reported as a crash.
             if st.turns.child.take().is_some() {
                 st.fail_running_tasks();
             }
@@ -1777,13 +1577,11 @@ impl Inner {
         }
     }
 
-    /// `terminateWithTreeKill`: end the process and everything it started.
     async fn end_process(self: Arc<Self>, query: Query) {
         query.conn.kill().await;
         let _ = tokio::time::timeout(RETIRE_WAIT, query.conn.wait_for_process_exit()).await;
     }
 
-    /// The CLI exited, whether or not its stdout closed.
     pub(super) fn process_exited(&self, generation: u64, status: Option<ExitStatus>) {
         let (code, signal) = exit_facts(status);
         self.with(|st| {
@@ -1793,12 +1591,10 @@ impl Inner {
         });
     }
 
-    /// The CLI's stdout closed, after [`Inner::process_exited`].
     pub(super) async fn exited(self: &Arc<Self>, conn: &Arc<Conn>, generation: u64) {
         self.end_mcp_calls(generation);
         let (code, signal) = exit_facts(conn.exit_status().await);
         let error = turn_text::process_exit_error(code, signal.as_deref());
-        // The pump waits for stderr, which holds the cause of a failed turn.
         let live = self.st().turns.owns(generation);
         if live && code != Some(0) && conn.stderr_text().trim().is_empty() {
             tokio::time::sleep(STDERR_FLUSH).await;
@@ -1818,7 +1614,6 @@ impl Inner {
         });
     }
 
-    /// Port of `stopBackgroundWork` (agent.ts).
     pub(super) async fn stop_background_work(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let (generation, mut stopped, mut control) = {
             let mut st = self.st();
@@ -1839,7 +1634,6 @@ impl Inner {
             let control = st.request(generation, json!({"subtype": "stop_task", "task_id": id}));
             (generation, rx, control)
         };
-        // Both Claude's answer and the task's end are needed; any other end is a failure.
         let deadline = tokio::time::sleep(STOP_WAIT);
         tokio::pin!(deadline);
         let (mut ended, mut accepted) = (false, false);
@@ -1873,8 +1667,6 @@ impl Inner {
         }
     }
 
-    /// The runtime let go of the session (`WorkerSession.close`, `ClaudeAgentSession.close`).
-    /// Nothing more is sent.
     pub(super) async fn close(&self) {
         let query = {
             let mut st = self.st();
@@ -1886,7 +1678,6 @@ impl Inner {
             st.controls.clear();
             st.permissions.withdraw_all();
             st.asks.clear();
-            // Nothing the process still does is waited for.
             st.turns.runs.reset();
             st.turns.query.take()
         };
@@ -1899,7 +1690,6 @@ impl Inner {
 }
 
 impl St {
-    /// Claude answered `initialize`, or could not.
     fn initialized(&mut self, generation: u64, response: Option<Value>) {
         if let Some(response) = response
             && let Some(q) = &mut self.turns.query
@@ -1912,7 +1702,6 @@ impl St {
     }
 }
 
-/// An exit code, or the name of the signal that ended the process.
 fn exit_facts(status: Option<ExitStatus>) -> (Option<i64>, Option<String>) {
     let Some(status) = status else {
         return (None, Some("SIGKILL".into()));
@@ -1928,7 +1717,6 @@ fn exit_facts(status: Option<ExitStatus>) -> (Option<i64>, Option<String>) {
     (status.code().map(i64::from), None)
 }
 
-/// Node's name of a signal, for those numbered alike on Linux and macOS.
 #[cfg(unix)]
 fn signal_name(signal: i32) -> String {
     let names = [
@@ -1951,16 +1739,12 @@ fn signal_name(signal: i32) -> String {
         .map_or_else(|| signal.to_string(), |(_, name)| (*name).into())
 }
 
-/// A prompt, steer or cancel that arrived and has not taken its first step. The worker takes
-/// these steps in the order of the lines. Here each request runs in its own task, so it waits
-/// for those before it.
 pub(super) struct Arrived<'a> {
     inner: &'a Inner,
     id: Value,
 }
 
 impl<'a> Arrived<'a> {
-    /// Waits for the turn of the request `id`. None for a request that has no place in the order.
     pub(super) async fn turn(inner: &'a Inner, id: Option<Value>) -> Option<Self> {
         let id = id.filter(|id| inner.arriving.borrow().contains(id))?;
         let arrived = Self { inner, id };
@@ -1985,7 +1769,6 @@ mod tests {
     use paseo_provider::acp::{Adapter, Launch};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    /// A failed turn never quotes Claude's stderr, which can hold a key.
     #[tokio::test]
     async fn an_exit_shows_no_token_from_stderr() {
         let token = format!("{}abcDEF0123456789abcDEF0123456789", "sk-ant-api03-");

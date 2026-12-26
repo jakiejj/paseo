@@ -1,5 +1,3 @@
-//! Ported from the port and removal parts of `provider-instances.test.ts`.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,7 +9,6 @@ use tokio::sync::Notify;
 use super::super::home::DirectoryMode;
 use super::*;
 
-/// Hooks with the TS suite's form: a directory, a sign-in choice, an endpoint and a key.
 #[derive(Default)]
 struct Hooks {
     resolves: AtomicUsize,
@@ -19,7 +16,6 @@ struct Hooks {
     fail_first: bool,
     cleanup_fails: bool,
     sign_in: Option<fn(&InstanceContext, &ResolvedInstance) -> Vec<String>>,
-    /// Written to `login` in the managed directory by `prepare`.
     login: Option<&'static str>,
     pause_prepare: Option<Arc<Pause>>,
     pause_cleanup: Option<Arc<Pause>>,
@@ -196,7 +192,6 @@ async fn a_required_secret_gates_the_launch_until_it_is_stored() {
     let port = home.port("claude", json!({"credentialSource": "api_key"}), &hooks);
     let error = port.resolve_runtime().await.err().unwrap();
     assert!(is_configuration(&error, "is missing its API key. Add it"));
-    // A rename keeps the port, so the name is read when the launch is refused.
     port.set_label("Work");
     let error = port.resolve_runtime().await.err().unwrap();
     assert!(is_configuration(&error, "Work is missing its API key."));
@@ -219,7 +214,6 @@ async fn a_required_secret_gates_the_launch_until_it_is_stored() {
     let error = port.resolve_runtime().await.err().unwrap();
     assert!(is_configuration(&error, "Work is missing its API key."));
 
-    // Cleanup then gets an empty result, and the resolve hook does not run.
     let resolves = hooks.resolves.load(Ordering::SeqCst);
     port.retire().unwrap().run().await.unwrap();
     assert_eq!(hooks.resolves.load(Ordering::SeqCst), resolves);
@@ -275,7 +269,6 @@ async fn unknown_secret_keys_and_invalid_settings_are_refused() {
         "has invalid settings: credentialSource"
     ));
 
-    // A directory no launch could use is one the form can still repair.
     let port = home.port(
         "claude",
         json!({"config": {"mode": "custom", "path": " "}}),
@@ -361,7 +354,6 @@ async fn a_sign_in_command_never_carries_a_secret() {
             |c, _| vec![format!("KEY=x{}", c.secrets["apiKey"]), "tool".into()],
             None,
         ),
-        // It would only change the user's terminal.
         (|_, _| vec!["TOOL_HOME=/work".into()], None),
     ];
     for (build, expected) in cases {
@@ -487,7 +479,6 @@ async fn an_id_taken_over_by_another_provider_starts_clean() {
     );
     assert!(!home.managed().exists());
 
-    // Removed before it was ever used, it does not hand the old state to its cleanup either.
     codex.set_secrets(&key(Some("codex-key"))).await.unwrap();
     home.storage = InstanceStorage::new(home.dir.path());
     let claude = home.port("claude", settings, &hooks);
@@ -533,7 +524,6 @@ async fn a_preparing_launch_finishes_before_removal_or_a_takeover() {
         });
         let settings = json!({"config": {"mode": "managed"}});
         let claude = home.port("claude", settings.clone(), &hooks);
-        // The caller goes away; the preparation still counts.
         let launch = {
             let claude = claude.clone();
             tokio::spawn(async move { claude.resolve_runtime().await.is_ok() })

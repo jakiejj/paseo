@@ -1,6 +1,3 @@
-//! Asks the parity recordings cannot show: where the worker leaves one hanging, and what the
-//! SDK drops before the worker sees it.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +9,6 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{AcpSide, Inner};
 use paseo_provider::acp::{Adapter, Conn, Launch};
 
-/// Records its arguments and its input, answers control requests unless `mute` exists, refuses a
-/// mode while `refuse` exists, prints `before` and `after` around the answer to a mode, prints `say` for a prompt, and then exits with the code in `quit`.
 const CLI: &str = r#"
 echo "$*" >> "$DIR/starts"
 while IFS= read -r line; do
@@ -45,7 +40,6 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// An open session whose Claude prints `say` for its first prompt.
     pub(super) async fn open(say: &[Value]) -> Self {
         Self::open_with(say, json!([])).await
     }
@@ -139,7 +133,6 @@ impl Session {
             .await;
     }
 
-    /// Claude's answer to the ask `id`, once it was sent one.
     pub(super) async fn answer(&self, id: &str) -> Value {
         for _ in 0..500 {
             if let Some(answer) = self.answers(id).pop() {
@@ -150,7 +143,6 @@ impl Session {
         panic!("Claude got no answer to {id}");
     }
 
-    /// What Claude read, in order.
     pub(super) fn input(&self) -> Vec<Value> {
         std::fs::read_to_string(self.file("in"))
             .unwrap_or_default()
@@ -176,8 +168,6 @@ pub(super) fn bash(id: &str) -> Value {
     ask(id, "Bash", json!({"command": "ls"}))
 }
 
-/// Deliberately not the worker's behavior: there `setMode` throws after the ask was forgotten,
-/// and Claude waits for an answer that never comes.
 #[tokio::test]
 async fn a_plan_whose_mode_change_fails_is_asked_again() {
     let mut s = Session::open(&[ask("c1", "ExitPlanMode", json!({"plan": "1. Go"}))]).await;
@@ -199,13 +189,10 @@ async fn a_plan_whose_mode_change_fails_is_asked_again() {
     s.inner.close().await;
 }
 
-/// Claude answers the mode change and reports the mode in a status, in either order or not at
-/// all. The runtime learns the mode once, and only when it changed.
 #[tokio::test]
 async fn the_mode_of_an_approved_plan_is_reported_once() {
     let status = |mode: &str| json!({"type": "system", "subtype": "status", "status": null, "permissionMode": mode});
     for report in [Some("before"), Some("after"), None] {
-        // The status may be read before the answer is handled, or after.
         for _ in 0..10 {
             let mut s = Session::open(&[ask("c1", "ExitPlanMode", json!({"plan": "1. Go"}))]).await;
             s.mode("plan").await;
@@ -216,7 +203,6 @@ async fn the_mode_of_an_approved_plan_is_reported_once() {
             }
             s.choose(&plan, "implement").await;
             s.answer("c1").await;
-            // A request behind it all: every frame before its reply was sent before it.
             s.request(
                 "stop",
                 "_session/async_task/stop",
@@ -239,7 +225,6 @@ async fn the_mode_of_an_approved_plan_is_reported_once() {
     }
 }
 
-/// Asking without end would repeat every second under anything that answers by itself.
 #[tokio::test]
 async fn a_plan_whose_mode_fails_twice_or_unattended_is_denied() {
     for unattended in [false, true] {
@@ -269,7 +254,6 @@ async fn a_plan_whose_mode_fails_twice_or_unattended_is_denied() {
     }
 }
 
-/// The SDK's `handleControlRequest` skips a request it is still answering.
 #[tokio::test]
 async fn a_repeated_ask_is_shown_once() {
     let mut s = Session::open(&[bash("c1"), bash("c1"), bash("c2")]).await;
@@ -285,7 +269,6 @@ async fn a_repeated_ask_is_shown_once() {
     s.inner.close().await;
 }
 
-/// The SDK's `handleControlRequest` skips what arrives after its query closed.
 #[tokio::test]
 async fn a_retired_process_gets_no_answer_even_under_bypass() {
     let mut s = Session::open(&[bash("live")]).await;
@@ -304,7 +287,6 @@ async fn a_retired_process_gets_no_answer_even_under_bypass() {
     s.inner.close().await;
 }
 
-/// The runtime answers an ask after its Claude is gone, and another one runs.
 #[tokio::test]
 async fn an_ask_ends_with_its_process() {
     let mut s = Session::open(&[ask("c1", "ExitPlanMode", json!({"plan": "1. Go"}))]).await;
@@ -322,7 +304,6 @@ async fn an_ask_ends_with_its_process() {
     s.mode("default").await;
     let live = s.inner.st().generation;
     s.choose(&plan, "implement_resume").await;
-    // A request behind the reply shows that it was read.
     let stop = json!({"asyncTaskId": "none"});
     s.call("stop", "_session/async_task/stop", stop).await;
     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -1,19 +1,3 @@
-//! Embedded Eternal Terminal server (feature `et`, unix): the server half of
-//! the `et://` transport, so a host needs no `etserver`/`etterminal`.
-//!
-//! It speaks ET protocol 6 (EternalTerminal 7.1.1) with the challenge
-//! handshake, and only what the `et-tunnel` client uses: one port forward per
-//! session, to one of this daemon's own listen ports on loopback. No shell,
-//! no reverse tunnels, no jump host.
-//!
-//! A session starts as a pending credential from [`EtServer::create_session`]
-//! (`et.session.create`, fetched by the dialing host over SSH). The first
-//! connection that proves the key turns it into a live session; later
-//! connections with the same id recover it (ET catchup replays what the
-//! dropped transport lost). Threads, not tasks: `et-net` is blocking I/O.
-//!
-//! Never log keys or stream bytes.
-
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -40,23 +24,18 @@ use et_net::handshake::{
 use prost::Message;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-/// The only socket id a session has: one forward per session.
 const SOCKET_ID: i32 = 1;
 const CHUNK: usize = 16 * 1024;
-/// The client pings every 5s; this much silence means the transport is gone.
 const PEER_SILENCE: Duration = Duration::from_secs(15);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_DISCONNECT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// An unused credential expires after this.
     pub pending_ttl: Duration,
     pub max_pending: usize,
     pub max_sessions: usize,
-    /// Connections in the handshake at once; more are dropped.
     pub max_handshakes: usize,
-    /// Cap on the client's `disconnect_timeout_seconds`.
     pub max_disconnect: Duration,
 }
 
@@ -72,11 +51,9 @@ impl Default for Limits {
     }
 }
 
-/// A fresh credential: what the dialing host passes to `et-tunnel`.
 #[derive(Clone, Debug)]
 pub struct Credential {
     pub id: String,
-    /// 32 alphanumeric characters; their ASCII bytes are the key.
     pub passkey: String,
 }
 
@@ -94,7 +71,6 @@ pub struct EtServer {
 
 struct Inner {
     port: u16,
-    /// Ports a session may forward to, on loopback.
     destinations: Vec<u16>,
     limits: Limits,
     state: Mutex<State>,
@@ -107,8 +83,6 @@ struct Inner {
 struct State {
     pending: HashMap<String, Pending>,
     sessions: HashMap<String, Live>,
-    /// Accounts [`EtServer::end_account`] ended, until they ask for a new
-    /// session: a credential claimed before the end cannot start one after.
     ended: std::collections::HashSet<String>,
 }
 
@@ -122,7 +96,6 @@ struct Live {
     key: [u8; KEY_LEN],
     tx: mpsc::Sender<Msg>,
     wake: UnixDatagram,
-    /// The account that asked for the session ([`EtServer::create_session_for`]).
     account: Option<String>,
 }
 
@@ -135,16 +108,12 @@ impl Live {
 }
 
 enum Msg {
-    /// A connection that proved the key and was told ReturningClient.
     Resume(TcpStream),
     Shutdown,
-    /// Drop everything without a word to the client.
     Abort,
 }
 
 impl EtServer {
-    /// Bind `addr` and serve. `destinations` are the ports sessions may reach
-    /// on loopback: this daemon's own listeners.
     pub fn bind(addr: &str, destinations: Vec<u16>, limits: Limits) -> io::Result<Self> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -168,13 +137,10 @@ impl EtServer {
         self.inner.port
     }
 
-    /// A credential for one new session, valid for [`Limits::pending_ttl`] until used.
     pub fn create_session(&self) -> Result<Credential, CreateError> {
         self.create_session_for(None)
     }
 
-    /// [`EtServer::create_session`] on behalf of `account`, whose sessions
-    /// [`EtServer::end_account`] ends.
     pub fn create_session_for(&self, account: Option<String>) -> Result<Credential, CreateError> {
         if self.inner.stopping.load(Ordering::Acquire) {
             return Err(CreateError::Stopped);
@@ -208,9 +174,6 @@ impl EtServer {
         }
     }
 
-    /// `account` may no longer open sessions: forget its unused credentials
-    /// and end its live sessions as [`EtServer::shutdown`] does. Returns how
-    /// many were live.
     pub fn end_account(&self, account: &str) -> usize {
         let mut state = self.inner.lock();
         state.ended.insert(account.to_string());
@@ -227,19 +190,14 @@ impl EtServer {
         ended
     }
 
-    /// Live sessions (connected or waiting for the client to come back).
     pub fn session_count(&self) -> usize {
         self.inner.lock().sessions.len()
     }
 
-    /// Sessions recovered onto a new transport since start.
     pub fn recoveries(&self) -> usize {
         self.inner.recoveries.load(Ordering::Relaxed)
     }
 
-    /// Stop accepting, tell every live session's client the stream ended
-    /// (`closed`, so it sees EOF now instead of after its recovery budget),
-    /// and wait up to `wait` for the sessions to finish. Idempotent.
     pub fn shutdown(&self, wait: Duration) {
         self.inner.stopping.store(true, Ordering::Release);
         {
@@ -256,9 +214,6 @@ impl EtServer {
     }
 }
 
-/// Dropped without [`EtServer::shutdown`]: as if the process died. Sessions
-/// close their transports without telling the client, which then fails to
-/// recover against whatever listens next.
 impl Drop for EtServer {
     fn drop(&mut self) {
         self.inner.stopping.store(true, Ordering::Release);
@@ -326,7 +281,6 @@ fn reject(stream: &mut TcpStream, status: ConnectStatus) {
     let _ = write_response(stream, &response_status(status));
 }
 
-/// The connect handshake, then hand the connection to a new or live session.
 fn handshake(inner: &Arc<Inner>, mut stream: TcpStream) {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     if stream.set_nonblocking(false).is_err() || stream.set_nodelay(true).is_err() {
@@ -340,8 +294,6 @@ fn handshake(inner: &Arc<Inner>, mut stream: TcpStream) {
         return;
     }
     let id = request.client_id.clone().unwrap_or_default();
-    // Only challenge clients that never ask to reset: et-tunnel. A legacy
-    // handshake carries no proof of the key.
     if !supports_challenge(&request) || request.reset_intent.unwrap_or(false) || inner.stopping() {
         reject(&mut stream, ConnectStatus::InvalidKey);
         return;
@@ -369,7 +321,6 @@ fn handshake(inner: &Arc<Inner>, mut stream: TcpStream) {
     };
     match found {
         Found::Pending(key) => {
-            // Single use: claim it, and check the session cap, under one lock.
             let claimed = {
                 let mut state = inner.lock();
                 if state.sessions.len() >= inner.limits.max_sessions {
@@ -417,7 +368,6 @@ fn handshake(inner: &Arc<Inner>, mut stream: TcpStream) {
     }
 }
 
-/// Send a challenge and verify the client's proof; the challenge on success.
 fn challenge(
     stream: &mut TcpStream,
     id: &str,
@@ -438,7 +388,6 @@ fn challenge(
         .then_some(challenge)
 }
 
-/// The final status with its decision proof (never a reset).
 fn decide(
     stream: &mut TcpStream,
     key: &[u8; KEY_LEN],
@@ -465,7 +414,6 @@ fn decide(
     write_response(stream, &response)
 }
 
-/// The ET setup after NewClient: InitialPayload, then the one port forward.
 fn start_session(
     inner: &Arc<Inner>,
     stream: TcpStream,
@@ -579,8 +527,6 @@ fn start_session(
     tracing::debug!(session = %id, "et: session ended");
 }
 
-/// Connect to the requested destination if it is one of this daemon's own
-/// listeners on loopback; the error text for the client otherwise.
 fn connect_destination(
     inner: &Inner,
     request: &PortForwardDestinationRequest,
@@ -632,7 +578,6 @@ impl Session {
         let mut dest_open = true;
         let mut buf = vec![0u8; CHUNK];
         loop {
-            // Messages first: a resume or a shutdown.
             loop {
                 match self.rx.try_recv() {
                     Ok(Msg::Resume(stream)) => {
@@ -674,7 +619,6 @@ impl Session {
                 }
                 continue;
             }
-            // Everything the client sent.
             loop {
                 match self.conn.try_read_packet() {
                     Ok(Some(p)) => {
@@ -728,8 +672,6 @@ impl Session {
                     Err(_) => 0,
                 };
                 if n == 0 {
-                    // The daemon closed the connection: end the client's stream.
-                    // It answers with TerminalClose, replayed after a recovery.
                     dest_open = false;
                     if self.send_data(Vec::new(), true).is_err() {
                         return;
@@ -780,8 +722,6 @@ impl Session {
         Step::Continue
     }
 
-    /// Bytes to the client, or `closed` when the destination is done. A soft
-    /// disconnect keeps them for replay; only a lost replay is fatal.
     fn send_data(&mut self, buffer: Vec<u8>, closed: bool) -> Result<(), ()> {
         let frame = PortForwardData {
             sourcetodestination: Some(false),
@@ -799,8 +739,6 @@ impl Session {
         }
     }
 
-    /// Recover onto a reconnected transport (server order: our catchup first),
-    /// then a KeepAlive, which the client waits for before trusting the link.
     fn resume(&mut self, stream: TcpStream) -> bool {
         if stream.set_nodelay(true).is_err() {
             return false;
@@ -822,7 +760,6 @@ impl Session {
         ok
     }
 
-    /// Daemon shutdown: end the client's stream now and drop the destination.
     fn close_peer(&mut self) {
         if self.conn.connected() {
             let frame = PortForwardData {

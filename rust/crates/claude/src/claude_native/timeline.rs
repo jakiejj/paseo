@@ -1,7 +1,3 @@
-//! The main conversation's session updates (`ClaudeAgentSession` and `ClaudeWorkerEvents` in
-//! `providers/claude/agent.ts` and `rs-worker-events.ts`): text, thinking, tool calls with
-//! their details and plans, as the worker sent them over ACP. Usage is in `metrics.rs`. Pure.
-
 mod assembler;
 mod images;
 mod noise;
@@ -25,10 +21,8 @@ use tools::{Cache, handle_tool_input_delta, handle_tool_result, handle_tool_use_
 
 type Owned<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> bool;
 
-/// A timeline item the worker forwards (`AgentTimelineItem` for the types it sends).
 #[derive(Debug, Clone)]
 enum Item {
-    /// The todo list (`todo`), shown as the plan.
     Todo(Value),
     UserMessage(String),
     Assistant(String),
@@ -36,41 +30,27 @@ enum Item {
     Tool(Box<ToolCall>),
 }
 
-/// The session updates for the main conversation's messages.
 #[derive(Default)]
 pub(super) struct Timeline {
     cache: Cache,
     assembler: Assembler,
-    /// Claude's todo list, from its task tools and `TodoWrite` snapshots (`ClaudeTaskState`).
     tasks: TaskState,
-    /// Subagent handbacks whose acknowledgement has not come yet (`subagentHandbackIds`).
     handbacks: Vec<String>,
-    /// The Paseo home images are written under (see `images::paseo_home`).
     paseo_home: Option<std::path::PathBuf>,
-    /// Calls the turn cancelled: a late denial for one of them is dropped (`canceledCalls`).
     canceled_calls: HashSet<String>,
-    /// Calls shown as running (`openCalls`): the next update for them is `tool_call_update`.
     open_calls: HashSet<String>,
-    /// User messages already shown, by uuid (`emittedUserMessageIds`).
     emitted_user_ids: HashSet<String>,
 }
 
 impl Timeline {
-    /// Sets the Paseo home from the environment the CLI is launched with.
     pub(super) fn set_home_from_env(&mut self, env: &BTreeMap<String, String>) {
         self.paseo_home = images::paseo_home(env);
     }
 
-    /// The tool calls and user text of one CLI message of the main conversation
-    /// (`translateMessageToEvents`). Its assistant text is in [`Timeline::text`]. `owned` tells
-    /// whether a finished task, by its id and call, is or belongs to a child.
     pub(super) fn updates(&mut self, msg: &Value, owned: Owned) -> Vec<Value> {
-        // The replay of a prompt Paseo sent is already on the timeline. A Claude Code plugin's
-        // prompt is not, and its replay is the only copy (`routeSdkMessageFromPump`).
         if msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin" {
             return vec![];
         }
-        // The task state sees every message, ahead of the message's own items (`appendTaskStateEvent`).
         let mut items: Vec<Item> = self
             .tasks
             .observe(msg)
@@ -87,20 +67,16 @@ impl Timeline {
         self.frames(items)
     }
 
-    /// The assistant text and thinking one message adds to the turn `run`
-    /// (`timelineAssembler.consume`).
     pub(super) fn text(&mut self, msg: &Value, run: Option<&str>) -> Vec<Value> {
         let items = self.assembler.consume(msg, run, message_id(msg).as_deref());
         self.frames(items.into_iter().map(assembled_item).collect())
     }
 
-    /// The text still open when the turn `run` ends (`timelineAssembler.finishRun`).
     pub(super) fn finish_run(&mut self, run: &str) -> Vec<Value> {
         let items = self.assembler.finish_run(run);
         self.frames(items.into_iter().map(assembled_item).collect())
     }
 
-    /// Port of `flushPendingToolCalls`: a stopped turn's started calls end canceled.
     pub(super) fn flush_turn(&mut self) -> Vec<Value> {
         let canceled = tools::flush_pending(&mut self.cache, &[]);
         self.frames(
@@ -111,14 +87,12 @@ impl Timeline {
         )
     }
 
-    /// A settled row another module made: its call is no longer open.
     pub(super) fn settle(&mut self, row: &Value) {
         if let Some(id) = row["toolCallId"].as_str() {
             self.open_calls.remove(id);
         }
     }
 
-    /// The card of a call that launched a subagent, named by the child.
     pub(super) fn child_card(&mut self, card: super::children::Card) -> Value {
         let open = self.open_calls.contains(&card.id);
         if card.running() {
@@ -129,12 +103,10 @@ impl Timeline {
         card.update(open)
     }
 
-    /// Called when a turn starts (`turn_started`): late denials of the last turn no longer apply.
     pub(super) fn begin_turn(&mut self) {
         self.canceled_calls.clear();
     }
 
-    /// Called when a turn ends (`finishTurn`): nothing is still running.
     pub(super) fn end_turn(&mut self) {
         self.open_calls.clear();
     }
@@ -143,7 +115,6 @@ impl Timeline {
         items.into_iter().filter_map(|i| self.frame(i)).collect()
     }
 
-    /// `ClaudeWorkerEvents.timeline`: one item as the session update the worker sends.
     fn frame(&mut self, item: Item) -> Option<Value> {
         match item {
             Item::Todo(todo) => {
@@ -178,8 +149,6 @@ impl Timeline {
     }
 
     fn tool_frame(&mut self, call: ToolCall) -> Option<Value> {
-        // After a cancelled approval, the SDK can still deliver its denial. The turn is closed,
-        // and a second row for the same call would be wrong.
         if self.canceled_calls.remove(&call.call_id) && call.status == mapper::Status::Failed {
             return None;
         }
@@ -253,7 +222,6 @@ impl Timeline {
         }
     }
 
-    /// Port of `updatePartialEventToolState` for the events that map a tool's start and end.
     fn update_partial_state(&mut self, event: &Value) {
         let index = event["index"].as_u64();
         match event["type"].as_str().unwrap_or_default() {
@@ -283,7 +251,6 @@ impl Timeline {
         }
     }
 
-    /// Port of `handleToolInputDelta`: the partial JSON so far, as the tool's running call.
     fn tool_input_delta(&mut self, index: Option<u64>, partial: Option<String>) -> Vec<Item> {
         let (Some(index), Some(partial)) = (index, partial) else {
             return vec![];
@@ -316,10 +283,6 @@ impl Timeline {
             .unwrap_or_default()
     }
 
-    /// Port of `mapBlocksToTimeline` for the blocks the stream and assistant messages carry:
-    /// text and thinking are shown by the assembler, so only tool calls and results remain.
-    /// A tool result: the settled call, then each image it carried as a markdown image
-    /// (`handleToolResult`). Live messages and the history replay both use it.
     fn tool_result(&mut self, block: &Value, result: &Value) -> Vec<Item> {
         let (call, images) = handle_tool_result(&mut self.cache, block, result, &[]);
         let mut items: Vec<Item> = call.into_iter().map(|c| Item::Tool(Box::new(c))).collect();
@@ -337,9 +300,6 @@ impl Timeline {
         items
     }
 
-    /// Port of `mapSubagentHandbackBlock`: a subagent's handback call is its final message, so
-    /// its report is shown as the reply, and the call and its acknowledgement are hidden.
-    /// Returns whether the block was one.
     fn handback(&mut self, block: &Value, items: &mut Vec<Item>) -> bool {
         if let Some(id) = block["tool_use_id"].as_str()
             && let Some(at) = self.handbacks.iter().position(|h| h == id)
@@ -389,11 +349,8 @@ impl Timeline {
         self.block_items(&blocks)
     }
 
-    /// Port of `appendUserMessageEvents`: a user message's text, and its tool results.
-    /// Port of `appendTaskNotificationEvents`. A child's own notifications are in its panel.
     fn task_ended(&self, msg: &Value, owned: Owned) -> Vec<Item> {
         let (task, tool) = (msg["task_id"].as_str(), msg["tool_use_id"].as_str());
-        // For a Claude Code that announces no tasks, the call says that a child ended.
         let launched_child = tool
             .and_then(|id| self.cache.get(id))
             .is_some_and(|call| matches!(call.name.as_str(), "Task" | "Agent" | "Workflow"));
@@ -419,7 +376,6 @@ impl Timeline {
         }
         let content = &msg["message"]["content"];
         if let Some(e) = notification::from_user_content(content, message_id.as_deref(), None) {
-            // Port of `appendUserTaskNotificationEvent`.
             let task = e.task_ids.first().map(String::as_str);
             return if task.is_some() && owned(task, e.tool_use_id.as_deref()) {
                 vec![]
@@ -437,7 +393,6 @@ impl Timeline {
         let Some(blocks) = content.as_array() else {
             return vec![];
         };
-        // Text blocks are one user message, trimmed and joined, shown before the results.
         let mut text_parts: Vec<String> = vec![];
         let mut items = vec![];
         let structured = structured_result_index(blocks, &msg["tool_use_result"]);
@@ -473,7 +428,6 @@ impl Timeline {
     }
 }
 
-/// The message id of `readEventIdentifiers` (agent.ts), for messages the assembler streams.
 fn message_id(msg: &Value) -> Option<String> {
     let (event, inner) = (&msg["event"], &msg["message"]);
     let uuid = match msg["type"].as_str() {
@@ -493,7 +447,6 @@ fn message_id(msg: &Value) -> Option<String> {
     .find_map(|v| Some(js_trim(v.as_str()?).to_string()).filter(|s| !s.is_empty()))
 }
 
-/// Port of `readClaudeSubagentHandback`: the call id of a `SubagentHandback` tool use.
 fn handback_call(block: &Value) -> Option<String> {
     if block["type"] != "tool_use" || block["name"] != "SubagentHandback" {
         return None;
@@ -504,7 +457,6 @@ fn handback_call(block: &Value) -> Option<String> {
         .map(String::from)
 }
 
-/// `isSyntheticUserEntry`: a row Claude Code wrote for itself, not a prompt.
 fn is_synthetic_user_entry(msg: &Value) -> bool {
     msg["isSynthetic"] == true
         || msg["isMeta"] == true
@@ -512,8 +464,6 @@ fn is_synthetic_user_entry(msg: &Value) -> bool {
         || truthy(&msg["toolUseResult"])
 }
 
-/// The index of the one tool_result block a structured result belongs to
-/// (`findClaudeToolUseResultBlock`).
 fn structured_result_index(blocks: &[Value], result: &Value) -> Option<usize> {
     if result.is_null() {
         return None;
@@ -527,7 +477,6 @@ fn structured_result_index(blocks: &[Value], result: &Value) -> Option<usize> {
     (results.len() == 1).then(|| results[0])
 }
 
-/// The block types that carry a tool's result.
 fn is_tool_result_kind(kind: &str) -> bool {
     matches!(
         kind,
@@ -560,7 +509,6 @@ fn assembled_item(item: AssembledItem) -> Item {
     }
 }
 
-/// `toolFields`: the kind and the raw input and output the worker sends for a detail.
 fn detail_fields(detail: &Detail) -> Vec<(String, Value)> {
     let mut out = vec![];
     let mut put = |key: &str, value: Option<Value>| {
@@ -677,9 +625,6 @@ fn detail_fields(detail: &Detail) -> Vec<(String, Value)> {
     out
 }
 
-/// The kind and raw input the worker sends for a call of `name` with `input`, for the rows
-/// that settle a call Paseo denied before it ran. The call is mapped as a running one, so its
-/// detail is the one the worker would send for it.
 pub(super) fn tool_fields(name: &str, input: &Value, _cwd: &str) -> (&'static str, Value) {
     let Some(call) = mapper::map_running(&mapper::Params {
         call_id: Some("denied"),

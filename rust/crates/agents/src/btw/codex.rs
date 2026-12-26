@@ -1,12 +1,3 @@
-//! Codex's `/btw`: its side conversation (`/side`), as the Codex app runs it.
-//!
-//! The agent's thread is forked ephemeral without its turns listed (`thread/fork`), with Codex's
-//! side-chat developer instructions; the side-chat policy and the history boundary are injected
-//! as items (`thread/inject_items`), then each message is a turn on the fork. The fork carries
-//! the parent's history, so the parent's cached prefix is reused. Tools follow the session's
-//! permissions; the instructions keep them non-mutating, and approval requests are declined.
-//! The side chat runs its own `codex app-server`, so the agent's process is never touched.
-
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, anyhow, bail};
@@ -21,12 +12,9 @@ use paseo_codex::codex::{items, launch_app_server as launch};
 use paseo_plugin::ProviderLaunch;
 use paseo_provider::acp::{Conn, Handler, RpcError};
 
-/// Codex's `SIDE_DEVELOPER_INSTRUCTIONS` with its temporary side-chat line.
 const DEVELOPER: &str = include_str!("side_dev.txt");
-/// Codex's `SIDE_BOUNDARY_PROMPT`.
 const BOUNDARY: &str = include_str!("side_bound.txt");
 
-/// The items injected into the fork before its first turn.
 pub fn fork_items() -> Value {
     json!([
         {"type": "message", "role": "developer", "content": [{"type": "input_text",
@@ -36,9 +24,7 @@ pub fn fork_items() -> Value {
     ])
 }
 
-/// `thread/fork` params for the agent's thread.
 pub fn fork_params(o: &SideOpen) -> Value {
-    // codex-acp mode ids: `read-only`, `agent`, `agent-full-access`.
     let mode = match o.mode.as_deref().unwrap_or_default() {
         m if m.ends_with("full-access") => "full-access",
         m => m,
@@ -52,7 +38,6 @@ pub fn fork_params(o: &SideOpen) -> Value {
         "cwd": o.cwd,
         "approvalPolicy": approval,
         "sandbox": sandbox,
-        // Approvals are declined here, also when a reviewer subagent answers the agent's own.
         "approvalsReviewer": "user",
         "config": {"mcp_servers": items::mcp_config(&Value::from(o.mcp_servers.clone()))},
     });
@@ -65,8 +50,6 @@ pub fn fork_params(o: &SideOpen) -> Value {
     p
 }
 
-/// The model and effort of a model id: codex-acp's `gpt-5[high]` or `gpt-5/high`, or the
-/// native adapter's bare model.
 fn model_effort(id: &str) -> (&str, Option<&str>) {
     if let Some((m, e)) = id.strip_suffix(']').and_then(|s| s.split_once('[')) {
         return (m, Some(e));
@@ -96,7 +79,6 @@ impl SideConversations for Codex {
 #[derive(Default)]
 struct St {
     inner: Mutex<Inner>,
-    /// The app-server exited, or the side chat was closed.
     exited: CancellationToken,
 }
 
