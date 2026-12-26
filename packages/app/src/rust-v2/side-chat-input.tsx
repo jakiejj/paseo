@@ -15,7 +15,7 @@ import { callRust } from "./source";
 import { sideChatSchema } from "./wire";
 
 const NO_ATTACHMENTS: MessagePayload["attachments"] = [];
-const NO_ATTACHMENT_MENU_ITEMS: AttachmentMenuItem[] = [];
+const noAttachmentMenuItems = (): AttachmentMenuItem[] => [];
 
 interface SideChatInputProps {
   source: TopicSource;
@@ -91,7 +91,7 @@ export function SideChatInput({ source, serverId, sideId, busy, onError }: SideC
           onChangeText={setDraft}
           onSubmit={handleSend}
           attachments={NO_ATTACHMENTS}
-          attachmentMenuItems={NO_ATTACHMENT_MENU_ITEMS}
+          getAttachmentMenuItems={noAttachmentMenuItems}
           cwd=""
           defaultSendBehavior={DEFAULT_CLIENT_SETTINGS.sendBehavior}
           sendShortcut="enter"

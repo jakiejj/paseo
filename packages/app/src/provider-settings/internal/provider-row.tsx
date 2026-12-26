@@ -15,7 +15,8 @@ export interface ProviderRowProps {
   label: string;
   icon: ReactNode;
   summary: RowSummary;
-  enabled: boolean;
+  /** Null when the provider cannot be turned on or off. */
+  enabled: boolean | null;
   /** The Enabled switch cannot be used: it is being saved, or the provider removed. */
   busy: boolean;
   /** A Check again asked for from this row is running. */

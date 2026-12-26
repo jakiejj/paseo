@@ -58,6 +58,7 @@ vi.mock("@/plugins/buttons/view", () => ({
   PluginComposerPills: () => null,
   PluginHeaderButtons: () => null,
   usePluginWorkspaceMenu: () => null,
+  useWidePluginHeaderButtonsMaxWidth: () => undefined,
 }));
 // A subagent row's sheet page needs the workspace's sheet-pane host; the summary row does not.
 vi.mock("@/screens/workspace/sheet-pane/page", () => ({ useSheetPanePage: () => () => null }));

@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
-import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
 import { StyleSheet } from "react-native-unistyles";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { RetainedPanel } from "@/components/retained-panel";
@@ -34,7 +33,6 @@ export function ExplorerSidebarDock({
   headerAction,
 }: ExplorerSidebarDockProps) {
   const workspace = useWorkspaceRef();
-  const { activeDragTabId, tabDropPreview, externalDndContext } = useWorkspaceTabDrag();
   const isCompact = useIsCompactFormFactor();
   const trailing = useTrailingRegionLayout();
   const headerActionWidth = headerAction
@@ -57,14 +55,9 @@ export function ExplorerSidebarDock({
                   launchPurpose="supporting"
                   isFocused={isWorkspaceFocused}
                   focusModeEnabled={false}
-                  externalDndContext={externalDndContext}
                   paneId={pane.id}
                   tabs={tabs}
                   activeTabId={activeTabId}
-                  activeDragTabId={activeDragTabId}
-                  tabDropPreviewIndex={
-                    tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
-                  }
                   availableWidth={explorerTabRailWidth}
                 />
               </View>
