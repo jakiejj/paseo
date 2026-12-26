@@ -789,21 +789,53 @@ pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Timel
         .map_err(internal)?;
     let items = rows
         .into_iter()
-        .map(|(id, agent_id, idx, kind, data, done, created_at, rev)| {
-            Ok(TimelineItem {
-                id,
-                agent_id,
-                index: idx as u64,
-                kind: serde_json::from_value::<TimelineKind>(Value::String(kind))
-                    .map_err(internal)?,
-                data: serde_json::from_str(&data).map_err(internal)?,
-                done,
-                created_at,
-                rev: Some(rev as u64),
-            })
-        })
+        .map(decode_item)
         .collect::<ApiResult<Vec<_>>>()?;
     Ok(TimelinePage { items, has_more })
+}
+
+fn decode_item(
+    (id, agent_id, idx, kind, data, done, created_at, rev): RawRow,
+) -> ApiResult<TimelineItem> {
+    Ok(TimelineItem {
+        id,
+        agent_id,
+        index: idx as u64,
+        kind: serde_json::from_value::<TimelineKind>(Value::String(kind)).map_err(internal)?,
+        data: serde_json::from_str(&data).map_err(internal)?,
+        done,
+        created_at,
+        rev: Some(rev as u64),
+    })
+}
+
+/// The visible items `filter` keeps, oldest first. `filter` is SQL, so the rest of a long history
+/// is never decoded.
+async fn items_where(
+    ctx: &Ctx,
+    agent_id: &str,
+    filter: &'static str,
+) -> ApiResult<Vec<TimelineItem>> {
+    let agent_id = agent_id.to_string();
+    ctx.db
+        .call(move |c| {
+            let mut s = c.prepare_cached(&format!(
+                "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND {filter}"
+            ))?;
+            let rows = s.query_map(params![agent_id], row_item)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(decode_item)
+        .collect()
+}
+
+/// The first prompt the user sent, if any.
+pub async fn first_user_message(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<TimelineItem>> {
+    let found = items_where(ctx, agent_id, "kind='user_message' ORDER BY idx LIMIT 1").await?;
+    Ok(found.into_iter().next())
 }
 
 /// One item of an agent's timeline by id, with its `rev`.
@@ -820,19 +852,7 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
         })
         .await
         .map_err(internal)?;
-    row.map(|(id, agent_id, idx, kind, data, done, created_at, rev)| {
-        Ok(TimelineItem {
-            id,
-            agent_id,
-            index: idx as u64,
-            kind: serde_json::from_value::<TimelineKind>(Value::String(kind)).map_err(internal)?,
-            data: serde_json::from_str(&data).map_err(internal)?,
-            done,
-            created_at,
-            rev: Some(rev as u64),
-        })
-    })
-    .transpose()
+    row.map(decode_item).transpose()
 }
 
 /// What a rewind retired: the item ids that left the conversation, oldest first,
@@ -1065,10 +1085,9 @@ pub async fn positions(ctx: &Ctx, agent_id: &str) -> ApiResult<(u64, u64)> {
 /// Items still marked streaming (after a crash), closed as they are. The
 /// caller writes them.
 pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<TimelineItem>> {
-    Ok(items(ctx, agent_id, Page::After(None, None))
+    Ok(items_where(ctx, agent_id, "done=0 ORDER BY idx")
         .await?
         .into_iter()
-        .filter(|i| !i.done)
         .map(|mut item| {
             // The request belonged to the old provider connection. Keep its
             // history, but record that it can no longer receive an answer.

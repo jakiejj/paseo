@@ -190,8 +190,53 @@ impl WorkerClient {
         }
     }
 
+    /// [`WorkerClient::call`], but a worker that does not answer in time hangs: stop it, so the
+    /// next request starts a new one.
+    pub async fn call_within(
+        &self,
+        op: Op,
+        limit: std::time::Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        match tokio::time::timeout(limit, self.call(op)).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                tracing::warn!("speech worker gave no answer in {limit:?}; stopping it");
+                self.shutdown();
+                anyhow::bail!("speech worker gave no answer in {} s", limit.as_secs())
+            }
+        }
+    }
+
     /// Stop the worker; the next request starts a new one.
     pub fn shutdown(&self) {
         lock(&self.running).take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The worker reads the first request and never answers; a restarted one answers at once.
+    #[tokio::test]
+    async fn a_worker_that_hangs_is_replaced() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = r#"if [ -e "$0/hung" ]; then read -r l; echo '{"id":2,"result":"ok"}'; else : > "$0/hung"; fi; exec sleep 600"#;
+        let client = WorkerClient::new(WorkerCommand {
+            program: "/bin/sh".into(),
+            installed: None,
+            args: vec!["-c".into(), script.into(), dir.path().into()],
+        });
+        let close = || Op::VadClose {
+            session: "s".into(),
+        };
+        let e = client
+            .call_within(close(), Duration::from_millis(500))
+            .await;
+        assert!(e.is_err_and(|e| e.to_string().contains("no answer")));
+        let v = client.call_within(close(), Duration::from_secs(20)).await?;
+        assert_eq!(v, "ok");
+        Ok(())
     }
 }

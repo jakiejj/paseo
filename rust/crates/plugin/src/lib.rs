@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub mod modes;
+pub mod openai_endpoint;
 pub mod provider;
 mod serve;
 pub mod side;
@@ -28,8 +29,9 @@ pub use provider::{
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};
 pub use speech::{
-    ModelState, RateLimited, SpeechAudio, SpeechEngine, SpeechModel, SpeechModels, SpeechPart,
-    SpeechSite, SpeechToText, TextToSpeech, Transcript, TurnDetection, TurnDetector, TurnEvent,
+    ModelState, RateLimited, SpeechAudio, SpeechEngine, SpeechFile, SpeechModel, SpeechModels,
+    SpeechPart, SpeechSite, SpeechToText, TextToSpeech, Transcript, TurnDetection, TurnDetector,
+    TurnEvent,
 };
 pub use tasks::{AdapterLink, BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch};
 pub use transcripts::{

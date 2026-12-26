@@ -16,6 +16,7 @@ use paseo_core::secrets::SecretStore;
 use paseo_core::{ApiError, ApiResult, internal};
 use paseo_plugin::{
     SpeechEngine, SpeechModels, SpeechPart, SpeechSite, SpeechToText, TextToSpeech, TurnDetector,
+    openai_endpoint,
 };
 use serde_json::{Map, Value, json};
 
@@ -136,7 +137,6 @@ pub enum DictationRoute {
     /// Another engine's speech-to-text (`None`: it cannot run with these settings).
     Engine {
         provider: String,
-        site: SpeechSite,
         stt: Option<Arc<dyn SpeechToText>>,
         language: Option<String>,
     },
@@ -460,6 +460,39 @@ impl Settings {
         (provider, site)
     }
 
+    /// Where an `openai` site sends requests and with which key (`resolveOpenAiEndpoint`). The
+    /// host's own OpenAI key never goes to a custom URL saved in the settings.
+    fn openai_endpoint(
+        &self,
+        kind: Kind,
+        stored_key: Option<String>,
+        stored_url: Option<&str>,
+    ) -> OpenAiSite {
+        let k = kind.openai_env();
+        let stored_url = stored_url.map(str::trim).filter(|url| !url.is_empty());
+        let env = |names: [&str; 2]| {
+            self.first_env(&names)
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+        };
+        let env_url = match stored_url {
+            Some(_) => None,
+            None => env([&format!("OPENAI_{k}_BASE_URL"), "OPENAI_BASE_URL"]),
+        };
+        let env_key = if stored_key.is_none() && openai_endpoint::is_official(stored_url) {
+            env([&format!("OPENAI_{k}_API_KEY"), "OPENAI_API_KEY"])
+        } else {
+            None
+        };
+        let (base_url_env, env_url) = env_url.unzip();
+        let (api_key_env, env_key) = env_key.unzip();
+        OpenAiSite {
+            base_url: stored_url.map(str::to_string).or(env_url),
+            base_url_env,
+            api_key: stored_key.or(env_key),
+            api_key_env,
+        }
+    }
+
     /// The Groq endpoint: the one dictation uses, or Groq's.
     fn groq_base_url(&self) -> String {
         self.dictation
@@ -475,15 +508,11 @@ impl Settings {
         let mut api_key = None;
         if provider == "openai" {
             let k = kind.openai_env();
-            api_key = self.stored_key(kind).or_else(|| {
-                self.first_env(&[&format!("OPENAI_{k}_API_KEY"), "OPENAI_API_KEY"])
-                    .map(|(_, v)| v.to_string())
-            });
-            if fields.get("baseUrl").and_then(Value::as_str).is_none()
-                && let Some((_, v)) =
-                    self.first_env(&[&format!("OPENAI_{k}_BASE_URL"), "OPENAI_BASE_URL"])
-            {
-                fields.insert("baseUrl".into(), v.into());
+            let stored_url = fields.get("baseUrl").and_then(Value::as_str);
+            let endpoint = self.openai_endpoint(kind, self.stored_key(kind), stored_url);
+            api_key = endpoint.api_key;
+            if let Some(url) = endpoint.base_url {
+                fields.insert("baseUrl".into(), url.into());
             }
             if let Some(v) = self.env(&format!("{k}_MODEL")) {
                 fields.insert("model".into(), v.into());
@@ -612,7 +641,6 @@ impl Settings {
             .and_then(|e| log_err(e.speech_to_text(&site), "dictation speech-to-text"));
         DictationRoute::Engine {
             provider,
-            site,
             stt,
             language,
         }
@@ -823,11 +851,16 @@ impl Settings {
             );
         }
         if s.tts.is_none() {
+            let (provider, site) = self.site(Kind::Tts);
+            let gone = self
+                .engine(&provider)
+                .and_then(|e| e.text_to_speech_gone(&site));
+            let why = gone.unwrap_or("text-to-speech service is not ready.");
             return State::new(
                 true,
                 false,
                 "tts_unavailable",
-                "Realtime voice is unavailable: text-to-speech service is not ready.",
+                &format!("Realtime voice is unavailable: {why}"),
             );
         }
         State::new(true, true, "ready", "Realtime voice is ready.")
@@ -868,10 +901,7 @@ impl Settings {
     /// `{features, envOverrides}` as `get_daemon_config` carries them (`readSpeechSettings`).
     pub fn read(&self) -> Value {
         let mut overrides = BTreeMap::new();
-        let mut record = |path: String, names: &[&str], fallback: bool| {
-            if fallback {
-                return;
-            }
+        let mut record = |path: String, names: &[&str]| {
             if let Some((name, _)) = self.first_env(names) {
                 overrides.insert(path, name.to_string());
             }
@@ -879,17 +909,14 @@ impl Settings {
         record(
             "features.dictation.enabled".into(),
             &["PASEO_DICTATION_ENABLED"],
-            false,
         );
         record(
             "features.voiceMode.enabled".into(),
             &["PASEO_VOICE_MODE_ENABLED"],
-            false,
         );
         record(
             "features.voiceMode.turnDetection.provider".into(),
             &["PASEO_VOICE_TURN_DETECTION_PROVIDER"],
-            false,
         );
         let vm = self.voice_mode();
         let mut voice_mode = Map::new();
@@ -905,10 +932,11 @@ impl Settings {
         let mut dictation = Map::new();
         dictation.insert("enabled".into(), self.dictation_enabled().into());
         let mut from_config = Vec::new();
+        let mut from_env = Vec::new();
         for kind in Kind::ALL {
             let provider = self.provider(kind);
             let path = kind.path();
-            record(format!("{path}.provider"), &[kind.env_provider()], false);
+            record(format!("{path}.provider"), &[kind.env_provider()]);
             let mut site = self.stored_site(kind, &provider);
             site.remove("apiKey");
             let model_env = match provider.as_str() {
@@ -917,32 +945,33 @@ impl Settings {
                 _ => None,
             };
             if let Some(env) = model_env {
-                record(format!("{path}.model"), &[&env], false);
+                record(format!("{path}.model"), &[&env]);
             }
             if kind.is_stt() {
-                record(format!("{path}.language"), kind.env_language(), false);
+                record(format!("{path}.language"), kind.env_language());
             }
             if provider == "openai" {
-                let k = kind.openai_env();
-                let has_key = self.stored_key(kind).is_some();
-                record(
-                    format!("{path}.apiKey"),
-                    &[&format!("OPENAI_{k}_API_KEY"), "OPENAI_API_KEY"],
-                    has_key,
-                );
-                record(
-                    format!("{path}.baseUrl"),
-                    &[&format!("OPENAI_{k}_BASE_URL"), "OPENAI_BASE_URL"],
-                    site.contains_key("baseUrl"),
-                );
+                let key = self.stored_key(kind);
+                let has_key = key.is_some();
+                let url = site.get("baseUrl").and_then(Value::as_str);
+                let endpoint = self.openai_endpoint(kind, key, url);
+                for (field, name) in [
+                    ("apiKey", endpoint.api_key_env),
+                    ("baseUrl", endpoint.base_url_env),
+                ] {
+                    if let Some(name) = name {
+                        from_env.push((format!("{path}.{field}"), name));
+                    }
+                }
+                let custom = !openai_endpoint::is_official(endpoint.base_url.as_deref());
+                site.insert("hasCustomBaseUrl".into(), custom.into());
                 if kind.is_stt() {
                     record(
                         format!("{path}.confidenceThreshold"),
                         &["STT_CONFIDENCE_THRESHOLD"],
-                        false,
                     );
                 } else {
-                    record(format!("{path}.voice"), &["TTS_VOICE"], false);
+                    record(format!("{path}.voice"), &["TTS_VOICE"]);
                 }
                 site.insert("hasApiKey".into(), has_key.into());
             } else if provider == "groq" {
@@ -951,13 +980,8 @@ impl Settings {
                 record(
                     format!("{path}.speakerId"),
                     &["PASEO_VOICE_LOCAL_TTS_SPEAKER_ID"],
-                    false,
                 );
-                record(
-                    format!("{path}.speed"),
-                    &["PASEO_VOICE_LOCAL_TTS_SPEED"],
-                    false,
-                );
+                record(format!("{path}.speed"), &["PASEO_VOICE_LOCAL_TTS_SPEED"]);
             }
             if kind == Kind::Dictation && provider == "groq" {
                 // config.toml `[dictation]` fields win over the stored site.
@@ -984,6 +1008,7 @@ impl Settings {
             };
             tree.insert(kind.key().into(), Value::Object(site));
         }
+        overrides.extend(from_env);
         for path in from_config {
             overrides.insert(path, DICTATION_SOURCE.into());
         }
@@ -1065,7 +1090,12 @@ impl Settings {
                 let p = value
                     .as_object()
                     .ok_or_else(|| ApiError::bad_request(format!("{field} must be an object")))?;
-                let (site, key) = merge_site(obj(tree.get(field.as_str())), p, kind)?;
+                let current = obj(tree.get(field.as_str()));
+                let (site, mut key) = merge_site(current.clone(), p, kind)?;
+                if key.is_none() && self.changes_server(kind, &current, &site) {
+                    // The saved key is for the server it was saved with.
+                    key = Some(None);
+                }
                 if site.get("provider").and_then(Value::as_str) == Some("groq")
                     && p.get("apiKey").is_some_and(|k| !k.is_null())
                 {
@@ -1108,6 +1138,23 @@ impl Settings {
         check_tree(feature, &mut tree)
             .map_err(|e| ApiError::bad_request(format!("Invalid speech settings: {e}")))?;
         Ok(tree)
+    }
+
+    /// Whether an `openai` site now reaches another server (`clearApiKeyOnHostChange`).
+    fn changes_server(
+        &self,
+        kind: Kind,
+        before: &Map<String, Value>,
+        after: &Map<String, Value>,
+    ) -> bool {
+        let provider = after.get("provider").and_then(Value::as_str);
+        let url = |site: &Map<String, Value>| {
+            let stored = site.get("baseUrl").and_then(Value::as_str);
+            self.openai_endpoint(kind, None, stored).base_url
+        };
+        provider == Some("openai")
+            && before.get("baseUrl") != after.get("baseUrl")
+            && !openai_endpoint::same_origin(url(before).as_deref(), url(after).as_deref())
     }
 
     /// A site's `model` must be one its engine runs, when the engine runs downloaded models.
@@ -1320,9 +1367,64 @@ fn merge_site(
     Ok((next, key))
 }
 
+/// An `openai` site's server and key, with the variable each came from.
+struct OpenAiSite {
+    base_url: Option<String>,
+    base_url_env: Option<String>,
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TS `resolveOpenAiEndpoint` and `clearApiKeyOnHostChange`.
+    #[tokio::test]
+    async fn openai_keys_stay_with_their_server() -> anyhow::Result<()> {
+        let s = settings(&[("OPENAI_API_KEY", "sk-host")], false).await?;
+        let patch = |stt: Value| json!({"dictation": {"stt": stt}});
+        let key = || s.site(Kind::Dictation).1.api_key;
+        let read = || s.read()["features"]["dictation"]["stt"].clone();
+        let from_env = || s.read()["envOverrides"]["features.dictation.stt.apiKey"].clone();
+        s.patch(&patch(json!({"provider": "openai"}))).await?;
+        assert_eq!(key().as_deref(), Some("sk-host"));
+        assert_eq!(from_env(), "OPENAI_API_KEY");
+        assert_eq!(read()["hasCustomBaseUrl"], false);
+
+        // A saved custom server never gets the host's OpenAI key.
+        s.patch(&patch(json!({"baseUrl": "http://a.test/v1"})))
+            .await?;
+        assert_eq!(key(), None);
+        assert_eq!(from_env(), Value::Null);
+        assert_eq!(read()["hasCustomBaseUrl"], true);
+
+        // Its own key survives another path, and is dropped with another server.
+        s.patch(&patch(json!({"apiKey": "sk-a"}))).await?;
+        s.patch(&patch(json!({"baseUrl": "http://a.test/v2"})))
+            .await?;
+        assert_eq!(key().as_deref(), Some("sk-a"));
+        s.patch(&patch(json!({"baseUrl": "http://b.test/v1"})))
+            .await?;
+        assert_eq!(key(), None);
+        assert_eq!(read()["hasApiKey"], false);
+        // Unless the same change brings a key.
+        s.patch(&patch(json!({"baseUrl": null, "apiKey": "sk-b"})))
+            .await?;
+        assert_eq!(key().as_deref(), Some("sk-b"));
+
+        // A server set in the environment is the host's own choice, so it gets the host's key.
+        let env = [
+            ("OPENAI_API_KEY", "k"),
+            ("OPENAI_BASE_URL", "http://c.test"),
+        ];
+        let s = settings(&env, false).await?;
+        s.patch(&patch(json!({"provider": "openai"}))).await?;
+        let (_, site) = s.site(Kind::Dictation);
+        assert_eq!(site.api_key.as_deref(), Some("k"));
+        assert_eq!(site.str("baseUrl"), Some("http://c.test"));
+        Ok(())
+    }
 
     async fn settings(env: &[(&str, &str)], url_set: bool) -> anyhow::Result<Settings> {
         let db = paseo_core::db::Db::open_in_memory()?;

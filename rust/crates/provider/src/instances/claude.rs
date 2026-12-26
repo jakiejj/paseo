@@ -149,12 +149,12 @@ pub fn resolve(ctx: &InstanceContext) -> InstanceResult<ResolvedInstance> {
 }
 
 pub fn sign_in_command(ctx: &InstanceContext) -> InstanceResult<Option<Vec<String>>> {
-    let Some((home, store)) = directories(ctx)? else {
-        return Ok(None);
-    };
     if settings::text(&ctx.settings, "credentialSource") != "cli_login" {
         return Ok(None);
     }
+    let Some((home, store)) = directories(ctx)? else {
+        return Ok(Some(["claude", "auth", "login"].map(String::from).to_vec()));
+    };
     // The terminal it is pasted into may export either variable, so the command sets both.
     Ok(Some(vec![
         format!("{HOME_VARIABLE}={}", home.path),

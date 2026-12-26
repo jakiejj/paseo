@@ -12,12 +12,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 
 pub mod catalog;
 pub mod client;
+pub mod clip;
 pub mod library;
 pub mod protocol;
 pub mod turn;
@@ -34,7 +36,15 @@ const SILERO_VAD: &[u8] = include_bytes!("../assets/silero_vad.onnx");
 pub struct LocalSpeech {
     pub library: Arc<ModelLibrary>,
     worker: Arc<WorkerClient>,
+    /// The worker transcribes one piece at a time, so a piece's time limit starts at its turn.
+    transcribing: tokio::sync::Mutex<()>,
     next_session: AtomicU64,
+}
+
+/// What one piece may take: loading the model, a preview the caller gave up on, and decoding.
+/// A worker that takes longer hangs (`WORKER_REQUEST_TIMEOUT` in the TS `worker-client.ts`).
+fn transcription_limit(samples: usize) -> Duration {
+    Duration::from_secs(90 + 2 * samples as u64 / u64::from(turn::SAMPLE_RATE))
 }
 
 impl LocalSpeech {
@@ -42,6 +52,7 @@ impl LocalSpeech {
         Arc::new(Self {
             library,
             worker: WorkerClient::new(worker),
+            transcribing: tokio::sync::Mutex::new(()),
             next_session: AtomicU64::new(1),
         })
     }
@@ -72,18 +83,30 @@ impl LocalSpeech {
         Ok(())
     }
 
-    /// Transcribe 16 kHz PCM16 with a speech-to-text model.
+    /// Transcribe 16 kHz PCM16 of any length with a speech-to-text model.
     pub async fn transcribe(&self, model: &str, pcm: &[i16]) -> anyhow::Result<TranscribeResult> {
         let (model, model_dir) = self.model_dir(model)?;
-        let v = self
-            .worker
-            .call(Op::Transcribe {
-                model,
-                model_dir,
-                pcm: worker::encode_pcm16(pcm),
-            })
-            .await?;
-        Ok(serde_json::from_value(v)?)
+        let mut texts = Vec::new();
+        let mut language = None;
+        for piece in clip::pieces(pcm) {
+            let op = Op::Transcribe {
+                model: model.clone(),
+                model_dir: model_dir.clone(),
+                pcm: worker::encode_pcm16(piece),
+            };
+            let _turn = self.transcribing.lock().await;
+            let limit = transcription_limit(piece.len());
+            let v = self.worker.call_within(op, limit).await?;
+            let heard: TranscribeResult = serde_json::from_value(v)?;
+            if !heard.text.trim().is_empty() {
+                texts.push(heard.text.trim().to_string());
+            }
+            language = language.or(heard.language);
+        }
+        Ok(TranscribeResult {
+            text: texts.join(" "),
+            language,
+        })
     }
 
     /// Synthesize text with a text-to-speech model: PCM16LE bytes and their rate.

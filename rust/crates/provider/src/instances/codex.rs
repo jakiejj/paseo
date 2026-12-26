@@ -163,15 +163,12 @@ pub fn resolve(ctx: &InstanceContext) -> InstanceResult<ResolvedInstance> {
 }
 
 pub fn sign_in_command(ctx: &InstanceContext) -> InstanceResult<Option<Vec<String>>> {
-    let home =
-        home(ctx)?.filter(|_| settings::text(&ctx.settings, "credentialSource") == "cli_login");
-    Ok(home.map(|home| {
-        vec![
-            format!("{HOME_VARIABLE}={}", home.path),
-            "codex".into(),
-            "login".into(),
-        ]
-    }))
+    if settings::text(&ctx.settings, "credentialSource") != "cli_login" {
+        return Ok(None);
+    }
+    let variable = home(ctx)?.map(|home| format!("{HOME_VARIABLE}={}", home.path));
+    let login = ["codex", "login"].map(String::from);
+    Ok(Some(variable.into_iter().chain(login).collect()))
 }
 
 /// `config.toml` with the login kept in `auth.json`, or `None` when the user already chose a

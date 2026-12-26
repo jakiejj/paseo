@@ -16,6 +16,7 @@ use paseo_core::Permission;
 use paseo_core::{
     ApiError, ApiResult, Caller, ConnHandle, Ctx, Done, MethodOpts, Registry, internal,
 };
+use paseo_plugin::SpeechFile;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,9 +42,6 @@ const PCM_BYTES_PER_SECOND: usize = 16_000 * 2;
 const PREVIEW_MIN_NEW_BYTES: usize = PCM_BYTES_PER_SECOND * 2;
 const PREVIEW_WINDOW_BYTES: usize = PCM_BYTES_PER_SECOND * 12;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(4);
-/// The OpenAI engine's defaults, for clips it gets as a file rather than PCM.
-const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
-const OPENAI_STT_MODEL: &str = "whisper-1";
 
 struct Session {
     mime: String,
@@ -166,21 +164,22 @@ impl Dictation {
             DictationRoute::Groq { key: None, .. } => self.forward(ctx, audio, mime).await,
             DictationRoute::Engine {
                 provider,
-                site,
                 stt,
                 language,
             } => {
                 let Some(rate) = pcm_rate(mime) else {
-                    // OpenAI's endpoint takes a media file as well.
-                    if let ("openai", Some(key)) = (provider.as_str(), &site.api_key) {
-                        let base = site.str("baseUrl").unwrap_or(OPENAI_BASE_URL);
-                        let endpoint = Endpoint {
-                            url: &format!("{}/audio/transcriptions", base.trim_end_matches('/')),
-                            key,
-                            model: site.str("model").unwrap_or(OPENAI_STT_MODEL),
-                            language: language.as_deref(),
-                        };
-                        return self.post(endpoint, audio, mime).await;
+                    let file = SpeechFile {
+                        bytes: audio,
+                        name: format!("audio.{}", extension(mime)),
+                        mime: mime.to_string(),
+                    };
+                    if let Some(stt) = &stt
+                        && let Some(heard) = stt
+                            .transcribe_file(file, language.as_deref())
+                            .await
+                            .map_err(transcription_failed)?
+                    {
+                        return Ok(heard.text.trim().to_string());
                     }
                     return Err(ApiError::bad_request(format!(
                         "{provider} dictation takes audio/pcm, got {mime}"
@@ -213,7 +212,7 @@ impl Dictation {
                 let heard = stt
                     .transcribe(pcm, language.as_deref(), None)
                     .await
-                    .map_err(|e| ApiError::unavailable(format!("transcription failed: {e:#}")))?;
+                    .map_err(transcription_failed)?;
                 Ok(heard.text.trim().to_string())
             }
         }
@@ -289,6 +288,10 @@ impl Dictation {
             .map_err(|e| ApiError::internal(format!("transcription response: {e}")))?;
         Ok(r.text.trim().to_string())
     }
+}
+
+fn transcription_failed(e: anyhow::Error) -> ApiError {
+    ApiError::unavailable(format!("transcription failed: {e:#}"))
 }
 
 /// An OpenAI-compatible `/audio/transcriptions` endpoint.

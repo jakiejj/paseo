@@ -6172,10 +6172,8 @@ impl Agents {
                 rt.apply(&mut st, effects).await;
                 let title = match st.importing.take().and_then(|m| m.title) {
                     Some(title) => Some(title),
-                    None => store::items(&self.ctx, &st.agent.id, Page::After(None, None))
+                    None => store::first_user_message(&self.ctx, &st.agent.id)
                         .await?
-                        .into_iter()
-                        .find(|r| r.kind == TimelineKind::UserMessage)
                         .and_then(|r| r.data["text"].as_str().map(|t| first_line(t, 60))),
                 };
                 st.auto_title = title.is_none();

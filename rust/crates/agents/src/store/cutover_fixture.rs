@@ -3,7 +3,10 @@ use paseo_core::{Ctx, config::Config, db::Db};
 use serde_json::json;
 
 use super::cutover::{COPIED_TABLES, EXCLUDED_TABLES, attach_legacy, copy_store};
-use super::{MIGRATIONS, Page, agent_by_op, init_schema, items, load_agent, positions, prompt_op};
+use super::{
+    MIGRATIONS, Page, agent_by_op, first_user_message, init_schema, items, load_agent,
+    open_items_closed, positions, prompt_op,
+};
 
 const QUEUE: &str = r#"[
     {"id":"prm_first","created_at":11,"p":{"text":"first","images":[],"sender":"owner","source":null}},
@@ -58,6 +61,41 @@ fn seed_fixture(db: &Db) -> anyhow::Result<()> {
         c.execute("UPDATE agents SET prompt_queue=?1 WHERE id='agt_fixture'", [QUEUE])?;
         Ok(())
     })
+}
+
+#[tokio::test]
+async fn finding_a_few_items_does_not_decode_the_rest_of_the_history() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::open(&dir.path().join("paseo.db"))?;
+    db.migrate(&[&MIGRATIONS])?;
+    db.with(|c| {
+        Ok(c.execute_batch(
+            r#"
+            INSERT INTO agents (id, workspace_id, status, archived, auto_title, json, created_at)
+                VALUES ('agt_long', 'wks_fixture', 'idle', 0, 1, '{}', 1);
+            INSERT INTO timeline_items VALUES
+                ('itm_other', 'agt_long', 0, 'kind_from_a_newer_host', '{}', 1, 1, 1, NULL),
+                ('itm_gone', 'agt_long', 1, 'user_message', '{"text":"rewound"}', 0, 2, 2, 7),
+                ('itm_first', 'agt_long', 2, 'user_message', '{"text":"first"}', 1, 3, 3, NULL),
+                ('itm_second', 'agt_long', 3, 'user_message', '{"text":"second"}', 1, 4, 4, NULL),
+                ('itm_open', 'agt_long', 4, 'permission', '{"request_id":"r","answer":null}', 0, 5, 5, NULL);
+            "#,
+        )?)
+    })?;
+    let ctx = Ctx::with_db(Config::load(dir.path())?, db)?;
+
+    let first = first_user_message(&ctx, "agt_long").await?;
+    assert_eq!(first.map(|i| i.id).as_deref(), Some("itm_first"));
+    let closed = open_items_closed(&ctx, "agt_long").await?;
+    assert_eq!(closed.len(), 1);
+    assert_eq!((closed[0].id.as_str(), closed[0].done), ("itm_open", true));
+    assert_eq!(closed[0].data["answer"], "cancelled");
+    assert!(
+        items(&ctx, "agt_long", Page::After(None, None))
+            .await
+            .is_err()
+    );
+    Ok(())
 }
 
 #[tokio::test]

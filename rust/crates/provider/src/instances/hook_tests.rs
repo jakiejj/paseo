@@ -174,7 +174,8 @@ async fn an_instance_with_nothing_configured_launches_with_the_ambient_environme
         let runtime = launch(&port).await;
         assert_eq!(runtime.env, env(&[(p.own_key, "from-config")]));
         assert!(runtime.unset_env.is_empty() && runtime.args.is_empty());
-        assert_eq!(port.sign_in_command().await, Ok(None));
+        // The main account signs in with the plain command.
+        assert_eq!(port.sign_in_command().await, Ok(Some(p.login.into())));
     }
 }
 

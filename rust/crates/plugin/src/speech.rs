@@ -31,6 +31,11 @@ pub trait SpeechEngine: Send + Sync {
         Ok(None)
     }
 
+    /// Why text-to-speech with `site` can never work, when the engine knows (a service that ended).
+    fn text_to_speech_gone(&self, _site: &SpeechSite) -> Option<&'static str> {
+        None
+    }
+
     /// Text-to-speech. `site` is `features.voiceMode.tts`.
     fn text_to_speech(&self, _site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TextToSpeech>>> {
         Ok(None)
@@ -150,6 +155,24 @@ pub trait SpeechToText: Send + Sync {
         language: Option<&str>,
         prompt: Option<&str>,
     ) -> anyhow::Result<Transcript>;
+    /// Transcribe a whole recording in the media format it was made in (`mime`, for example
+    /// `audio/webm`). `None` when the engine takes PCM only.
+    async fn transcribe_file(
+        &self,
+        _file: SpeechFile,
+        _language: Option<&str>,
+    ) -> anyhow::Result<Option<Transcript>> {
+        Ok(None)
+    }
+}
+
+/// A recording as a media file.
+#[derive(Debug, Clone)]
+pub struct SpeechFile {
+    pub bytes: Vec<u8>,
+    /// With the extension of its format, which services read the format from.
+    pub name: String,
+    pub mime: String,
 }
 
 /// A cloud engine turned a request away for its rate limit. Return it (inside `anyhow`) so voice
