@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { formatCommandLine } from "./command-line";
 import { EnvironmentVariableRows } from "./environment-variables";
 
@@ -33,12 +34,23 @@ export function AdvancedSection({
           label={t("settings.providers.instance.launchCommand")}
           hint={command ?? t("settings.providers.instance.defaultValue")}
         />
-        <EnvironmentVariableRows
-          serverId={serverId}
-          provider={provider}
-          variables={configured?.env ?? NO_VARIABLES}
-          disabled={disabled}
-        />
+        {/* FORK(rs-provider-env): a Rust host sends only the names and takes no edits. */}
+        {isRustDaemonAdapterBuild ? (
+          <SettingsRow
+            label={t("settings.providers.instance.environment")}
+            hint={
+              Object.keys(configured?.env ?? NO_VARIABLES).join(", ") ||
+              t("settings.providers.instance.defaultValue")
+            }
+          />
+        ) : (
+          <EnvironmentVariableRows
+            serverId={serverId}
+            provider={provider}
+            variables={configured?.env ?? NO_VARIABLES}
+            disabled={disabled}
+          />
+        )}
       </SettingsCard>
     </SettingsSection>
   );

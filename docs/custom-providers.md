@@ -342,7 +342,7 @@ The instance's page has:
 
 Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
 
-On a Paseo RS host, what you set in the app is kept in the daemon's database, over `[agents.providers.<id>]` in `config.toml`. Secrets and managed folders are under `$PASEO_RS_HOME`, in the files above. An instance written in `config.toml` has no **Remove** in the app; delete its section instead. In that file `label` is `name`, `instanceSettings` is `instance_settings`, and `command` is one string with separate `args`.
+On a Paseo RS host, what you set in the app is kept in the daemon's database, over `[agents.providers.<id>]` in `config.toml`. Secrets and managed folders are under `$PASEO_RS_HOME`, in the files above. An instance written in `config.toml` has no **Remove** in the app; delete its section instead. In that file `label` is `name`, `instanceSettings` is `instance_settings`, `command` is one string with separate `args`, and `order` works as it does here. The app edits neither `env` nor `command` on an RS host: it shows the names of the variables, since a value may be a credential.
 
 ### In config.json
 

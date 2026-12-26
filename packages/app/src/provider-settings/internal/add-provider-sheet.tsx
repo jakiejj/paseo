@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { useHostFeature } from "@/runtime/host-features";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import type { AddProviderStep } from "./add-provider-step";
 import { useCustomCommandStep } from "./custom-command-form";
 import { useDuplicateStep } from "./duplicate-form";
@@ -46,8 +47,10 @@ function Opening({
   const custom = useCustomCommandStep({ creation });
   // The first step's rows, in order.
   const steps = instances ? [registry, duplicate, custom] : [registry, custom];
+  // FORK(rs-provider-command): a Rust host takes a launch command only from its config.toml.
+  const offered = isRustDaemonAdapterBuild ? steps.filter((step) => step === duplicate) : steps;
   const [chosen, setChosen] = useState<number | null>(null);
-  const step = chosen === null ? undefined : steps[chosen];
+  const step = chosen === null ? undefined : offered[chosen];
   const restart = step?.restart;
 
   const leaveStep = useCallback(() => {
@@ -89,7 +92,7 @@ function Opening({
         step.body
       ) : (
         <SettingsCard testID="add-provider-kinds">
-          {steps.map((kind, index) => (
+          {offered.map((kind, index) => (
             <KindRow key={kind.label} index={index} kind={kind} onChoose={setChosen} />
           ))}
         </SettingsCard>
