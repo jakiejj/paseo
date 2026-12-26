@@ -3183,6 +3183,69 @@ bash "$1" "$2" run
   }
 });
 
+test("rs-ci retries a commit whose build ran out of disk", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-rs-ci-disk-full-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot).pathname;
+  const deploy = join(root, "deploy");
+  mkdirSync(join(root, "Applications/Paseo CI.app"), { recursive: true });
+  writeFileSync(
+    deploy,
+    `#!/bin/bash
+echo "$*" >> "$HOME/builds"
+echo "npm warn tar TAR_ENTRY_ERROR ENOSPC: no space left on device, write" >> "$PASEO_RS_HOME/deploy.log"
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const driveCi = `
+git() { return 0; }
+jj() { echo 123456789; }
+dscacheutil() { return 1; }
+open() { return 1; }
+curl() { echo "$*" >> "$HOME/push"; }
+osascript() { echo "Update now"; }
+export -f git jj dscacheutil open curl osascript
+bash "$1" "$2" run
+`;
+  const lines = (path) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
+  try {
+    for (const role of ["bakery", "m2"]) {
+      const state = join(root, role);
+      mkdirSync(state);
+      writeFileSync(join(state, "fails"), "2\n");
+      rmSync(join(root, "builds"), { force: true });
+      rmSync(join(root, "push"), { force: true });
+      const tick = (gap) =>
+        spawnSync("bash", ["-c", driveCi, "test", ci, role], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: root,
+            PASEO_RS_HOME: root,
+            RS_CI_DEPLOY: deploy,
+            RS_CI_MIN_GAP: gap,
+            RS_CI_NTFY: "fixture",
+            RS_CI_PASEO: "/bin/false",
+            RS_CI_REPO: root,
+            RS_CI_STATE: state,
+          },
+        });
+      assert.equal(tick("1800").status, 1);
+      assert.match(readFileSync(join(state, "verdict.123456789"), "utf8"), /^no-space /);
+      assert.deepEqual(lines(join(state, "skipped")), []);
+      assert.deepEqual(lines(join(state, "fails")), ["2"]);
+      assert.equal(existsSync(join(state, "paused")), false);
+      assert.equal(tick("1800").status, 0, "waits for the gap");
+      assert.equal(lines(join(root, "builds")).length, 1);
+      assert.equal(tick("0").status, 1);
+      assert.equal(lines(join(root, "builds")).length, 2, "tries the same commit again");
+      assert.equal(lines(join(root, "push")).length, 1, "one alert per commit");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rs-ci updates enabled installed providers before it deploys and tolerates an offline updater", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-ci-providers-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);

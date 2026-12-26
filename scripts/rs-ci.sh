@@ -874,9 +874,10 @@ if [ $(( $(date +%s) - ${LAST_DEPLOY:-0} )) -lt "$MIN_GAP" ]; then
 fi
 [ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; put seen "$SEEN"; exit 0; }
 
-# A commit whose upgrade the daemon refused is tried again once the gap has passed since then.
+# A commit whose upgrade the daemon refused, or whose build ran out of disk, is tried again once the
+# gap has passed since then.
 refused_recently() {
-  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
+  [[ "$(get "verdict.$TARGET" | cut -d' ' -f1)" =~ ^(refused|no-space)$ ]] \
     && [ $(( $(date +%s) - $(get refused_at || echo 0) )) -lt "$MIN_GAP" ]
 }
 if refused_recently; then
@@ -930,12 +931,29 @@ if [ "$ROLE" != m1 ]; then
   watch_main $$ & WATCHER=$!
 fi
 
+log_size() { wc -c < "$1" 2>/dev/null || echo 0; }
+# A full disk is not the commit's fault: it is not skipped, does not count toward the pause, and is
+# tried again after the gap. One alert per commit.
+stop_if_disk_full() { # log, its size before the step
+  tail -c +"$(( ${2:-0} + 1 ))" "$1" 2>/dev/null | grep -qE 'ENOSPC|[Nn]o space left on device' || return 0
+  log "$TARGET: the disk filled up during the build; trying again after the gap"
+  if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" != no-space ]; then
+    mac_alert "Disk full, build stopped ($TARGET)"
+    ntfy "disk full on $ROLE: the build of $TARGET stopped and will be tried again"
+  fi
+  record "$TARGET" no-space "the disk filled up during the build"
+  date +%s > "$STATE/refused_at"
+  put seen "$SEEN"
+  exit 1
+}
 # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
 # the live daemon untouched.
 require_holder_test() {
-  local why
+  local why at
+  at=$(log_size "$LOG")
   if why=$(holder_upgrade_test "$TARGET"); then restart_if_cancelled; return 0; fi
   restart_if_cancelled
+  stop_if_disk_full "$LOG" "$at"
   log "$TARGET: the holder upgrade test failed: $why"
   put seen "$TARGET"
   echo "$TARGET" >> "$STATE/skipped"
@@ -947,6 +965,7 @@ require_holder_test() {
 build_failed() {
   local ends
   log "deploy wrapper failed; see $DEPLOY_LOG"
+  stop_if_disk_full "$DEPLOY_LOG" "$DEPLOY_LOG_AT"
   ends=$(failure_summary "$DEPLOY_LOG_AT")
   put seen "$TARGET"
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
