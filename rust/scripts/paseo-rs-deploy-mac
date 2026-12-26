@@ -2,6 +2,7 @@
 # Deploy Paseo RS on this Mac: hand a built app bundle to the running daemon.
 #
 #   paseo-rs-deploy-mac [commit | path/to/Paseo RS.app]
+#   paseo-rs-deploy-mac --build <commit>   build and stage it, print "BUILT <commit> <app>", stop
 #
 # With a commit (default origin/main) it builds the bundle in its own worktree
 # of $REPO. The bundle is staged in ~/.paseo-rs-deploy (same volume as
@@ -181,9 +182,11 @@ fi
 exec 3>&1 1>>"$LOG"
 
 mkdir -p "$WORK"
+BUILD_ONLY=0
+if [ "${1:-}" = --build ]; then BUILD_ONLY=1; shift; fi
 ARG=${1:-$REMOTE/main}
 if [ -d "$ARG" ]; then
-  C=$(basename "$(dirname "$ARG")")
+  C=${PASEO_BUILD_REVISION:-$(basename "$(dirname "$ARG")")}
   BUILT=$ARG
 else
   # CI already fetched main. A second network failure here would mark a
@@ -257,6 +260,11 @@ else
   BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
 fi
 STAGE=$(stage_bundle "$BUILT" 2>>"$LOG")
+if [ "$BUILD_ONLY" = 1 ]; then
+  log "$C: built, not installed yet: $STAGE"
+  echo "BUILT $C $STAGE" >&3
+  exit 0
+fi
 
 if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/dev/null)"; then
   log "the running daemon predates daemon upgrade: install $STAGE once by hand (quit the app, swap the bundle, kickstart sh.paseo.rs.daemon)"

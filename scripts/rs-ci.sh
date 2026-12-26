@@ -363,8 +363,8 @@ mac_update_impact() {
   local home_dir=${PASEO_RS_HOME:-$HOME/.paseo-rs} live target version
   echo "Daemon — Updates and briefly disconnects clients. Paseo RS relaunches on success."
   if [ -L "$home_dir/agent-store.owner" ]; then
-    # The prompt precedes the build. Compare the running holder with the pinned
-    # source, not the installed CLI, which can be newer than a busy holder.
+    # Compare the running holder with the pinned source, not the installed CLI,
+    # which can be newer than a busy holder.
     live=$("$PASEO" daemon holder-status 2>/dev/null | sed -nE 's/^holder-status .*"protocol":([0-9]+).*/\1/p')
     target=$(git -C "$REPO" show "$TARGET:rust/crates/agents/src/runtime/holder.rs" 2>/dev/null |
       sed -nE 's/^pub const PROTOCOL: u32 = ([0-9]+);.*/\1/p')
@@ -691,6 +691,8 @@ PY
 holder_upgrade_test() { # commit
   local c=$1 dir=${RS_CI_TEST_DIR:-$STATE/holder-test} live=${PASEO_RS_HOME:-$HOME/.paseo-rs} bin out
   [ -L "$live/agent-store.owner" ] || return 0
+  # An update that waits for an answer asks on every tick. One pass per pair of builds is enough.
+  [ "$(get tested)" != "$c ${BASE:-}" ] || return 0
   [ -d "$dir/src/.git" ] || git clone -q --no-checkout "$REPO" "$dir/src" || { echo "clone failed"; return 1; }
   git -C "$dir/src" fetch -q "$REPO" "$c" 2>/dev/null || git -C "$dir/src" fetch -q origin || { echo "fetch failed"; return 1; }
   git -C "$dir/src" checkout -q --detach "$c" || { echo "checkout failed"; return 1; }
@@ -709,7 +711,10 @@ for line in sys.stdin:
   grep -qa holder_upgrades_from_the_previous_build "$bin" || return 0
   out=$(cd "$dir/src/rust/crates/daemon" && run_timeout 1800 env PASEO_UPGRADE_FROM="$PASEO" \
     "$bin" holder_upgrades_from_the_previous_build 2>&1)
-  grep -q '^test holder_upgrades_from_the_previous_build \.\.\. ok$' <<<"$out" && return 0
+  if grep -q '^test holder_upgrades_from_the_previous_build \.\.\. ok$' <<<"$out"; then
+    put tested "$c ${BASE:-}"
+    return 0
+  fi
   tail -5 <<<"$out" | tr '\n' ' ' | cut -c1-300
   return 1
 }
@@ -924,7 +929,56 @@ if [ "$ROLE" != m1 ]; then
   watch_main $$ & WATCHER=$!
 fi
 
+# The commit cannot take over this home's holder: skipped and counted like a failed trial, with
+# the live daemon untouched.
+require_holder_test() {
+  local why
+  if why=$(holder_upgrade_test "$TARGET"); then restart_if_cancelled; return 0; fi
+  restart_if_cancelled
+  log "$TARGET: the holder upgrade test failed: $why"
+  put seen "$TARGET"
+  echo "$TARGET" >> "$STATE/skipped"
+  FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
+  record "$TARGET" test-failed "$why"
+  notify_failure test "Holder upgrade test failed" "holder upgrade test failed for $TARGET on $ROLE: $why"
+  exit 1
+}
+build_failed() {
+  local ends
+  log "deploy wrapper failed; see $DEPLOY_LOG"
+  ends=$(failure_summary "$DEPLOY_LOG_AT")
+  put seen "$TARGET"
+  FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
+  echo "$TARGET" >> "$STATE/skipped"
+  record "$TARGET" build-failed "$ends"
+  notify_failure build "Build failed" "build failed $TARGET on $ROLE: $ends"
+  exit 1
+}
+
+# M2 builds before it asks, so "Update now" installs a finished app. The build waits in the deploy
+# wrapper's stage until it is installed or a newer one replaces it. $STATE/built names it:
+# "<revision> <time> <app>".
+built_app() { # revision
+  local rev at app
+  read -r rev at app 2>/dev/null < "$STATE/built" || return 1
+  [ "$rev" = "$1" ] && [ -d "$app" ] || return 1
+  echo "$app"
+}
+drop_built() {
+  local rev at app
+  read -r rev at app 2>/dev/null < "$STATE/built" || return 0
+  case "$app" in */stage-*/"Paseo RS.app") rm -rf "$(dirname "$app")" ;; esac
+  rm -f "$STATE/built"
+}
+# Main can move every few minutes while an update goes unanswered. One build per gap is enough.
+built_recently() {
+  local rev at app
+  read -r rev at app 2>/dev/null < "$STATE/built" || return 1
+  [ $(( $(date +%s) - ${at:-0} )) -lt "$MIN_GAP" ]
+}
+
 INPUT=$TARGET
+BUILT_HERE=0
 if [ "$ROLE" != bakery ]; then
   export PASEO_DEPLOY_REMOTE="${PASEO_DEPLOY_REMOTE:-$REMOTE}"
   export PASEO_DEPLOY_REPO="${PASEO_DEPLOY_REPO:-$REPO}"
@@ -948,12 +1002,29 @@ if [ "$ROLE" != bakery ]; then
       exit 0
     fi
     if refused_recently; then rm -rf "$STATE/pull-$TARGET"; put seen "$SEEN"; exit 0; fi
+  elif bundle=$(built_app "$TARGET"); then
+    INPUT=$bundle BUILT_HERE=1
+  elif built_recently; then
+    log "$TARGET waits: the last build is under 30 min old and not installed"
+    put seen "$SEEN"
+    exit 0
   fi
-  # Keep the target eligible if the prompt or login session is interrupted.
+  # Keep the target eligible if the build, prompt or login session is interrupted.
   put seen "$SEEN"
+  require_holder_test
+  if [ "$INPUT" = "$TARGET" ]; then
+    drop_built
+    log "building $TARGET"
+    DEPLOY_LOG_AT=$(deploy_log_size)
+    OUT=$("$DEPLOY" --build "$TARGET" 2>>"$LOG"); rc=$?
+    restart_if_cancelled
+    [ "$rc" = 0 ] && INPUT=$(marker_reason BUILT "$OUT") && [ -d "$INPUT" ] || build_failed
+    BUILT_HERE=1
+    put built "$TARGET $(date +%s) $INPUT"
+  fi
   if ! confirm_mac_update; then
     restart_if_cancelled
-    if [ "$INPUT" != "$TARGET" ]; then rm -rf "$STATE/pull-$TARGET"; fi
+    rm -rf "$STATE/pull-$TARGET"
     exit 0
   fi
   put seen "$TARGET"
@@ -961,24 +1032,12 @@ fi
 
 if [ "$WEB_ONLY" = 0 ]; then update_providers "$TARGET"; fi
 restart_if_cancelled
-if [ "$WEB_ONLY" = 0 ] && ! WHY=$(holder_upgrade_test "$TARGET"); then
-  restart_if_cancelled
-  # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
-  # the live daemon untouched.
-  log "$TARGET: the holder upgrade test failed: $WHY"
-  echo "$TARGET" >> "$STATE/skipped"
-  FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
-  record "$TARGET" test-failed "$WHY"
-  notify_failure test "Holder upgrade test failed" "holder upgrade test failed for $TARGET on $ROLE: $WHY"
-  exit 1
-fi
+if [ "$ROLE" = bakery ] && [ "$WEB_ONLY" = 0 ]; then require_holder_test; fi
 
-# The other Mac may have published while we queued for the holder test.
-if [ "$ROLE" != bakery ] && [ "$INPUT" = "$TARGET" ] && [ -L "${PASEO_RS_HOME:-$HOME/.paseo-rs}/agent-store.owner" ]; then
-  if bundle=$(pull_bundle "$TARGET"); then INPUT=$bundle; fi
-fi
 if [ "$WEB_ONLY" = 1 ]; then
   log "building the web app only for $TARGET: the daemon is unchanged since ${BASE:0:9}"
+elif [ "$BUILT_HERE" = 1 ]; then
+  log "deploying the finished build of $TARGET"
 elif [ "$INPUT" = "$TARGET" ]; then
   log "building $TARGET"
 else
@@ -1000,6 +1059,7 @@ restart_if_cancelled
 if [ "$ROLE" != bakery ]; then rm -rf "$STATE/pull-$TARGET"; fi
 if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
   log "skipping previously failed candidate $TARGET: $WHY"
+  drop_built
   put "skipped.$TARGET" "$WHY"
   echo "$TARGET" >> "$STATE/skipped"
   record "$TARGET" skipped "$WHY"
@@ -1017,16 +1077,7 @@ if [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
   [ "$ROLE" = m1 ] && exit 0
   exit 1
 fi
-if [ $rc != 0 ]; then
-  log "deploy wrapper failed; see $DEPLOY_LOG"
-  # The deploy wrapper builds, then starts the upgrade. A build failure ends here.
-  ENDS=$(failure_summary "$DEPLOY_LOG_AT")
-  FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
-  echo "$TARGET" >> "$STATE/skipped"
-  record "$TARGET" build-failed "$ENDS"
-  notify_failure build "Build failed" "build failed $TARGET on $ROLE: $ENDS"
-  exit 1
-fi
+if [ $rc != 0 ]; then build_failed; fi
 
 if [ "$WEB_ONLY" = 1 ]; then
   # No daemon upgrade, so no trial to wait for.
@@ -1047,7 +1098,8 @@ if [ "$VERDICT" = pass ]; then
   record "$TARGET" pass "$ATTEMPT"
   ntfy_verdict "passed $TARGET on $ROLE ($ATTEMPT)"
   if [ "$ROLE" != bakery ]; then
-    if [ "$INPUT" = "$TARGET" ]; then
+    if [ "$BUILT_HERE" = 1 ]; then
+      drop_built
       publish_bundle "$TARGET"
       if [ $? -ne 0 ]; then log "failed to cache $TARGET for the other Mac"; fi
     else
@@ -1065,6 +1117,7 @@ elif [ "$VERDICT" = inconclusive ]; then
   put seen "$SEEN"
 else
   REASON=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-300)
+  drop_built
   echo "$TARGET" >> "$STATE/skipped"
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
   record "$TARGET" fail "$REASON"

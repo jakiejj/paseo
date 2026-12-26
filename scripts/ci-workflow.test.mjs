@@ -2214,6 +2214,41 @@ test(
   },
 );
 
+test(
+  "Mac deploy --build stages the app and never starts an upgrade",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
+    const root = mkdtempSync(join(tmpdir(), "paseo-mac-build-"));
+    const app = join(root, "Built.app");
+    const live = join(root, "Live.app/Contents/Resources/bin");
+    mkdirSync(join(app, "Contents"), { recursive: true });
+    mkdirSync(live, { recursive: true });
+    writeFileSync(join(live, "paseo"), '#!/bin/bash\necho "$*" >> "$PASEO_RS_HOME/live-calls"\n', {
+      mode: 0o755,
+    });
+    try {
+      const run = spawnSync("bash", [wrapper.pathname, "--build", app], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PASEO_RS_HOME: root,
+          PASEO_DEPLOY_WORK: join(root, "work"),
+          PASEO_DEPLOY_APP: join(root, "Live.app"),
+          PASEO_BUILD_REVISION: "123456789",
+        },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      const [, staged] = /^BUILT 123456789 (.+)\n$/.exec(run.stdout);
+      assert.ok(existsSync(join(staged, "Contents")));
+      assert.equal(existsSync(join(root, "live-calls")), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Mac deploy reuses the commit CI fetched and fetches missing or manual targets", () => {
   const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-fetch-"));
@@ -2254,6 +2289,14 @@ bash "$1" "$2"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// What rs-ci needs from the wrapper's --build: a staged app, named on the marker line.
+const buildStub = `if [ "$1" = --build ]; then
+  app="$HOME/work/stage-$2/Paseo RS.app"
+  mkdir -p "$app"
+  echo "BUILT $2 $app"
+  exit 0
+fi`;
 
 test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
@@ -2955,10 +2998,12 @@ test(
   },
 );
 
-test("Mac CI offers the same build again after Not now and follows newer revisions", () => {
+test("Mac CI builds before it asks, offers that build again after Not now and follows newer revisions", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-prompt-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
-  const tick = (target, answer) => {
+  const tick = (target, answer, gap = "0") => {
+    // The holder upgrade test already passed for this build; it has its own Rust test.
+    writeFileSync(join(root, "tested"), `${target} \n`);
     const run = spawnSync(
       "bash",
       [
@@ -2975,7 +3020,7 @@ git() {
   esac
 }
 dscacheutil() { return 1; }
-osascript() { shift 2; echo "$*" >> "$HOME/prompts"; if [ "$ANSWER" = "race" ]; then rm "$HOME/update-countdown"; echo Automatic; else echo "$ANSWER"; fi; }
+osascript() { shift 2; [ -d "$HOME/work/stage-$REV" ] || echo "asked before the build" >> "$HOME/prompts"; echo "$*" >> "$HOME/prompts"; if [ "$ANSWER" = "race" ]; then rm "$HOME/update-countdown"; echo Automatic; else echo "$ANSWER"; fi; }
 export -f jj git dscacheutil osascript
 bash "$1" m2 run
 `,
@@ -2993,6 +3038,7 @@ bash "$1" m2 run
           RS_CI_PASEO: join(root, "cli"),
           RS_CI_DEPLOY: join(root, "deploy"),
           RS_CI_NTFY: "",
+          RS_CI_MIN_GAP: gap,
           REV: target,
           ANSWER: answer,
         },
@@ -3016,7 +3062,13 @@ esac
     );
     writeFileSync(
       join(root, "deploy"),
-      '#!/bin/bash\necho "$1" >> "$HOME/installed"\necho "SKIPPED $1 fixture"\nexit 4\n',
+      `#!/bin/bash
+[ "$1" != --build ] || echo "$2" >> "$HOME/builds"
+${buildStub}
+[ -d "$1" ] && echo "$1" | sed 's#.*/stage-##; s#/.*##' >> "$HOME/installed"
+echo "SKIPPED $REV fixture"
+exit 4
+`,
       { mode: 0o755 },
     );
     for (const answer of ["Hidden", "Cancelled", "race"]) {
@@ -3027,6 +3079,13 @@ esac
     tick("123456789", "Not now");
     assert.equal(existsSync(join(root, "installed")), false);
     const prompts = () => readFileSync(join(root, "prompts"), "utf8");
+    const builds = () => readFileSync(join(root, "builds"), "utf8").trim().split("\n");
+    assert.deepEqual(builds(), ["123456789"], "every later prompt offers the finished build");
+    // Main moved, but the unanswered build is recent: no second build and no prompt yet.
+    const beforeGap = prompts();
+    tick("987654321", "Update now", "1800");
+    assert.deepEqual(builds(), ["123456789"]);
+    assert.equal(prompts(), beforeGap);
     assert.match(
       prompts(),
       /^- 2612171010-abcdef01 2612181030-12345678 • Fix reconnects Daemon — Updates/,
@@ -3039,6 +3098,8 @@ esac
     assert.match(prompts().slice(beforeRetry.length), /2612181030-12345678/);
     tick("987654321", "");
     assert.match(prompts(), /⚠ Agent holder restart required .*13 → 14.*may be interrupted/);
+    assert.deepEqual(builds(), ["123456789", "987654321"]);
+    assert.ok(!existsSync(join(root, "work/stage-123456789")), "a newer build replaces it");
     tick("aaaaaaaaa", "");
     assert.match(prompts(), /⚠ Agent holder may restart.*compatibility.*unknown/);
     assert.equal(existsSync(join(root, "installed")), false);
@@ -3049,6 +3110,8 @@ esac
     // Nobody is at a locked or sleeping Mac to see the prompt, so it updates.
     tick("bbbbbbbbb", "Away");
     assert.equal(readFileSync(join(root, "installed"), "utf8"), "987654321\nbbbbbbbbb\n");
+    assert.doesNotMatch(prompts(), /asked before the build/);
+    assert.ok(!existsSync(join(root, "work/stage-bbbbbbbbb")), "a deployed build is removed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -3120,7 +3183,7 @@ bash "$1" "$2" run
   }
 });
 
-test("rs-ci updates enabled installed providers before a new build and tolerates an offline updater", () => {
+test("rs-ci updates enabled installed providers before it deploys and tolerates an offline updater", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-ci-providers-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
   const cli = join(root, "live paseo");
@@ -3151,7 +3214,13 @@ esac
     );
     writeFileSync(
       deploy,
-      '#!/bin/bash\necho build >> "$CALLS"\necho "SKIPPED 123456789 fixture"\nexit 4\n',
+      `#!/bin/bash
+[ "$1" != --build ] || echo build >> "$CALLS"
+${buildStub}
+echo deploy >> "$CALLS"
+echo "SKIPPED 123456789 fixture"
+exit 4
+`,
       { mode: 0o755 },
     );
     for (const role of ["bakery", "m2"]) {
@@ -3196,8 +3265,9 @@ bash "$1" "$2" run
         readFileSync(calls, "utf8")
           .trim()
           .split("\n")
-          .map((line) => (line === "build" ? line : JSON.parse(line).provider)),
-        ["claude", "codex", "build"],
+          .map((line) => (line.startsWith("{") ? JSON.parse(line).provider : line)),
+        // The M2 builds before its prompt, and only an accepted update touches the providers.
+        role === "m2" ? ["build", "claude", "codex", "deploy"] : ["claude", "codex", "deploy"],
       );
       const log = readFileSync(join(state, "rs-ci.log"), "utf8");
       assert.match(log, /claude.*update failed/);
@@ -3222,7 +3292,8 @@ test("Mac CI shares verified bundles and M1 waits for M2 without building locall
   writeFileSync(
     deploy,
     `#!/bin/bash
-echo "$1" >> "$HOME/calls"
+echo "$*" >> "$HOME/calls"
+${buildStub}
 echo 'ATTEMPT upg_abcd fixture'
 `,
     { mode: 0o755 },
@@ -3289,12 +3360,13 @@ bash "$1" "$2" run
     return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
   };
   try {
+    const builtLocally = /^--build 123456789\n\S+\/work\/stage-123456789\/Paseo RS\.app$/;
     assert.equal(tick("m1", "receiver"), "");
     assert.equal(tick("m1", "receiver"), "");
     // Simulate a previously cached archive on the peer for the M2 pull checks.
-    assert.equal(tick("m2", "first"), revision);
+    assert.match(tick("m2", "first"), builtLocally);
     const bundles = join(root, "first", ".paseo-rs/ci/mac-bundles");
-    assert.equal(tick("m2", "routed"), revision);
+    assert.match(tick("m2", "routed"), builtLocally);
     assert.ok(!existsSync(join(root, "routed", "ssh")));
     const state = join(root, "second", "ci");
     mkdirSync(join(state, "pull-aaaaaaaaa/x"), { recursive: true });
@@ -3314,9 +3386,9 @@ bash "$1" "$2" run
       /-L |ExitOnForwardFailure/,
     );
     assert.ok(!existsSync(join(root, "second", ".paseo-rs/ci/mac-bundles")));
-    assert.equal(tick("m2", "wrong"), revision);
+    assert.match(tick("m2", "wrong"), builtLocally);
     writeFileSync(join(bundles, revision, "bundle.zip"), "corrupt");
-    assert.equal(tick("m2", "fallback"), revision);
+    assert.match(tick("m2", "fallback"), builtLocally);
     assert.equal(tick("m1", "wrong-m1"), "");
     assert.match(tick("m1", "receiver"), /pull-123456789\/x\/Paseo RS\.app$/);
     writeFileSync(
@@ -3548,7 +3620,7 @@ bash "$1" "$2" run`,
     assert.equal(deployed("bakery", testsOnly), "");
     assert.equal(deployed("m2", testsOnly), "");
     assert.equal(deployed("bakery", app), `--web ${app}`);
-    assert.equal(deployed("m2", app), app);
+    assert.equal(deployed("m2", app), `--build ${app}`);
     // The daemon stays on the base build after a web-only deploy, so compare the web app's own label.
     assert.equal(deployed("bakery", app, { web: app }), "");
     // A docs commit on top of an undeployed daemon change still brings that change in.
