@@ -14,6 +14,7 @@ import { useQueuedPrompts } from "@/rust-v2/queue-track";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import React, {
   forwardRef,
   memo,
@@ -388,13 +389,6 @@ function codeBlockPlace({
   };
 }
 
-function useRetainedValue<T>(value: T, active: boolean): T {
-  const retainedRef = useRef(value);
-  if (active) {
-    retainedRef.current = value;
-  }
-  return active ? value : retainedRef.current;
-}
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
 
 function resolveBottomOverlayControlOffset(clearance: number | undefined): number {

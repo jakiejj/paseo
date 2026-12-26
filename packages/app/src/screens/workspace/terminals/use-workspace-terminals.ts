@@ -9,7 +9,6 @@ import { listTerminalDirectory } from "@/terminal/directory";
 import {
   buildTerminalsQueryKey,
   canCreateWorkspaceTerminal,
-  collectKnownTerminalIds,
   collectScriptTerminalIds,
   collectStandaloneTerminalIds,
 } from "@/screens/workspace/terminals/state";
@@ -22,8 +21,6 @@ interface UseWorkspaceTerminalsInput {
   normalizedWorkspaceId: string;
   workspaceDirectory: string | null;
   workspaceScripts: WorkspaceDescriptor["scripts"];
-  /** Terminals that script starts created and the terminal list has not listed yet. */
-  pendingScriptTerminalIds: ReadonlySet<string>;
   /** The list is read once this resolves. Left out, it is read at once. */
   beforeRead?: () => Promise<void>;
 }
@@ -38,8 +35,6 @@ export interface WorkspaceTerminals {
   /** When the list last arrived, in milliseconds since the epoch. Zero until it does. */
   listedAt: number;
   liveTerminalIds: string[];
-  /** Listed terminals, and those a script start created that are not listed yet. */
-  knownTerminalIds: string[];
   /** Listed terminals that no script runs in. */
   standaloneTerminalIds: string[];
 }
@@ -53,7 +48,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    pendingScriptTerminalIds,
     beforeRead,
   } = input;
   const { t } = useTranslation();
@@ -71,7 +65,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
   const query = useReplicaQuery({
     queryKey,
     enabled: canCreateNow,
-    pushEvent: "terminals_changed",
     meta: workspaceTerminalsPushRoute({
       enabled: canCreateNow,
       serverId: normalizedServerId,
@@ -94,13 +87,9 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);
   const liveTerminalIds = useMemo(() => terminals.map((terminal) => terminal.id), [terminals]);
 
-  const knownTerminalIds = useMemo(
-    () => collectKnownTerminalIds({ liveTerminalIds, pendingScriptTerminalIds }),
-    [liveTerminalIds, pendingScriptTerminalIds],
-  );
   const scriptTerminalIds = useMemo(
-    () => collectScriptTerminalIds({ pendingScriptTerminalIds, scripts: workspaceScripts }),
-    [pendingScriptTerminalIds, workspaceScripts],
+    () => collectScriptTerminalIds(workspaceScripts),
+    [workspaceScripts],
   );
   const standaloneTerminalIds = useMemo(
     () => collectStandaloneTerminalIds({ terminals, scriptTerminalIds }),
@@ -112,7 +101,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
     hasSettled: query.isSuccess || query.isError,
     isListed: query.isSuccess,
     listedAt: query.dataUpdatedAt,
-    knownTerminalIds,
     liveTerminalIds,
     standaloneTerminalIds,
   };

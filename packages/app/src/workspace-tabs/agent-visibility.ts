@@ -174,6 +174,7 @@ export function buildWorkspaceTabSnapshot(input: {
   terminalsSettled?: boolean;
   knownTerminalIds: Iterable<string>;
   standaloneTerminalIds: Iterable<string>;
+  pendingTerminalIds?: Iterable<string>;
   hasActivePendingTerminalCreate: boolean;
   hasActivePendingDraftCreate: boolean;
 }): WorkspaceTabSnapshot {
@@ -186,6 +187,7 @@ export function buildWorkspaceTabSnapshot(input: {
     foreignAgentIds: input.agentVisibility.foreignAgentIds,
     knownTerminalIds: input.knownTerminalIds,
     standaloneTerminalIds: input.standaloneTerminalIds,
+    ...(input.pendingTerminalIds ? { pendingTerminalIds: input.pendingTerminalIds } : {}),
     hasActivePendingTerminalCreate: input.hasActivePendingTerminalCreate,
     hasActivePendingDraftCreate: input.hasActivePendingDraftCreate,
   };

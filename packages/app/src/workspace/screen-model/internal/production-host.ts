@@ -14,6 +14,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 // FORK(rs-terminals): RS builds list a created terminal in the held topic before create resolves.
 import { createHostTerminal, killHostTerminal } from "@/terminal/commands";
+import { killTerminal } from "@/terminal/kill-terminal";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
   closeWorkspacePane,
@@ -147,6 +148,10 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
       upsertCreatedTerminalPayload({ current, terminal, workspaceDirectory: directory }),
     );
     void queryClient.invalidateQueries({ queryKey });
+  },
+  async kill({ serverId, terminalId }) {
+    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
+    await killTerminal(client, terminalId);
   },
 };
 
