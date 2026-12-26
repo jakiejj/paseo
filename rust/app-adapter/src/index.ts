@@ -13,6 +13,7 @@ export {
   DaemonClient,
   DaemonConnectionError,
   DaemonRpcError,
+  ProjectAddError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   supportsUsageReports,
@@ -179,6 +180,9 @@ export function createPaseoApi(
     projects: {
       list: rejected("projects.list"),
       subscribe: unavailable("projects.subscribe"),
+      add: rejected("projects.add"),
+      rename: rejected("projects.rename"),
+      remove: rejected("projects.remove"),
     },
     workspaces: {
       list: rejected("workspaces.list"),

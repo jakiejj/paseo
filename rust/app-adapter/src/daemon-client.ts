@@ -623,6 +623,18 @@ function promptWithAttachments(text: string, attachments: readonly unknown[] | u
     .join("\n\n");
 }
 
+export class ProjectAddError extends Error {
+  readonly reason: string | null;
+  readonly errorCode: "directory_not_found" | null;
+
+  constructor(input: { reason: string | null; errorCode: "directory_not_found" | null }) {
+    super(input.reason ?? "Project creation failed");
+    this.name = "ProjectAddError";
+    this.reason = input.reason;
+    this.errorCode = input.errorCode;
+  }
+}
+
 export class ProjectRemoveBlockedError extends Error {
   readonly projectId: string;
   readonly blocked: ProjectRemoveBlockedWorkspace[];
@@ -3129,8 +3141,10 @@ class AdapterDaemonClient {
       };
     } catch (error) {
       if (!(error instanceof DaemonRpcError)) throw error;
-      const errorCode = error.code === "not_found" ? ("directory_not_found" as const) : null;
-      return { requestId: rid, project: null, error: error.message, errorCode };
+      throw new ProjectAddError({
+        reason: error.message,
+        errorCode: error.code === "not_found" ? "directory_not_found" : null,
+      });
     }
   }
 

@@ -4,6 +4,7 @@ import {
   DaemonAuthenticationError,
   DaemonClient,
   type ImplementedClientMethod,
+  ProjectAddError,
 } from "../src/daemon-client";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/messages";
@@ -4289,10 +4290,11 @@ describe("app flows", () => {
       projectDisplayName: "other",
       projectKind: "directory",
     });
-    const missing = await c.addProject("/missing");
+    const missing = await c.addProject("/missing").catch((error: unknown) => error);
+    // The app tells a refusal from a lost connection by this class.
+    expect(missing).toBeInstanceOf(ProjectAddError);
     expect(missing).toMatchObject({
-      project: null,
-      error: "no such directory",
+      reason: "no such directory",
       errorCode: "directory_not_found",
     });
   });

@@ -177,7 +177,7 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
     try {
       await c.connect();
       const opened = await c.addProject(cwd);
-      if (!opened.workspaceId) throw new Error(opened.error ?? "Fixture workspace could not open");
+      if (!opened.workspaceId) throw new Error("Fixture workspace could not open");
       const created = await c.createFileEntry({ cwd, parentPath: ".", name, kind: "directory" });
       if (!created.success) throw new Error(created.error ?? "Fixture directory could not open");
       try {
@@ -279,7 +279,7 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
 
       const created = await c.addProject(repo!);
       const workspaceId = created.workspaceId;
-      if (!workspaceId) throw new Error(created.error ?? "Fixture workspace could not open");
+      if (!workspaceId) throw new Error("Fixture workspace could not open");
       await c.archiveWorkspace(workspaceId);
       expect(await c.inspectWorkspaceRecovery(workspaceId)).toMatchObject({
         kind: "recoverable",

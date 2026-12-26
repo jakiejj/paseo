@@ -1472,6 +1472,10 @@ export interface RenameTerminalInput {
 }
 type OpenProjectPayload = OpenProjectResponseMessage["payload"];
 type ProjectAddPayload = ProjectAddResponse["payload"];
+type ProjectAddedPayload = ProjectAddPayload & {
+  project: NonNullable<ProjectAddPayload["project"]>;
+  error: null;
+};
 export type ProjectCreateDirectoryPayload = ProjectCreateDirectoryResponse["payload"];
 export type WorkspaceGithubSearchRepositoriesPayload =
   WorkspaceGithubSearchRepositoriesResponse["payload"];
@@ -1600,6 +1604,24 @@ export class DaemonRpcError extends Error {
 export interface RemoveProjectOptions {
   force?: boolean;
   requestId?: string;
+  /** Waits without a deadline when omitted. */
+  timeout?: number;
+}
+
+export class ProjectAddError extends Error {
+  /** The host's own reason, or null when it gave none. */
+  readonly reason: string | null;
+  readonly errorCode: NonNullable<ProjectAddPayload["errorCode"]> | null;
+
+  constructor(input: {
+    reason: string | null;
+    errorCode: NonNullable<ProjectAddPayload["errorCode"]> | null;
+  }) {
+    super(input.reason ?? "Project creation failed");
+    this.name = "ProjectAddError";
+    this.reason = input.reason;
+    this.errorCode = input.errorCode;
+  }
 }
 
 export class ProjectRemoveBlockedError extends Error {
@@ -4038,15 +4060,25 @@ export class DaemonClientCore {
     });
   }
 
-  async addProject(cwd: string, requestId?: string): Promise<ProjectAddPayload> {
-    return this.sendCorrelatedSessionRequest({
+  async addProject(
+    cwd: string,
+    requestId?: string,
+    timeout?: number,
+  ): Promise<ProjectAddedPayload> {
+    const payload = await this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.add.request",
         cwd,
       },
       responseType: "project.add.response",
     });
+    const { project, error } = payload;
+    if (error || !project) {
+      throw new ProjectAddError({ reason: error, errorCode: payload.errorCode ?? null });
+    }
+    return { ...payload, project, error: null };
   }
 
   async createProjectDirectory(
@@ -4645,9 +4677,11 @@ export class DaemonClientCore {
     projectId: string,
     customName: string | null,
     requestId?: string,
+    timeout?: number,
   ): Promise<{ customName: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.rename.request",
         projectId,
@@ -4690,7 +4724,7 @@ export class DaemonClientCore {
       },
       // Project removal archives each active workspace and may run teardown/manager disposal,
       // each bounded on the daemon; wait for the terminal response or transport disconnect.
-      timeout: 0,
+      timeout: options.timeout ?? 0,
     });
     if (!payload.accepted) {
       if (payload.blocked && payload.blocked.length > 0) {
