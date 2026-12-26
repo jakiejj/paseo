@@ -2,12 +2,17 @@ import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
 import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { MoveWorkspaceSheet } from "@/rust-v2/move-workspace-sheet";
 import type { TopicSource } from "@/subscriptions/source";
+import {
+  getSidebarBackdropStyle,
+  useSidebarSurface,
+  useSidebarSurfaceStyles,
+} from "@/components/sidebar-surface";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import {
   SidebarWorkspaceContextMenu,
@@ -345,6 +350,8 @@ function SidebarWorkspaceRowInner({
   const serviceSummary = showsServiceStatus
     ? selectWorkspaceServiceSummary(workspace.scripts)
     : null;
+  const sidebarSurface = useSidebarSurface();
+  const surfaceStyles = useSidebarSurfaceStyles();
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
     () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
@@ -380,12 +387,21 @@ function SidebarWorkspaceRowInner({
           isSelectionMode,
           showArchiveIndicator,
         });
-        const workspaceRowStyle = getSidebarWorkspaceRowStyle({
+        const restingBackdrop = getSidebarRowBackdrop({
+          surface: sidebarSurface,
+          isDragging,
           selected: rowSelected,
           isHovered,
+        });
+        const workspaceRowStyle = getSidebarWorkspaceRowStyle({
           isDragging,
+          fillStyle:
+            restingBackdrop === sidebarSurface
+              ? undefined
+              : getSidebarBackdropStyle(restingBackdrop),
         });
         const backdrop = getSidebarRowBackdrop({
+          surface: sidebarSurface,
           isDragging,
           isHighlighted,
           selected: rowSelected,
@@ -429,7 +445,7 @@ function SidebarWorkspaceRowInner({
               accessibilityRole={isSelectionMode ? "checkbox" : "button"}
               accessibilityState={accessibilityState}
               style={workspaceRowStyle}
-              highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
+              highlightStyle={isEditingTitle ? undefined : surfaceStyles.selected}
               onHighlightChange={setIsHighlighted}
               delayPressIn={delayPressIn}
               onPressIn={isEditingTitle ? undefined : handleRowPressIn}
@@ -600,20 +616,13 @@ function SidebarWorkspaceActionSlot({
 }
 
 function getSidebarWorkspaceRowStyle({
-  selected,
-  isHovered,
   isDragging,
+  fillStyle,
 }: {
-  selected: boolean;
-  isHovered: boolean;
   isDragging: boolean;
+  fillStyle: ViewStyle | undefined;
 }) {
-  return [
-    styles.workspaceRow,
-    isHovered && styles.workspaceRowHovered,
-    selected && styles.sidebarRowSelected,
-    isDragging && styles.workspaceRowDragging,
-  ];
+  return [styles.workspaceRow, fillStyle, isDragging && styles.workspaceRowDragging];
 }
 
 const styles = StyleSheet.create((theme) => {
@@ -635,22 +644,12 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[1],
       userSelect: "none",
     },
-    workspaceRowHovered: {
-      backgroundColor: theme.colors.surfaceSidebarHover,
-    },
-    workspaceRowPressed: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
-    },
     workspaceRowDragging: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
       borderWidth: 1,
       borderColor: theme.colors.border,
       transform: [{ scale: 1.02 }],
       zIndex: 3,
       ...theme.shadow.md,
-    },
-    sidebarRowSelected: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
     },
   };
 });

@@ -104,14 +104,12 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <AgentToolsRow
       enabled={state.enabled}
       groups={state.groups}
       supportsGroupControls={state.supportsGroupControls}
-      disabled={!canChangeInjection}
+      disabled={!canChangeInjection || !isConnected}
       masterHint={
         canChangeInjection
           ? undefined

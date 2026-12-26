@@ -22,7 +22,7 @@ export function useDirectorySearch(input: {
   const client = useHostRuntimeClient(hostId ?? "");
   const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
-  const enabled = Boolean(client && isConnected && input.enabled);
+  const online = Boolean(client && isConnected);
   const search = useHostQuery({
     serverId: hostId,
     queryKey: ["add-project-flow-directories", hostId, debouncedQuery],
@@ -46,7 +46,8 @@ export function useDirectorySearch(input: {
   return useMemo(
     () =>
       resolveSearch({
-        enabled,
+        enabled: input.enabled,
+        online,
         hostId,
         query: input.query,
         debouncedQuery,
@@ -54,7 +55,7 @@ export function useDirectorySearch(input: {
         failed,
         empty: EMPTY_PATHS,
       }),
-    [debouncedQuery, enabled, failed, hostId, input.query, search.data],
+    [debouncedQuery, failed, hostId, input.enabled, input.query, online, search.data],
   );
 }
 
@@ -68,7 +69,7 @@ export function useGithubRepositorySearch(input: {
   const client = useHostRuntimeClient(hostId ?? "");
   const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
-  const enabled = Boolean(client && isConnected && input.enabled);
+  const online = Boolean(client && isConnected);
   const search = useHostQuery({
     serverId: hostId,
     queryKey: ["add-project-flow-github", hostId, debouncedQuery],
@@ -95,7 +96,8 @@ export function useGithubRepositorySearch(input: {
   return useMemo(
     () =>
       resolveSearch({
-        enabled,
+        enabled: input.enabled,
+        online,
         hostId,
         query: input.query,
         debouncedQuery,
@@ -103,6 +105,6 @@ export function useGithubRepositorySearch(input: {
         failed,
         empty: EMPTY_REPOSITORIES,
       }),
-    [debouncedQuery, enabled, failed, hostId, input.query, search.data],
+    [debouncedQuery, failed, hostId, input.enabled, input.query, online, search.data],
   );
 }

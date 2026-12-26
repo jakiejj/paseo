@@ -174,6 +174,7 @@ vi.mock("@/runtime/host-runtime", () => ({
     hostState.profiles.find((host) => host.serverId === serverId),
   useHosts: () => hostState.profiles,
   getHostRuntimeStore: () => ({}),
+  useHostRuntimeStore: () => ({}),
 }));
 
 describe("Host settings labels", () => {

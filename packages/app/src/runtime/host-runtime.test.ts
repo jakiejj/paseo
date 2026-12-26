@@ -7832,14 +7832,14 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
   /** A connect link that carries its password, opened from outside the app. */
   async function openPasswordLink(connect: (client: FakeDaemonClient) => void) {
-    const probes: Array<{ password: string | undefined; enrollNewKey: boolean | undefined }> = [];
+    const probes: Array<{ password: string | undefined; invite: string | undefined }> = [];
     const storage = createMemoryHostRuntimeStorage();
     const store = new HostRuntimeStore({
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host, enrollNewKey }) => {
-          probes.push({ password: host.password, enrollNewKey });
+        connectToDaemon: async ({ host, invite }) => {
+          probes.push({ password: host.password, invite });
           const client = makeConnectedProbeClient(0);
           connect(client);
           return {
@@ -7865,7 +7865,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     await expect(opened).resolves.toMatchObject({ status: "connected", serverId: "srv_link_pw" });
 
-    expect(probes).toContainEqual({ password: "link-secret", enrollNewKey: true });
+    expect(probes).toContainEqual({ password: "link-secret", invite: undefined });
     expect(store.getHosts().map((host) => host.password)).toEqual(["link-secret"]);
     store.syncHosts([]);
   });
@@ -9666,8 +9666,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     await waitForHostOnline(store, "srv_offer");
     expect(store.getHosts()[0]?.password).toBe("stale-saved-password");
-    const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
-    expect(persisted[0]?.password).toBe("stale-saved-password");
+    // FORK(rs-host-credentials): passwords are kept in secret storage, not in the host registry.
+    expect(await clusterTokenStorage.getItem("paseo:host-password:srv_offer")).toBe(
+      "stale-saved-password",
+    );
     store.dispose();
     store.syncHosts([]);
   });

@@ -355,7 +355,6 @@ export interface HostRuntimeControllerDeps {
     clientId: string;
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
-    enrollNewKey?: boolean;
     /** Live getter for the controller's current serverId, following placeholder reconciliation. */
     getServerId?: () => string;
   }) => DaemonClient;
@@ -364,7 +363,6 @@ export interface HostRuntimeControllerDeps {
     connection: HostConnection;
     timeoutMs?: number;
     invite?: string;
-    enrollNewKey?: boolean;
     acceptServerId?: DaemonClientConfig["acceptServerId"];
     deviceKeys: DeviceKeyStore;
     /** Ends the sign-in, unless the host has admitted it. */
@@ -952,8 +950,6 @@ export function buildRuntimeClientConfig(input: {
   syncPersistence?: DaemonClientConfig["syncPersistence"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
-  /** Sign in with a new key, replacing this device's saved one once the host takes it. */
-  enrollNewKey?: boolean;
 }): DaemonClientConfig {
   const { host, connection, clientId, runtimeGeneration } = input;
   const appIdentity = resolveAppClientIdentity();
@@ -983,7 +979,6 @@ export function buildRuntimeClientConfig(input: {
     ...((connection.type !== "remoteEt" || !connection.nativeIdentity) && host.password
       ? { password: host.password }
       : {}),
-    ...(input.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
   } satisfies Omit<DaemonClientConfig, "url">;
   return buildRuntimeClientTransportConfig({
     host,
@@ -1017,15 +1012,7 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({
-      host,
-      connection,
-      clientId,
-      runtimeGeneration,
-      deviceKeys,
-      enrollNewKey,
-      getServerId,
-    }) =>
+    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, getServerId }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -1038,12 +1025,10 @@ function createDefaultDeps(
             : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
-          enrollNewKey,
         }),
       ),
     connectToDaemon: async (input) => {
-      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal, getServerId } =
-        input;
+      const { host, connection, timeoutMs, invite, deviceKeys, signal, getServerId } = input;
       const { acceptServerId } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -1082,7 +1067,6 @@ function createDefaultDeps(
           ...(host.serverId ? { serverId: host.serverId } : {}),
           ...(host.password ? { password: host.password } : {}),
           ...(invite ? { invite } : {}),
-          ...(enrollNewKey ? { enrollNewKey } : {}),
           ...(acceptServerId ? { acceptServerId } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(signal ? { signal } : {}),
@@ -1298,7 +1282,6 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: this.snapshot.clientGeneration + 1,
         deviceKeys: this.deviceKeys,
-        enrollNewKey: true,
         getServerId: () => this.host.serverId,
       });
       client.setReconnectEnabled(false);
@@ -2808,6 +2791,18 @@ interface AgentDirectoryRefreshInput {
   page?: FetchAgentsOptions["page"];
 }
 
+/**
+ * On a host that keeps passwords separate from saved sign-ins, a non-null credential ID means
+ * admission came from the device's saved sign-in and the host never verified any password sent.
+ */
+function admittedWithoutCheckingPassword(client: DaemonClient): boolean {
+  const serverInfo = client.getLastServerInfoMessage();
+  return (
+    serverInfo?.features?.independentHostPassword === true &&
+    typeof serverInfo.currentCredentialId === "string"
+  );
+}
+
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<string, { client: DaemonClient; stop: () => void }>();
@@ -3407,8 +3402,6 @@ export class HostRuntimeStore {
       host: probeHost,
       connection,
       ...(invite ? { invite } : {}),
-      // A password someone typed is a new login.
-      ...(password ? { enrollNewKey: true } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(signal ? { signal } : {}),
       ...(acceptServerId ? { acceptServerId } : {}),
@@ -3422,10 +3415,12 @@ export class HostRuntimeStore {
     // FORK(rs-invitations): an RS host's invite is redeemed for a token the client chose; it
     // becomes the saved password, since RS has no device keys.
     const redeemed = invite ? getRedeemedInviteToken(probe.client) : undefined;
+    // A sign-in the host admitted from saved credentials never checked the password.
+    const savedPassword = admittedWithoutCheckingPassword(probe.client) ? undefined : password;
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password: redeemed ?? password,
+      password: redeemed ?? savedPassword,
       connection,
       adopt: probe.client,
     });
@@ -3854,10 +3849,14 @@ export class HostRuntimeStore {
       return { status: "failed", message: "Host not found" };
     }
 
-    const saved = this.updateHost(serverId, (host) => withPassword(host, password), {
-      connectionId,
-      existingClient: client,
-    });
+    const saved = this.updateHost(
+      serverId,
+      (host) => (admittedWithoutCheckingPassword(client) ? host : withPassword(host, password)),
+      {
+        connectionId,
+        existingClient: client,
+      },
+    );
     // Taken before anything else can change the host, so it is this login's adoption.
     const adoption = controller.waitForHostUpdate();
     try {

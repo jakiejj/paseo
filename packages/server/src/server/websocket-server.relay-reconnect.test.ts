@@ -14,6 +14,7 @@ import { createTempDir } from "../test-utils/temp-dir.js";
 import {
   asScheduleService,
   createProviderSnapshotManagerStub,
+  createTestServerAuth,
   createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import {
@@ -276,6 +277,7 @@ function createServer(options?: {
     onChange: vi.fn(() => () => {}),
   };
   const logger = options?.logger ?? createLogger();
+  const serverResources = createTestServerResources();
   return new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     createStub<pino.Logger>(logger),
@@ -303,11 +305,15 @@ function createServer(options?: {
     {
       allowedOrigins: new Set(),
       startPaused: options?.startPaused,
-      ...createTestServerResources(),
+      ...serverResources,
     },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    options?.auth,
+    createTestServerAuth({
+      database: serverResources.database,
+      password: options?.auth?.password,
+      serverId: "srv_test",
+    }),
     speechReadiness
       ? {
           resolveStt: () => null,
@@ -594,8 +600,8 @@ describe("relay external socket reconnect behavior", () => {
         }),
       );
       await vi.waitFor(() => expect(wrongSocket.readyState).toBe(3));
-      expect(wrongSocket.sent).toContain(
-        JSON.stringify({
+      expect(wrongSocket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
+        expect.objectContaining({
           type: "hello.rejected",
           reason: "incorrect_password",
           accepts: ["password"],

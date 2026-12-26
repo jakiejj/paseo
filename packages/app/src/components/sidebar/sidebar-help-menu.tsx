@@ -22,6 +22,7 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore } from "@/stores/session-store";
+import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 import { resolveAppVersionLabel, resolveDaemonVersionLabel } from "@/utils/app-version";
@@ -54,13 +55,30 @@ const changelogLeadingIcon = (
   <ThemedGift size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
 );
 
+/** Keeps a host's last known daemon version visible across disconnects; falls back when unknown. */
+export function resolveHostVersionHint(input: {
+  isConnected: boolean;
+  daemonVersion: string | null;
+  offlineLabel: string;
+}): string {
+  const version = input.daemonVersion?.trim();
+  // FORK(version-label): a build label (`<stamp>-<commit>`) is not a version, so it gets no "v".
+  if (version && !/^v?\d+\./.test(version)) return version;
+  if (version || input.isConnected) return formatVersionWithPrefix(version);
+  return input.offlineLabel;
+}
+
 function HostVersionHint({ host }: { host: HostProfile }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(host.serverId);
   const daemonVersion = useSessionStore((state) =>
     resolveDaemonVersionLabel(state.sessions[host.serverId]?.serverInfo),
   );
-  const version = isConnected ? (daemonVersion ?? "\u2014") : t("settings.about.offline");
+  const version = resolveHostVersionHint({
+    isConnected,
+    daemonVersion,
+    offlineLabel: t("settings.about.offline"),
+  });
 
   return (
     <DropdownMenuHint

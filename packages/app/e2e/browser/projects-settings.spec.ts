@@ -15,7 +15,7 @@ import {
   editWorktreeSetup,
   expectEmptyScriptList,
   expectProjectHostContextHidden,
-  expectNoEditableTarget,
+  expectProjectSettingsOffline,
   expectNoProjectSettingsError,
   expectNoUncommittedSetupWarning,
   expectProjectEditFailed,
@@ -471,7 +471,7 @@ test.describe("Projects settings — error UX", () => {
     await expectProjectSettingsFormVisible(page);
   });
 
-  test("project settings shows no-target state when daemon connection drops", async ({
+  test("project settings keeps loaded config visible with offline alert when daemon connection drops", async ({
     page,
     editableProject,
   }) => {
@@ -479,11 +479,12 @@ test.describe("Projects settings — error UX", () => {
 
     await openProjects(page);
     await openProjectSettings(page, editableProject.name);
+    await expectProjectSettingsFormVisible(page);
 
     // Closing with code 1001 (Going Away) transitions DaemonClient to "error" state.
-    // The NoEditableTarget UI renders via isHostGone check regardless of state.
+    // Cached project settings stay visible with an offline alert and disabled host actions.
     await gate.drop();
 
-    await expectNoEditableTarget(page);
+    await expectProjectSettingsOffline(page);
   });
 });

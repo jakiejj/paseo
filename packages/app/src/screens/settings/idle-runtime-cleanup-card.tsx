@@ -78,7 +78,7 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
     [t],
   );
 
-  if (!isConnected || !isSupported || !config) return null;
+  if (!isSupported || !config) return null;
 
   const enabled = config.idleRuntimeCleanup !== false;
   const script = config.idleRuntimeCleanupHook ?? "";
@@ -99,7 +99,7 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
         <Switch
           value={enabled}
           onValueChange={handleValueChange}
-          disabled={mutation.isPending}
+          disabled={!isConnected || mutation.isPending}
           accessibilityLabel={t("settings.host.agents.idleRuntimeCleanup.title")}
           testID="host-page-idle-runtime-cleanup-switch"
         />
@@ -113,7 +113,7 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
           <Switch
             value={config.forceIdleRuntimeCleanup === true}
             onValueChange={handleForceChange}
-            disabled={mutation.isPending}
+            disabled={!isConnected || mutation.isPending}
             accessibilityLabel={forceLabel}
           />
         </SettingsRow>
@@ -126,7 +126,7 @@ export function IdleRuntimeCleanupRow({ serverId }: { serverId: string }) {
           >
             <Button
               variant="outline"
-              disabled={mutation.isPending}
+              disabled={!isConnected || mutation.isPending}
               onPress={openHook}
               accessibilityLabel={t("settings.host.agents.idleRuntimeCleanup.hook")}
             >

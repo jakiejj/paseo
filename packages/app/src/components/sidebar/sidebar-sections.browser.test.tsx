@@ -10,13 +10,13 @@ import { PortalProvider } from "@gorhom/portal";
 
 // The sections are a Rust-build layout; the TypeScript build keeps plain project groups.
 vi.mock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
-const activeRoute = vi.hoisted(() => ({ pathname: "/" }));
 vi.mock("expo-router", () => ({
   router: { dismissTo: vi.fn(), navigate: vi.fn(), push: vi.fn(), replace: vi.fn() },
   useLocalSearchParams: () => ({}),
-  usePathname: () => activeRoute.pathname,
+  usePathname: () => "/",
 }));
 
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { SidebarWorkspaceList } from "@/components/sidebar/workspaces";
 import { ToastProvider } from "@/contexts/toast-context";
@@ -43,6 +43,7 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const SERVER_ID = "sections-host";
+const activeRoute = createMemoryRouteLocationStore();
 function byTestId(id: string): HTMLElement | null {
   return (
     Array.from(document.querySelectorAll<HTMLElement>("[data-testid]")).find(
@@ -169,9 +170,11 @@ function SidebarUnderTest() {
   return (
     <PortalProvider>
       <FavoritesImport />
-      <SidebarModelProvider active>
-        <ModelList />
-      </SidebarModelProvider>
+      <RouteLocationProvider store={activeRoute}>
+        <SidebarModelProvider active>
+          <ModelList />
+        </SidebarModelProvider>
+      </RouteLocationProvider>
       <FloatingPanelPortalHost />
     </PortalProvider>
   );
@@ -314,7 +317,7 @@ describe("sidebar project group across placements", () => {
 
 describe("sidebar sections", () => {
   beforeEach(() => {
-    activeRoute.pathname = "/";
+    act(() => activeRoute.setPathname("/"));
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
     workspaces.clear();
     // Projects default to folded: expand them so the layout under test is the one the fixture describes.
@@ -427,7 +430,7 @@ describe("sidebar sections", () => {
 
   it("keeps a selected row in Recent after its cutoff until another workspace is selected", async () => {
     click("sidebar-projects-show-more");
-    activeRoute.pathname = `/h/${SERVER_ID}/workspace/touched`;
+    act(() => activeRoute.setPathname(`/h/${SERVER_ID}/workspace/touched`));
     update([
       workspace("touched", "alpha", {
         title: "Selected workspace",
@@ -441,7 +444,7 @@ describe("sidebar sections", () => {
     act(() => vi.advanceTimersByTime(23 * HOUR));
     expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf(SHOW_MORE));
 
-    activeRoute.pathname = `/h/${SERVER_ID}/workspace/old-a`;
+    act(() => activeRoute.setPathname(`/h/${SERVER_ID}/workspace/old-a`));
     update([workspace("old-a", "gamma", { title: "Another workspace" })]);
     await vi.waitFor(() =>
       expect(layout().indexOf("touched")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
