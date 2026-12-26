@@ -1153,7 +1153,10 @@ describe("an ended pairing attempt", () => {
       expect(second.status).toBe("connected");
       const client = await onlineClient(app, daemon.serverId);
       expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("newer");
-      expect(app.getHosts()[0]?.connections).toEqual([directConnection(daemon.endpoint)]);
+      expect(app.getHosts()[0]?.connections).toEqual([
+        // FORK(paseo-et): the fork saves loopback hosts as `localhost`.
+        directConnection(daemon.endpoint.replace("127.0.0.1", "localhost")),
+      ]);
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBe(
         await credentialIdOf(admin, await persistedPublicKey(daemon.serverId)),
       );

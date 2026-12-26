@@ -143,6 +143,10 @@ describe("access vocabulary (retired words check)", () => {
     const allowlist = new Map<string, readonly string[]>([
       ["devices.invite.capabilityHostUserStatement", ["user"]],
       ["pairing.connectionMethods.remoteSsh.description", ["client"]],
+      // FORK(paseo-et): the ET client program, and the login name in an SSH address.
+      ["pairing.connectionMethods.remoteEt.description", ["client"]],
+      ["pairing.et.errors.invalidAddress", ["user"]],
+      ["pairing.et.errors.userRequired", ["user"]],
     ]);
 
     const entries = [
