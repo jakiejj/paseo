@@ -474,11 +474,13 @@ async fn run_job(
     Ok(code)
 }
 
-/// `npm ci`, whose result the checkouts share. These flags only change what npm prints; any other
-/// can change what it installs.
+/// `npm ci`, whose result the checkouts share. These flags change what npm prints or when it
+/// rechecks its download cache, while the lockfile fixes the packages. Any other flag can change
+/// what it installs.
 fn shared_install(cmd: &Command) -> bool {
     let mut args = cmd.get_args();
-    args.next().is_some_and(|a| a == "ci") && args.all(|a| a == "--no-audit" || a == "--no-fund")
+    args.next().is_some_and(|a| a == "ci")
+        && args.all(|a| a == "--no-audit" || a == "--no-fund" || a == "--prefer-offline")
 }
 
 /// What `builds.jsonl` says a job ran. Arguments can hold secrets (`sh -c 'TOKEN=… cmd'`,

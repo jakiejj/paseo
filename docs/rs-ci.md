@@ -211,8 +211,8 @@ always runs again.
   checkout root when the root npm recipes agree on their inputs and allow
   sharing. Include patch scripts in `inputs`. A hit restores patched files
   and runs the root prepare script for checkout-specific setup. The first
-  miss installs under the same writer lock as recipes. `--no-audit` and
-  `--no-fund` share too. Other flags, subdirectories,
+  miss installs under the same writer lock as recipes. `--no-audit`,
+  `--no-fund` and `--prefer-offline` share too. Other flags, subdirectories,
   deploys and revision-labelled commands use ordinary npm. Use
   `PASEO_BUILD_SEED=0` to force a private install. See
   [workspace caches](workspace-caches.md#npm-installs) for the create step.

@@ -892,8 +892,9 @@ esac"#,
         "patched"
     );
     assert_eq!(count()?, 1);
-    // Flags that only change the output share the install. Others can change its result.
-    assert!(install(&b, &["--no-audit", "--no-fund"]).wait().success());
+    // Flags that cannot change what a lockfile installs share it. Others can change its result.
+    let flags = ["--prefer-offline", "--no-audit", "--no-fund"];
+    assert!(install(&b, &flags).wait().success());
     assert_eq!(count()?, 1);
     assert!(install(&b, &["--ignore-scripts"]).wait().success());
     assert_eq!(count()?, 2);

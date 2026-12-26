@@ -2023,6 +2023,63 @@ done`,
   },
 );
 
+test("RS desktop builds server dependencies once", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-desktop-deps-"));
+  try {
+    for (const dir of ["scripts", "packages/app/dist", "packages/desktop", "rust/debug", "bin"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    for (const file of [
+      "scripts/build-desktop-rs.mjs",
+      "scripts/build-revision.mjs",
+      "packages/app/build-env.cjs",
+    ]) {
+      copyFileSync(new URL(file, repoRoot), join(root, file));
+    }
+    writeFileSync(join(root, "packages/app/dist/index.html"), "<head></head>");
+    writeFileSync(join(root, "rust/debug/paseo"), "");
+    for (const [name, body] of Object.entries({
+      cargo: `printf '{"target_directory":"%s"}' "$PWD"`,
+      npm: 'echo "npm $*"',
+      node: "exit 0",
+      npx: 'echo "npx $1"',
+    })) {
+      writeFileSync(join(root, "bin", name), "#!/bin/sh\n" + body, { mode: 0o755 });
+    }
+    for (const skip of ["0", "1"]) {
+      const output = execFileSync(process.execPath, ["scripts/build-desktop-rs.mjs"], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          HOME: root,
+          PATH: join(root, "bin"),
+          PASEO_BUILD_REVISION: "123456789",
+          PASEO_BUILD_STAMP: "2612250000",
+          PASEO_RS_CARGO_PROFILE: "dev",
+          PASEO_RS_SKIP_APP_DEPS: skip,
+          PASEO_RS_SKIP_WEB: "1",
+        },
+      });
+      assert.deepEqual(
+        output.split("\n").filter((line) => /^np[mx] /.test(line)),
+        [
+          ...(skip === "1"
+            ? ["npm run build:server"]
+            : [
+                "npm run build:app-deps",
+                "npm run build --workspace=@getpaseo/server",
+                "npm run build --workspace=@getpaseo/cli",
+              ]),
+          "npm run build:main",
+          "npx electron-builder",
+        ],
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test(
   "RS deploys run the provider check before Cargo, even when reusing the web export",
   { skip: process.platform === "win32" },
@@ -2156,6 +2213,47 @@ test(
     execFileSync("bash", ["rust/scripts/test-mac-deploy-staging.sh"], { cwd: repoRoot });
   },
 );
+
+test("Mac deploy reuses the commit CI fetched and fetches missing or manual targets", () => {
+  const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
+  const root = mkdtempSync(join(tmpdir(), "paseo-mac-fetch-"));
+  const drive = `
+jj() { echo fetch >&2; return 42; }
+git() {
+  if [[ "$*" == *"rev-parse"* ]]; then echo "$LOCAL_REV"; return 0; fi
+  echo build >&2; return 43
+}
+export -f jj git
+bash "$1" "$2"
+`;
+  try {
+    for (const [phase, local, target, fetch] of [
+      ["queued", "123456789", "123456789", false],
+      ["queued", "", "123456789", true],
+      ["queued", "123456789", "abcdef123", true],
+      ["", "123456789", "123456789", true],
+      ["queued", "123456789", "origin/main", true],
+    ]) {
+      const result = spawnSync("bash", ["-c", drive, "test", wrapper.pathname, target], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PASEO_RS_HOME: root,
+          PASEO_DEPLOY_WORK: root,
+          PASEO_DEPLOY_REPO: root,
+          PASEO_BUILD_REVISION: "123456789",
+          RS_CI_PHASE: phase,
+          LOCAL_REV: local,
+        },
+      });
+      assert.equal(result.status, fetch ? 42 : 43, result.stderr);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
