@@ -175,6 +175,8 @@ export async function startE2EWorker(
   const fakeEditorBin = await createFakeEditorBin();
   const editorRecordPath = path.join(paseoHome, "editor-open-records.jsonl");
   const serverId = `srv_e2e_worker_${workerIndex}`;
+  // From here startIsolatedHostDaemon removes the home, once its daemon has exited.
+  let daemonOwnsHome = false;
 
   try {
     await applyMetadataFork(paseoHome, options.forkProviders ?? []);
@@ -189,6 +191,7 @@ export async function startE2EWorker(
     if (options.injectPaseoTools) {
       await enablePaseoTools(paseoHome);
     }
+    daemonOwnsHome = true;
     const daemon = await startIsolatedHostDaemon(serverId, {
       paseoHome,
       preserveHome,
@@ -219,7 +222,7 @@ export async function startE2EWorker(
     };
   } catch (error) {
     await rm(fakeEditorBin, { recursive: true, force: true });
-    if (!preserveHome) await rm(paseoHome, { recursive: true, force: true });
+    if (!preserveHome && !daemonOwnsHome) await rm(paseoHome, { recursive: true, force: true });
     throw error;
   }
 }

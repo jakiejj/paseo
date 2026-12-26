@@ -1,9 +1,11 @@
 import { plantUnclosableTerminalProgram } from "../../../../scripts/test-support/unclosable-terminal.mjs";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, test, daemonTest as cleanupTest } from "../support/fixtures";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
@@ -175,3 +177,54 @@ cleanupTest(
     }
   },
 );
+
+cleanupTest("isolated cleanup stops the daemon, then removes its home", async () => {
+  const daemon = await startIsolatedHostDaemon(randomUUID());
+  const workerPid = await readWorkerPid(daemon);
+  await openLongLivedTerminal(daemon);
+  const pids = [daemon.getPid()!, workerPid, ...(await readTerminalProcessIds(daemon))];
+  await daemon.close();
+  expect(await Promise.all(pids.map(daemonProcessCanWrite))).toEqual(pids.map(() => false));
+  expect(existsSync(daemon.paseoHome)).toBe(false);
+});
+
+cleanupTest("isolated cleanup accepts a daemon that already exited", async () => {
+  const daemon = await startIsolatedHostDaemon(randomUUID());
+  const supervisorPid = daemon.getPid()!;
+  process.kill(supervisorPid, "SIGTERM");
+  await expect.poll(() => daemonProcessCanWrite(supervisorPid), { timeout: 30_000 }).toBe(false);
+  await daemon.close();
+  expect(existsSync(daemon.paseoHome)).toBe(false);
+});
+
+cleanupTest("isolated cleanup never signals a daemon it cannot identify", async () => {
+  const daemon = await startIsolatedHostDaemon(randomUUID());
+  const supervisorPid = daemon.getPid()!;
+  const lockPath = path.join(daemon.paseoHome, "paseo.pid");
+  const lock = await readFile(lockPath, "utf8");
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
+  try {
+    await writeFile(lockPath, JSON.stringify({ ...JSON.parse(lock), pid: other.pid }));
+    await expect(daemon.close()).rejects.toThrow(`names pid ${other.pid}`);
+    // Neither exits in the time a signaled daemon takes to stop.
+    await delay(3_000);
+    expect(await daemonProcessCanWrite(other.pid!)).toBe(true);
+    expect(await daemonProcessCanWrite(supervisorPid)).toBe(true);
+    expect(await readFile(path.join(daemon.paseoHome, "daemon.log"), "utf8")).not.toContain(
+      "Supervisor shutdown requested",
+    );
+  } finally {
+    other.kill("SIGKILL");
+    await writeFile(lockPath, lock);
+    await daemon.close();
+  }
+  expect(existsSync(daemon.paseoHome)).toBe(false);
+});
+
+cleanupTest("an isolated daemon refuses a home outside the temp directory", async () => {
+  const paseoHome = path.join(homedir(), ".paseo-e2e-must-not-exist");
+  await expect(startIsolatedHostDaemon(randomUUID(), { paseoHome })).rejects.toThrow(
+    "Refusing to run a test daemon",
+  );
+  expect(existsSync(paseoHome)).toBe(false);
+});

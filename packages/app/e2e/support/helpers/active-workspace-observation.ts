@@ -174,7 +174,7 @@ export async function seedManyWorktreeDaemon(input: {
     activeWorkspace,
     idleWorkspaces,
     cleanup: async () => {
-      await daemon.close().catch(() => undefined);
+      await daemon.close();
       rmSync(paseoHome, { recursive: true, force: true });
       rmSync(worktreesBase, { recursive: true, force: true });
       await tempRepo.cleanup().catch(() => undefined);

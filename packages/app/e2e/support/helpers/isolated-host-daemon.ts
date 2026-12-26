@@ -19,7 +19,8 @@ import path from "node:path";
 import { test } from "@playwright/test";
 import { WebSocket } from "ws";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
-import { killProcessTree, spawnTsx } from "./spawn-node";
+import { spawnTsx } from "./spawn-node";
+import { assertTemporaryHome, stopLaunchedDaemon } from "./stop-launched-daemon";
 
 const execFileAsync = promisify(execFile);
 
@@ -185,6 +186,7 @@ export async function startIsolatedHostDaemon(
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
+  await assertTemporaryHome(paseoHome);
   let publishedPackageRoot: string | null = null;
   if (options.publishedVersion) {
     publishedPackageRoot = await mkdtemp(path.join(tmpdir(), "paseo-e2e-published-server-"));
@@ -237,11 +239,7 @@ export async function startIsolatedHostDaemon(
     ? path.join(publishedPackageRoot, "node_modules", "@getpaseo", "server")
     : path.resolve(__dirname, "../../../../server");
   let child: ChildProcess | null = null;
-  const stopDaemon = async (): Promise<void> => {
-    // The CLI owns graceful shutdown, forced cleanup and detached terminal reaping.
-    await runBuiltCli(["daemon", "stop", "--home", paseoHome, "--force"]);
-    await killProcessTree(child);
-  };
+  const stopDaemon = (): Promise<void> => stopLaunchedDaemon(child, paseoHome);
   const spawnDaemon = async (): Promise<ChildProcess> => {
     const spawnOptions: SpawnOptions = {
       cwd: serverDir,
