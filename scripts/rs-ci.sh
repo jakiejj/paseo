@@ -213,6 +213,7 @@ RULES = [(re.compile(pattern), surfaces) for pattern, surfaces in [
     (r"packages/[^/]+/(tests?|e2e|maestro|perf|test-stubs|\.vitest-attachments)/", set()),
     (r"packages/.*/(__tests__|__snapshots__|test-utils)/", set()),
     (r"packages/server/src/server/parity/", set()),
+    (r"(packages/[^/]+|rust/app-adapter)/(vitest|playwright)(\.[^/]+)?\.config\.ts$", set()),
     # Docs, assets for stores and the site, and tooling that runs outside a build.
     (r"[^/]*\.md$|rust/[^/]*\.md$|packages/([^/]+/)+(README|CHANGELOG)\.md$", set()),
     (r"(docs|public-docs|assets|fastlane|docker|nix|plugin-examples|skills|\.github|\.claude|\.agents)/", set()),

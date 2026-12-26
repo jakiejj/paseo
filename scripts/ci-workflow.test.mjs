@@ -3522,6 +3522,19 @@ mod tests {
       [{ [source]: rust("2", "assert!(1 == 1);", "2") }, ["linux", "mac"]],
       [{ "rust/crates/daemon/tests/cli.rs": "x" }, []],
       [{ "docs/a.md": "x", "packages/app/src/a.test.ts": "x", "scripts/rs-ci.sh": "x" }, []],
+      [
+        {
+          "packages/app/vitest.config.ts": "x",
+          "packages/app/playwright.profile.config.ts": "x",
+          "rust/app-adapter/vitest.config.ts": "x",
+        },
+        [],
+      ],
+      [
+        { "packages/app/vitest.config.ts": "y", "packages/app/src/b.tsx": "x" },
+        ["web", "mac", "ios"],
+      ],
+      [{ "packages/app/metro.config.ts": "x" }, ["web", "mac", "ios"]],
       [{ "packages/app/src/a.tsx": "x" }, ["web", "mac", "ios"]],
       [{ "packages/app/src/a.native.tsx": "x" }, ["ios"]],
       [{ "packages/app/src/a.electron.tsx": "x" }, ["mac"]],

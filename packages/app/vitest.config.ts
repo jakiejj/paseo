@@ -322,6 +322,17 @@ export default defineConfig({
       // Dynamically imported by the Fabric list-ready browser test to mirror React Native's
       // nativeRuntimeScheduler priority ordering ahead of passive effects.
       "scheduler",
+      // The dependency scan can miss these in a fresh clone. Vite then reloads mid-run and the
+      // terminal runtime test fails to import.
+      "@xterm/xterm",
+      "@xterm/addon-clipboard",
+      "@xterm/addon-fit",
+      "@xterm/addon-image",
+      "@xterm/addon-search",
+      "@xterm/addon-unicode-graphemes",
+      "@xterm/addon-unicode11",
+      "@xterm/addon-web-links",
+      "@xterm/addon-webgl",
     ],
     exclude: [
       // Native only, and faked by the one test that loads the native text input. Bundling it fails
