@@ -4228,6 +4228,7 @@ export const en = {
           "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
+        notFound: "This profile no longer exists",
         emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
         addProfileTitle: "Add agent profile",
         newProfile: "New profile",
@@ -4500,6 +4501,7 @@ export const en = {
         removing: "Removing...",
         rename: "Rename",
         renameNamed: "Rename {{name}}",
+        editCommand: "Edit command",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

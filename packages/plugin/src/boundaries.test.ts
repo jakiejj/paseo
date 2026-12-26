@@ -2532,6 +2532,42 @@ describe("provider instance SDK boundary", () => {
   });
 });
 
+describe("plugin Markdown matcher SDK boundary", () => {
+  it("accepts a matcher whose press narrows by context", () => {
+    expect(
+      typeErrors(`
+      import type { PluginCleanup } from "@getpaseo/plugin";
+      import { type PluginClientContext, type PluginMarkdownMatcherContribution, type PluginMarkdownMatcherPressContext, type PluginMarkdownMatcherStyle } from "@getpaseo/plugin/client";
+      const style: PluginMarkdownMatcherStyle = { color: "statusWarning", backgroundColor: "surface2", underline: true };
+      // @ts-expect-error colors are theme color names
+      const literal: PluginMarkdownMatcherStyle = { color: "#ff0000" };
+      function press(context: PluginMarkdownMatcherPressContext) {
+        const text: string = context.match.text;
+        context.openScreen({ screenId: "issue", params: { id: text } });
+        if (context.context === "global") {
+          // @ts-expect-error a global press has no workspace
+          context.workspace;
+          return;
+        }
+        context.workspaceLayout.open({ panelId: "issue" });
+        context.workspace.id.toUpperCase();
+        if (context.context === "agent") context.agent.id.toUpperCase();
+      }
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginMarkdownMatcherContribution = { id: "issue", pattern: /\\bENG-\\d+\\b/, style, onPress: press };
+        const remove: PluginCleanup = client.addMarkdownMatcher(contribution);
+        client.addMarkdownMatcher({ id: "async", pattern: /\\bOPS-\\d+\\b/, async onPress() {} });
+        // @ts-expect-error a pattern is a RegExp
+        client.addMarkdownMatcher({ id: "text", pattern: "OPS", onPress: press });
+        // @ts-expect-error a matcher does something when pressed
+        client.addMarkdownMatcher({ id: "inert", pattern: /\\bOPS\\b/ });
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin code block renderer SDK boundary", () => {
   it("narrows a renderer's input by where the Markdown is shown", () => {
     expect(
@@ -2843,6 +2879,49 @@ describe("plugin schedules SDK boundary", () => {
 
       export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
         return [automate(server.paseo), automate(context.paseo), automate(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
+
+describe("plugin agent attention SDK boundary", () => {
+  it("types attention events for client and server plugins without notification or wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentAttentionEvent,
+        PaseoAgentAttentionSubscription,
+        PaseoApi,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type WireField = "shouldNotify" | "notification" | "subscriptionId" | "payload";
+      const eventIsWireFree: [Leaked<PaseoAgentAttentionEvent, WireField>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: only one variant has this key, and the check still sees it
+      const control: [Leaked<PaseoAgentAttentionEvent, "agentId">] extends [never]
+        ? true
+        : false = true;
+
+      async function watch(paseo: PaseoApi) {
+        const subscription: PaseoAgentAttentionSubscription = paseo.agents.subscribeAttention(
+          (event) => {
+            if (event.type === "error") return event.error.trim();
+            const reason: "finished" | "error" | "permission" = event.reason;
+            return [event.agentId, event.timestamp, reason];
+          },
+        );
+        await subscription.ready;
+        await subscription.release();
+        subscription();
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [watch(server.paseo), watch(context.paseo), watch(usePaseo())];
       }
     `),
     ).toEqual([]);

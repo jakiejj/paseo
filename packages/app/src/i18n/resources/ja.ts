@@ -4099,6 +4099,7 @@ export const ja: TranslationResources = {
           "素早く選べるエージェント設定を保存します。エージェントが作業を委任するときにも使えます",
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
+        notFound: "このプロファイルはもう存在しません",
         emptyState:
           "プロファイルがまだありません。保存したプロバイダーとモデルでエージェントを起動するために追加してください。",
         addProfileTitle: "エージェントプロファイルを追加",
@@ -4373,6 +4374,7 @@ export const ja: TranslationResources = {
         removing: "Removing...",
         rename: "名前を変更",
         renameNamed: "{{name}} の名前を変更",
+        editCommand: "コマンドを編集",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

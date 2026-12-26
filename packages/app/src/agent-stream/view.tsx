@@ -178,7 +178,7 @@ import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
-import { PluginCodeBlockSurface } from "@/plugins/code-block-renderers";
+import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -1698,7 +1698,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
     return (
-      <PluginCodeBlockSurface
+      <PluginMarkdownSurface
         serverId={resolvedServerId}
         {...codeBlockPlace({ agentId, context, workspace, readOnly })}
       >
@@ -1785,7 +1785,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             </QuoteRepliesContext.Provider>
           </ToolCallSheetProvider>
         </ChatFind>
-      </PluginCodeBlockSurface>
+      </PluginMarkdownSurface>
     );
   },
 );
